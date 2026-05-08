@@ -1,0 +1,103 @@
+{
+  "summary": "Regression test after backend refactoring from monolithic server.py to 14 modular route files. All 25 backend API tests passed (2 skipped due to missing employee/HOD credentials). Frontend login and all major pages load correctly.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "AI Report Page",
+        "issues": ["Chart rendering warnings in console (width/height -1) but charts display correctly"]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_regression_refactoring.py",
+    "/app/test_reports/pytest/regression_refactoring_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [],
+  "updated_files": [
+    "/app/backend/tests/test_regression_refactoring.py"
+  ],
+  "success_rate": {
+    "backend": "100% (25/25 passed, 2 skipped)",
+    "frontend": "100% (all pages load correctly)"
+  },
+  "test_credentials": {
+    "hr": "hr.sgiec@sgi.edu / hr123",
+    "admin": "admin@sgi.edu / admin123",
+    "employee": "employee.user@sgi.edu / employee123 (not found in DB)",
+    "hod": "hod.cse@sgi.edu / hod123 (not found in DB)"
+  },
+  "seed_data_creation": "No new seed data created. Existing data: 8 employees, 6 ATS positions, 3 appraisal templates",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend refactoring complete and verified. All 14 route modules working correctly. Frontend unchanged and all pages functional. Employee and HOD test credentials not found in database - may need to be seeded.",
+  "regression_test_results": {
+    "auth_endpoints": {
+      "POST /api/auth/login": "PASS - Returns access_token for valid credentials",
+      "GET /api/auth/me": "PASS - Returns current user data",
+      "GET /api/me/leave-balance": "PASS - Returns leave balance"
+    },
+    "entity_endpoints": {
+      "GET /api/entities": "PASS - Returns entities list"
+    },
+    "employee_endpoints": {
+      "GET /api/employees": "PASS - Returns 8 employees",
+      "GET /api/employees/{id}": "PASS - Returns single employee"
+    },
+    "attendance_endpoints": {
+      "GET /api/attendance": "PASS - Returns attendance records"
+    },
+    "leave_endpoints": {
+      "GET /api/leaves": "PASS - Returns leave requests",
+      "GET /api/leave-policies": "PASS - Returns leave policies"
+    },
+    "payroll_endpoints": {
+      "GET /api/payroll": "PASS - Returns payroll records"
+    },
+    "dashboard_endpoints": {
+      "GET /api/dashboard/stats": "PASS - Returns dashboard data"
+    },
+    "ats_endpoints": {
+      "GET /api/ats/positions": "PASS - Returns 6 positions",
+      "POST /api/ats/candidates": "PASS - Creates candidate"
+    },
+    "recruitment_endpoints": {
+      "GET /api/recruitments": "PASS - Returns recruitments"
+    },
+    "performance_endpoints": {
+      "GET /api/appraisal-templates": "PASS - Returns 3 templates"
+    },
+    "ai_report_endpoints": {
+      "GET /api/ai-reports/analytics": "PASS - Returns analytics data"
+    },
+    "document_endpoints": {
+      "GET /api/document-categories": "PASS - Returns categories"
+    },
+    "notice_endpoints": {
+      "GET /api/notices": "PASS - Returns notices"
+    },
+    "service_book_endpoints": {
+      "GET /api/service-book": "PASS - Returns entries"
+    },
+    "misc_endpoints": {
+      "GET /api/events": "PASS - Returns events",
+      "GET /api/birthdays/today": "PASS - Returns today's birthdays",
+      "GET /api/constants": "PASS - Returns system constants"
+    }
+  },
+  "frontend_pages_tested": {
+    "login": "PASS - Login form works with HR credentials",
+    "dashboard": "PASS - Shows stats, charts, navigation",
+    "employees": "PASS - Shows 8 employees in Staff Directory",
+    "recruitment": "PASS - Shows Academic ATS with 6 positions",
+    "payroll": "PASS - Shows Payroll Management interface",
+    "ai_report": "PASS - Shows AI Analytics with KPIs and charts",
+    "performance": "PASS - Shows 3 appraisal templates (CBSE, UGC, AICTE)"
+  }
+}

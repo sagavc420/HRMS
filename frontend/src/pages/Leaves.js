@@ -1,0 +1,741 @@
+import React, { useState, useEffect } from 'react';
+import { useOutletContext } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { Badge } from '../components/ui/badge';
+import { Textarea } from '../components/ui/textarea';
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow
+} from '../components/ui/table';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger
+} from '../components/ui/dialog';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
+} from '../components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import {
+  FileText, Plus, Search, Filter, CheckCircle, XCircle,
+  Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+const API_URL = process.env.REACT_APP_BACKEND_URL;
+
+const LEAVE_TYPES = [
+  "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
+  "Paternity Leave", "Study Leave", "Academic Leave", "On-Duty", "Vacation Leave"
+];
+
+// Leave approval status mapping (Employee → HOD → HR → Principal)
+const STATUS_CONFIG = {
+  pending: { label: 'Pending HOD', color: 'bg-yellow-100 text-yellow-800', nextApprover: 'HOD' },
+  pending_l2: { label: 'Pending HR', color: 'bg-blue-100 text-blue-800', nextApprover: 'HR' },
+  pending_l3: { label: 'Pending Principal', color: 'bg-indigo-100 text-indigo-800', nextApprover: 'Principal' },
+  approved: { label: 'Approved', color: 'bg-green-100 text-green-800', nextApprover: null },
+  rejected: { label: 'Rejected', color: 'bg-red-100 text-red-800', nextApprover: null },
+  cancelled: { label: 'Cancelled', color: 'bg-slate-100 text-slate-800', nextApprover: null }
+};
+
+// Role to approval level mapping (new flow: HOD→HR→Principal)
+const ROLE_CAN_APPROVE = {
+  hod: ['pending'],
+  hr: ['pending_l2'],
+  admin: ['pending_l2'],
+  principal: ['pending_l3'],
+  dean: ['pending_l3'],
+  super_admin: ['pending', 'pending_l2', 'pending_l3']
+};
+
+export default function Leaves() {
+  const { selectedEntity } = useOutletContext() || {};
+  const { user } = useAuth();
+  const [leaveRequests, setLeaveRequests] = useState([]);
+  const [myApprovals, setMyApprovals] = useState([]);
+  const [employees, setEmployees] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState('all');
+  const [formData, setFormData] = useState({
+    employee_id: '',
+    leave_type: '',
+    start_date: '',
+    end_date: '',
+    days: 1,
+    reason: ''
+  });
+  const [myProfile, setMyProfile] = useState(null);
+
+  const isEmployee = user?.role === 'employee';
+
+  useEffect(() => {
+    fetchData();
+    if (isEmployee) fetchMyProfile();
+  }, [selectedEntity]);
+
+  const fetchData = async () => {
+    setLoading(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+      
+      const requests = [
+        fetch(`${API_URL}/api/leaves${selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : ''}`, 
+          { headers, credentials: 'include' }),
+        fetch(`${API_URL}/api/leaves/my-approvals`, 
+          { headers, credentials: 'include' })
+      ];
+
+      // Only fetch employees list for non-employee roles (employees use their own profile)
+      if (!isEmployee) {
+        requests.push(
+          fetch(`${API_URL}/api/employees${selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : ''}`, 
+            { headers, credentials: 'include' })
+        );
+      }
+
+      const results = await Promise.all(requests);
+      
+      if (results[0].ok) setLeaveRequests(await results[0].json());
+      if (results[1].ok) setMyApprovals(await results[1].json());
+      if (!isEmployee && results[2]?.ok) setEmployees(await results[2].json());
+    } catch (error) {
+      console.error('Failed to fetch data:', error);
+      toast.error('Failed to load leave data');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchMyProfile = async () => {
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/me/employee-profile`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const profile = await res.json();
+        if (profile) {
+          setMyProfile(profile);
+          setFormData(prev => ({ ...prev, employee_id: profile.employee_id }));
+        }
+      }
+    } catch (e) { console.error(e); }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const employee = isEmployee ? myProfile : employees.find(emp => emp.employee_id === formData.employee_id);
+      
+      const response = await fetch(`${API_URL}/api/leaves`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          ...formData,
+          entity_id: employee?.entity_id || selectedEntity?.entity_id
+        }),
+        credentials: 'include'
+      });
+      
+      if (response.ok) {
+        toast.success('Leave request submitted successfully!');
+        setIsDialogOpen(false);
+        setFormData({
+          employee_id: '',
+          leave_type: '',
+          start_date: '',
+          end_date: '',
+          days: 1,
+          reason: ''
+        });
+        fetchData();
+      } else {
+        const error = await response.json();
+        toast.error(error.detail || 'Failed to submit leave request');
+      }
+    } catch (error) {
+      toast.error('Failed to submit leave request');
+    }
+  };
+
+  const handleApprovalAction = async (leaveId, action) => {
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const response = await fetch(`${API_URL}/api/leaves/${leaveId}/action`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ action, comment: action === 'reject' ? 'Rejected by approver' : null }),
+        credentials: 'include'
+      });
+      
+      if (response.ok) {
+        const result = await response.json();
+        toast.success(result.message || `Leave ${action}d successfully`);
+        fetchData();
+      } else {
+        const error = await response.json();
+        toast.error(error.detail || `Failed to ${action} leave`);
+      }
+    } catch (error) {
+      toast.error(`Failed to ${action} leave`);
+    }
+  };
+
+  const calculateDays = (start, end) => {
+    if (!start || !end) return 0;
+    const startDate = new Date(start);
+    const endDate = new Date(end);
+    const diffTime = Math.abs(endDate - startDate);
+    return Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+  };
+
+  const handleDeleteLeave = async (leaveId) => {
+    if (!window.confirm('Are you sure you want to delete this leave request?')) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/leaves/${leaveId}`, {
+        method: 'DELETE',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Delete failed'); }
+      toast.success('Leave request deleted');
+      fetchData();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const getEmployeeName = (employeeId) => {
+    if (isEmployee && myProfile && myProfile.employee_id === employeeId) {
+      return `${myProfile.first_name} ${myProfile.last_name}`;
+    }
+    const emp = employees.find(e => e.employee_id === employeeId);
+    return emp ? `${emp.first_name} ${emp.last_name}` : employeeId;
+  };
+
+  const getStatusBadge = (status) => {
+    const config = STATUS_CONFIG[status] || { label: status, color: 'bg-slate-100 text-slate-800' };
+    return config;
+  };
+
+  const canUserApprove = (leaveStatus) => {
+    if (!user?.role) return false;
+    const allowedStatuses = ROLE_CAN_APPROVE[user.role] || [];
+    return allowedStatuses.includes(leaveStatus);
+  };
+
+  const filteredRequests = leaveRequests.filter(leave => {
+    const empName = getEmployeeName(leave.employee_id).toLowerCase();
+    const matchesSearch = empName.includes(searchTerm.toLowerCase()) || 
+                          leave.employee_id.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesStatus = statusFilter === 'all' || leave.status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  const pendingCount = leaveRequests.filter(l => ['pending', 'pending_l2', 'pending_l3'].includes(l.status)).length;
+  const approvedCount = leaveRequests.filter(l => l.status === 'approved').length;
+
+  const renderApprovalHistory = (leave) => {
+    if (!leave.approval_history || leave.approval_history.length === 0) {
+      return (
+        <div className="text-sm text-slate-500 italic">
+          No approval actions yet
+        </div>
+      );
+    }
+    
+    return (
+      <div className="space-y-2">
+        {leave.approval_history.map((action, idx) => (
+          <div key={idx} className="flex items-center gap-2 text-sm">
+            <Badge variant="outline" className={action.action === 'approve' ? 'border-green-500 text-green-600' : 'border-red-500 text-red-600'}>
+              {action.level}
+            </Badge>
+            <span className="text-slate-600">
+              {action.action === 'approve' ? '✓' : '✗'} by {action.user_name || action.role}
+            </span>
+            <span className="text-slate-400 text-xs">
+              {new Date(action.timestamp).toLocaleDateString()}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const renderApprovalFlow = (status) => {
+    const steps = [
+      { label: 'HOD', level: 'L1', status: 'pending' },
+      { label: 'HR', level: 'L2', status: 'pending_l2' },
+      { label: 'Principal', level: 'L3', status: 'pending_l3' },
+      { label: 'Done', level: 'Complete', status: 'approved' }
+    ];
+    
+    const currentIndex = steps.findIndex(s => s.status === status);
+    
+    return (
+      <div className="flex items-center gap-1 text-xs">
+        {steps.map((step, idx) => (
+          <React.Fragment key={step.level}>
+            <div className={`px-2 py-1 rounded ${
+              idx < currentIndex ? 'bg-green-100 text-green-700' :
+              idx === currentIndex ? 'bg-yellow-100 text-yellow-700 font-semibold' :
+              'bg-slate-100 text-slate-400'
+            }`}>
+              {step.label}
+            </div>
+            {idx < steps.length - 1 && (
+              <ArrowRight className={`w-3 h-3 ${idx < currentIndex ? 'text-green-500' : 'text-slate-300'}`} />
+            )}
+          </React.Fragment>
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-4 md:space-y-6 animate-fade-in" data-testid="leaves-page">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <div>
+          <h1 className="text-xl md:text-2xl lg:text-3xl font-bold text-slate-900 dark:text-white">
+            Leave Management
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Process and track leave requests
+          </p>
+        </div>
+        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+          <DialogTrigger asChild>
+            <Button className="btn-primary w-full md:w-auto" data-testid="apply-leave-btn">
+              <Plus className="w-4 h-4 mr-2" />
+              Apply Leave
+            </Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Apply for Leave</DialogTitle>
+              <p className="text-sm text-slate-500">Submit a new leave request for approval</p>
+            </DialogHeader>
+            <form onSubmit={handleSubmit} className="space-y-4 mt-4">
+              <div className="space-y-2">
+                <Label>Employee</Label>
+                {isEmployee ? (
+                  <div className="flex items-center gap-2 p-3 bg-slate-50 rounded-lg border" data-testid="employee-self-display">
+                    <User className="w-4 h-4 text-slate-500" />
+                    <span className="font-medium text-slate-800">
+                      {myProfile ? `${myProfile.first_name} ${myProfile.last_name}` : 'Loading...'}
+                    </span>
+                    {myProfile && <Badge variant="outline" className="ml-auto text-xs">{myProfile.department}</Badge>}
+                  </div>
+                ) : (
+                <Select
+                  value={formData.employee_id}
+                  onValueChange={(value) => setFormData({ ...formData, employee_id: value })}
+                >
+                  <SelectTrigger data-testid="select-employee">
+                    <SelectValue placeholder="Select employee" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {employees.map(emp => (
+                      <SelectItem key={emp.employee_id} value={emp.employee_id}>
+                        {emp.first_name} {emp.last_name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label>Leave Type</Label>
+                <Select
+                  value={formData.leave_type}
+                  onValueChange={(value) => setFormData({ ...formData, leave_type: value })}
+                >
+                  <SelectTrigger data-testid="select-leave-type">
+                    <SelectValue placeholder="Select leave type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {LEAVE_TYPES.map(type => (
+                      <SelectItem key={type} value={type}>{type}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Start Date</Label>
+                  <Input
+                    type="date"
+                    value={formData.start_date}
+                    onChange={(e) => {
+                      const start = e.target.value;
+                      setFormData({ 
+                        ...formData, 
+                        start_date: start,
+                        days: calculateDays(start, formData.end_date)
+                      });
+                    }}
+                    data-testid="leave-start-date"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>End Date</Label>
+                  <Input
+                    type="date"
+                    value={formData.end_date}
+                    onChange={(e) => {
+                      const end = e.target.value;
+                      setFormData({ 
+                        ...formData, 
+                        end_date: end,
+                        days: calculateDays(formData.start_date, end)
+                      });
+                    }}
+                    data-testid="leave-end-date"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 text-sm text-slate-500">
+                <Calendar className="w-4 h-4" />
+                <span>Total Days: <strong>{formData.days}</strong></span>
+              </div>
+              <div className="space-y-2">
+                <Label>Reason</Label>
+                <Textarea
+                  value={formData.reason}
+                  onChange={(e) => setFormData({ ...formData, reason: e.target.value })}
+                  placeholder="Enter reason for leave..."
+                  rows={3}
+                  data-testid="leave-reason"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-4">
+                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" className="btn-primary" data-testid="submit-leave-btn">
+                  Submit Request
+                </Button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      {/* Stats */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-4">
+        <Card className="stat-card">
+          <CardContent className="p-3 md:p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs md:text-sm text-slate-500">Total Requests</p>
+                <p className="text-2xl font-bold">{leaveRequests.length}</p>
+              </div>
+              <FileText className="w-8 h-8 text-blue-500" />
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="stat-card">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm text-slate-500">Pending</p>
+                <p className="text-2xl font-bold text-yellow-600">{pendingCount}</p>
+              </div>
+              <Clock className="w-8 h-8 text-yellow-500" />
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="stat-card">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm text-slate-500">Approved</p>
+                <p className="text-2xl font-bold text-green-600">{approvedCount}</p>
+              </div>
+              <CheckCircle className="w-8 h-8 text-green-500" />
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="stat-card border-2 border-[#DC2626]">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm text-slate-500">My Approvals</p>
+                <p className="text-2xl font-bold text-[#DC2626]">{myApprovals.length}</p>
+              </div>
+              <UserCheck className="w-8 h-8 text-[#DC2626]" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Tabs for different views */}
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+        <TabsList className={`grid w-full ${isEmployee ? 'grid-cols-1' : 'grid-cols-2'} mb-4`}>
+          <TabsTrigger value="all" data-testid="tab-all-leaves">
+            {isEmployee ? 'My Leave Requests' : 'All Leave Requests'}
+          </TabsTrigger>
+          {!isEmployee && (
+            <TabsTrigger value="pending" data-testid="tab-pending-approvals">
+              Pending My Approval ({myApprovals.length})
+            </TabsTrigger>
+          )}
+        </TabsList>
+
+        <TabsContent value="pending">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <UserCheck className="w-5 h-5 text-[#DC2626]" />
+                Leaves Pending Your Approval
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {myApprovals.length === 0 ? (
+                <div className="text-center py-12">
+                  <CheckCircle className="w-16 h-16 mx-auto text-green-300 mb-4" />
+                  <h3 className="text-lg font-medium text-slate-900 dark:text-white">All caught up!</h3>
+                  <p className="text-slate-500">No leave requests pending your approval</p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {myApprovals.map(leave => (
+                    <div key={leave.leave_id} className="border rounded-lg p-4 bg-slate-50 dark:bg-slate-800" data-testid={`approval-card-${leave.leave_id}`}>
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2">
+                            <User className="w-4 h-4 text-slate-500" />
+                            <span className="font-semibold">{getEmployeeName(leave.employee_id)}</span>
+                            <Badge variant="outline">{leave.leave_type}</Badge>
+                          </div>
+                          <div className="text-sm text-slate-600">
+                            <span>{new Date(leave.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+                            <span className="mx-2">→</span>
+                            <span>{new Date(leave.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+                            <span className="ml-2 font-medium">({leave.days} days)</span>
+                          </div>
+                          <div className="text-sm text-slate-500">
+                            <strong>Reason:</strong> {leave.reason}
+                          </div>
+                          <div className="mt-2">
+                            {renderApprovalFlow(leave.status)}
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <Button
+                            className="bg-green-600 hover:bg-green-700 text-white"
+                            onClick={() => handleApprovalAction(leave.leave_id, 'approve')}
+                            data-testid={`approve-${leave.leave_id}`}
+                          >
+                            <CheckCircle className="w-4 h-4 mr-2" />
+                            Approve
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="border-red-500 text-red-600 hover:bg-red-50"
+                            onClick={() => handleApprovalAction(leave.leave_id, 'reject')}
+                            data-testid={`reject-${leave.leave_id}`}
+                          >
+                            <XCircle className="w-4 h-4 mr-2" />
+                            Reject
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="all">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <CardTitle className="flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-[#DC2626]" />
+                  All Leave Requests
+                </CardTitle>
+                <div className="flex gap-2">
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                    <Input
+                      placeholder="Search..."
+                      className="pl-10 w-[200px]"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      data-testid="leave-search"
+                    />
+                  </div>
+                  <Select value={statusFilter} onValueChange={setStatusFilter}>
+                    <SelectTrigger className="w-[180px]" data-testid="leave-status-filter">
+                      <Filter className="w-4 h-4 mr-2" />
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Status</SelectItem>
+                      <SelectItem value="pending">Pending HOD</SelectItem>
+                      <SelectItem value="pending_l2">Pending Principal</SelectItem>
+                      <SelectItem value="pending_l3">Pending HR</SelectItem>
+                      <SelectItem value="approved">Approved</SelectItem>
+                      <SelectItem value="rejected">Rejected</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {loading ? (
+                <div className="space-y-4">
+                  {[...Array(5)].map((_, i) => (
+                    <div key={i} className="h-16 bg-slate-100 dark:bg-slate-800 rounded animate-pulse" />
+                  ))}
+                </div>
+              ) : filteredRequests.length === 0 ? (
+                <div className="text-center py-12">
+                  <FileText className="w-16 h-16 mx-auto text-slate-300 mb-4" />
+                  <h3 className="text-lg font-medium text-slate-900 dark:text-white">No leave requests</h3>
+                  <p className="text-slate-500">No leave requests found</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto responsive-card-table">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Employee</TableHead>
+                        <TableHead>Leave Type</TableHead>
+                        <TableHead>Duration</TableHead>
+                        <TableHead>Days</TableHead>
+                        <TableHead>Reason</TableHead>
+                        <TableHead>Approval Flow</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredRequests.map(leave => {
+                        const statusConfig = getStatusBadge(leave.status);
+                        const canApprove = canUserApprove(leave.status);
+                        
+                        return (
+                          <TableRow key={leave.leave_id} data-testid={`leave-row-${leave.leave_id}`}>
+                            <TableCell>
+                              <div>
+                                <p className="font-medium">{getEmployeeName(leave.employee_id)}</p>
+                                <code className="text-xs text-slate-500">{leave.employee_id}</code>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline">{leave.leave_type}</Badge>
+                            </TableCell>
+                            <TableCell>
+                              <div className="text-sm">
+                                <p>{new Date(leave.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</p>
+                                <p className="text-slate-500">to {new Date(leave.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</p>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <span className="font-semibold">{leave.days}</span>
+                            </TableCell>
+                            <TableCell>
+                              <p className="max-w-[200px] truncate text-sm text-slate-600">
+                                {leave.reason}
+                              </p>
+                            </TableCell>
+                            <TableCell>
+                              <div className="space-y-1">
+                                <Badge className={statusConfig.color}>
+                                  {statusConfig.label}
+                                </Badge>
+                                {leave.status !== 'approved' && leave.status !== 'rejected' && (
+                                  <div className="mt-1">
+                                    {renderApprovalFlow(leave.status)}
+                                  </div>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="flex justify-end gap-1">
+                                {canApprove && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="text-green-600 hover:bg-green-50"
+                                      onClick={() => handleApprovalAction(leave.leave_id, 'approve')}
+                                      data-testid={`approve-leave-${leave.leave_id}`}
+                                    >
+                                      <CheckCircle className="w-4 h-4" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="text-red-600 hover:bg-red-50"
+                                      onClick={() => handleApprovalAction(leave.leave_id, 'reject')}
+                                      data-testid={`reject-leave-${leave.leave_id}`}
+                                    >
+                                      <XCircle className="w-4 h-4" />
+                                    </Button>
+                                  </>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="text-slate-400 hover:text-red-600 hover:bg-red-50"
+                                  onClick={() => handleDeleteLeave(leave.leave_id)}
+                                  data-testid={`delete-leave-${leave.leave_id}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      {/* Approval Flow Info Card */}
+      <Card className="bg-slate-50 dark:bg-slate-800/50">
+        <CardContent className="p-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-500 mt-0.5" />
+            <div>
+              <h4 className="font-medium text-slate-900 dark:text-white">Leave Approval Workflow</h4>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                Leave requests follow a 3-level approval hierarchy: 
+                <span className="font-medium"> Employee submits → HOD (L1) → Principal (L2) → HR (L3) → Approved</span>
+              </p>
+              <div className="flex gap-4 mt-2 text-xs text-slate-500">
+                <span>HOD: First approval</span>
+                <span>Principal: Second approval</span>
+                <span>HR: Final approval</span>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

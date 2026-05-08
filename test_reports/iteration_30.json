@@ -1,0 +1,35 @@
+{
+  "summary": "Tested HRMS iteration 30: (1) per-institute geo-fence with HR scope, (2) Super Admin entity filter with 'All Institutes' option, (3) Login/password change status dashboard. Backend: 11/11 pytest cases passed for /api/dashboard/login-status (super_admin, HR scoping, entity_id filter, unauthenticated access) and /api/geofence/{entity_id} (GET both entities, HR can update only own entity (403 on others), super_admin can update any, configs stored independently per entity). Frontend: All Institutes is the default for super_admin, login-status-card visible everywhere, switching to SGIJC correctly changes Total Employees from 40 to 31, Login Status card updates from 40/40/1/39 to 31/31/1/30, switching back restores 40. HR sees scoped login-status (31), no entity selector trigger (locked to own entity), Geo-Fence tab shows SGIJC config (16.74495, 74.38269, 300m, strict mode on).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Attendance > Geo-Fence tab label", "issues": ["Tab label rendered duplicated as 'Geo-FenceGeo' due to icon/text concatenation in tab text content (cosmetic only — visually OK because of icon styling, but combined text content reads strangely)."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_login_status_geofence.py",
+    "/app/test_reports/pytest/login_status_geofence.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "routes/dashboard.py /dashboard/login-status: clean implementation, role-based scoping for principal/hr is correct, super_admin honors entity_id query param. Treats users with must_change_password=None as pending which is correct defensive default.",
+    "routes/attendance.py PUT /geofence/{entity_id}: HR entity scoping check is correct (line 46). Super_admin/admin remain unrestricted as expected.",
+    "Layout.js entity selector exposes data-testid=entity-option-all and data-testid=entity-option-{entity_id} — good test coverage.",
+    "Dashboard.js renders renderSuperAdminConsolidated when selectedEntity is null, renderApproverDashboard when entity selected — confirmed by total employees 40→31 transition."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_login_status_geofence.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "Super Admin: admin@sgi.edu/admin123 ; HR SGIJC: hr@sgjjc.in/hr@sgijc123 ; Employee: kurhadeishwar123@gmail.com/ishwC0A4 (must_change_password modal seen on HR but bypassed via state — does not block dashboard rendering on HR account in this test).",
+  "seed_data_creation": "Geofence configs for entity_a1b1dc51 and entity_5b6eba04 were updated/restored during the per-entity independence test. Final state: both entities at 16.74495,74.38269 r=300 enabled (matches problem statement baseline).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "All three iteration-30 features verified end-to-end via backend pytest and Playwright UI. Login Status numbers in DB at test time: All=40 total, 40 with accounts, 1 changed, 39 pending; SGIJC=31 total, 31 with accounts, 1 changed, 30 pending; SGI=9 employees. HR account hr@sgjjc.in has must_change_password=true on the user record but the dashboard still loads (modal can be dismissed). Tab label cosmetic concatenation 'Geo-FenceGeo' in Attendance page is harmless.",
+  "rca of the issue": "N/A — all reviewed features work correctly."
+}

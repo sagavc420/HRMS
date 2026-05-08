@@ -1,0 +1,579 @@
+from fastapi import APIRouter, HTTPException, Depends, Request, Response, UploadFile, File
+from fastapi.security import HTTPBearer
+from fastapi.responses import StreamingResponse
+from typing import List, Optional, Dict, Any
+from datetime import datetime, timezone, timedelta
+import uuid
+import logging
+import pandas as pd
+import io
+from pathlib import Path
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+
+from database import db
+from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from config import *
+from models import *
+from helpers.audit import log_audit
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+# ==================== EMPLOYEE ENDPOINTS ====================
+
+@router.post("/employees")
+async def create_employee(emp_data: EmployeeCreate, current_user: dict = Depends(require_permission("employees.add"))):
+    emp = Employee(**emp_data.model_dump())
+    emp_dict = emp.model_dump()
+    emp_dict["created_at"] = emp_dict["created_at"].isoformat()
+    emp_dict["updated_at"] = emp_dict["updated_at"].isoformat()
+    await db.employees.insert_one(emp_dict)
+    
+    # Initialize leave balances
+    leave_balances = []
+    for leave_type in LEAVE_TYPES:
+        balance = {
+            "employee_id": emp.employee_id,
+            "leave_type": leave_type,
+            "total": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10,
+            "used": 0,
+            "balance": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10
+        }
+        leave_balances.append(balance)
+    await db.leave_balances.insert_many(leave_balances)
+    
+    await log_audit(current_user, "create", "employee", emp.employee_id, f"Created employee: {emp.first_name} {emp.last_name} ({emp.email})")
+    return emp
+
+@router.get("/employees")
+async def get_employees(
+    entity_id: Optional[str] = None,
+    department: Optional[str] = None,
+    category: Optional[str] = None,
+    is_active: Optional[bool] = True,
+    current_user: dict = Depends(require_permission("employees.view"))
+):
+    query = {}
+    user_role = current_user.get("role")
+    
+    # Role-based filtering
+    if user_role == "hod":
+        # HOD can only see their department employees
+        user_dept = current_user.get("department")
+        if user_dept:
+            query["department"] = user_dept
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    elif user_role in ["principal", "dean"]:
+        # Principal sees all departments in their entity
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    elif user_role not in ["super_admin", "admin"]:
+        # Other roles see only their entity
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    elif entity_id:
+        query["entity_id"] = entity_id
+    
+    # Additional filters (only if not already restricted by role)
+    if department and "department" not in query:
+        query["department"] = department
+    if category:
+        query["category"] = category
+    if is_active is not None:
+        query["is_active"] = is_active
+    
+    employees = await db.employees.find(query, {"_id": 0}).to_list(1000)
+    return employees
+
+@router.get("/employees/{employee_id}")
+async def get_employee(employee_id: str, current_user: dict = Depends(require_permission("employees.view"))):
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    return emp
+
+@router.put("/employees/{employee_id}")
+async def update_employee(employee_id: str, emp_data: dict, current_user: dict = Depends(require_permission("employees.edit"))):
+    # Check salary edit permission if salary fields are being modified
+    salary_fields = ["basic_salary", "pay_scale"]
+    if any(f in emp_data for f in salary_fields):
+        if not await check_permission(current_user, "employees.edit_salary"):
+            raise HTTPException(status_code=403, detail="Cannot modify salary fields")
+    
+    emp_data["updated_at"] = datetime.now(timezone.utc).isoformat()
+    result = await db.employees.update_one({"employee_id": employee_id}, {"$set": emp_data})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    await log_audit(current_user, "update", "employee", employee_id, f"Updated employee fields: {list(emp_data.keys())}")
+    return emp
+
+@router.delete("/employees/{employee_id}")
+async def delete_employee(employee_id: str, permanent: bool = False, current_user: dict = Depends(require_permission("employees.delete"))):
+    if permanent and current_user.get("role") == "super_admin":
+        # Permanent delete - remove from all collections
+        emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+        if not emp:
+            raise HTTPException(status_code=404, detail="Employee not found")
+        await db.employees.delete_one({"employee_id": employee_id})
+        # Also remove linked user account
+        if emp.get("email"):
+            await db.users.delete_one({"email": emp["email"], "role": "employee"})
+        # Remove related records
+        await db.attendance.delete_many({"employee_id": employee_id})
+        await db.leave_requests.delete_many({"employee_id": employee_id})
+        await db.face_registrations.delete_many({"employee_id": employee_id})
+        await log_audit(current_user, "permanent_delete", "employee", employee_id, f"Permanently deleted employee {employee_id} and all related records")
+        return {"message": "Employee permanently deleted"}
+    else:
+        result = await db.employees.update_one(
+            {"employee_id": employee_id},
+            {"$set": {"is_active": False, "updated_at": datetime.now(timezone.utc).isoformat()}}
+        )
+        if result.matched_count == 0:
+            raise HTTPException(status_code=404, detail="Employee not found")
+        await log_audit(current_user, "deactivate", "employee", employee_id, f"Deactivated employee {employee_id}")
+        return {"message": "Employee deactivated"}
+
+# ==================== BULK EMPLOYEE UPLOAD ====================
+
+@router.get("/employees/bulk-upload/template")
+async def get_bulk_upload_template(current_user: dict = Depends(require_permission("employees.add"))):
+    """Download Excel template for bulk employee upload"""
+    
+    template_data = {
+        'first_name': ['John', 'Jane'],
+        'middle_name': ['Kumar', 'Rani'],
+        'last_name': ['Doe', 'Smith'],
+        'email': ['john.doe@sgi.edu', 'jane.smith@sgi.edu'],
+        'phone': ['9876543210', '9876543211'],
+        'gender': ['Male', 'Female'],
+        'date_of_birth': ['1990-01-15', '1992-05-20'],
+        'category': ['Assistant Professor', 'Lecturer'],
+        'department': ['Computer Science', 'Electronics'],
+        'designation': ['Assistant Professor', 'Senior Lecturer'],
+        'date_of_joining': ['2023-01-01', '2023-06-15'],
+        'appointment_type': ['Permanent', 'Contract'],
+        'gross_salary': [120000, 90000],
+        'basic_salary': [80000, 60000],
+        'agp': [7000, 6000],
+        'da': [12000, 9000],
+        'hra': [10000, 8000],
+        'cla': [3000, 2000],
+        'other_allowance': [8000, 5000],
+        'provident_fund': [9600, 7200],
+        'profession_tax': [200, 200],
+        'bus': [0, 500],
+        'accommodation': [0, 0],
+        'tds': [5000, 3000],
+        'localmart': [0, 0],
+        'other': [0, 0],
+        'highest_qualification': ['M.Tech', 'M.Sc'],
+        'experience_years': [5, 3],
+        'address': ['123 Main St, City', '456 Oak Ave, Town'],
+        'bank_name': ['SBI', 'HDFC'],
+        'bank_account': ['1234567890', '0987654321'],
+        'ifsc_code': ['SBIN0001234', 'HDFC0001234']
+    }
+    
+    df = pd.DataFrame(template_data)
+    
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        df.to_excel(writer, sheet_name='Employees', index=False)
+        
+        instructions = pd.DataFrame({
+            'Field': list(template_data.keys()),
+            'Required': ['Yes', 'No', 'Yes', 'Yes', 'No', 'No', 'No', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes',
+                         'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No',
+                         'No', 'No', 'No', 'No', 'No', 'No'],
+            'Description': [
+                'Employee first name', 'Middle name', 'Employee last name',
+                'Valid email address (must be unique)', '10-digit phone number', 'Male/Female/Other',
+                'Format: YYYY-MM-DD', 'Professor/Associate Professor/Assistant Professor/Lecturer/etc.',
+                'Department name (e.g., Computer Science)', 'Job designation', 'Format: YYYY-MM-DD',
+                'Permanent/Contract/Adhoc/Guest',
+                'Monthly gross salary in INR', 'Monthly basic salary in INR',
+                'Academic Grade Pay', 'Dearness Allowance', 'House Rent Allowance',
+                'City Living Allowance', 'Other allowances',
+                'Provident Fund deduction', 'Professional Tax', 'Bus transport deduction',
+                'Accommodation deduction', 'Tax Deducted at Source', 'Localmart deduction',
+                'Other deductions',
+                'PhD/M.Tech/M.Sc/MBA/B.Tech/etc.', 'Years of experience (number)',
+                'Full address', 'Bank name', 'Bank account number', 'Bank IFSC code'
+            ]
+        })
+        instructions.to_excel(writer, sheet_name='Instructions', index=False)
+    
+    output.seek(0)
+    
+    return StreamingResponse(
+        output,
+        media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition': 'attachment; filename=employee_upload_template.xlsx'}
+    )
+
+@router.post("/employees/bulk-upload")
+async def bulk_upload_employees(
+    file: UploadFile = File(...),
+    entity_id: Optional[str] = None,
+    current_user: dict = Depends(require_permission("employees.add"))
+):
+    """Bulk upload employees from Excel file"""
+    
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="Please upload an Excel file (.xlsx or .xls)")
+    
+    # Determine entity_id
+    upload_entity_id = entity_id or current_user.get("entity_id")
+    if not upload_entity_id:
+        # Get first entity as default
+        first_entity = await db.entities.find_one({}, {"_id": 0, "entity_id": 1})
+        if first_entity:
+            upload_entity_id = first_entity["entity_id"]
+        else:
+            raise HTTPException(status_code=400, detail="No entity found. Please specify entity_id.")
+    
+    try:
+        # Read Excel file
+        contents = await file.read()
+        df = pd.read_excel(io.BytesIO(contents), sheet_name='Employees')
+        
+        # Validate required columns
+        required_cols = ['first_name', 'last_name', 'email', 'category', 'department', 'designation', 'date_of_joining', 'appointment_type']
+        missing_cols = [col for col in required_cols if col not in df.columns]
+        if missing_cols:
+            raise HTTPException(status_code=400, detail=f"Missing required columns: {', '.join(missing_cols)}")
+        
+        results = {
+            "success": [],
+            "errors": [],
+            "total_rows": len(df)
+        }
+        
+        for idx, row in df.iterrows():
+            try:
+                # Skip empty rows
+                if pd.isna(row.get('email')):
+                    continue
+                
+                # Check for duplicate email
+                existing = await db.employees.find_one({"email": str(row['email']).strip()}, {"_id": 0})
+                if existing:
+                    results["errors"].append({
+                        "row": idx + 2,  # Excel row (1-indexed + header)
+                        "email": str(row['email']),
+                        "error": "Email already exists"
+                    })
+                    continue
+                
+                # Create employee
+                emp_data = {
+                    "entity_id": upload_entity_id,
+                    "first_name": str(row['first_name']).strip(),
+                    "middle_name": str(row.get('middle_name', '')).strip() if pd.notna(row.get('middle_name')) else None,
+                    "last_name": str(row['last_name']).strip(),
+                    "email": str(row['email']).strip().lower(),
+                    "phone": str(row.get('phone', '')).strip() if pd.notna(row.get('phone')) else None,
+                    "gender": str(row.get('gender', '')).strip() if pd.notna(row.get('gender')) else None,
+                    "date_of_birth": str(row.get('date_of_birth', '')).split()[0] if pd.notna(row.get('date_of_birth')) else None,
+                    "category": str(row['category']).strip(),
+                    "department": str(row['department']).strip(),
+                    "designation": str(row['designation']).strip(),
+                    "date_of_joining": str(row['date_of_joining']).split()[0],
+                    "appointment_type": str(row['appointment_type']).strip(),
+                    "basic_salary": float(row.get('basic_salary', 0)) if pd.notna(row.get('basic_salary')) else 0,
+                    "gross_salary": float(row.get('gross_salary', 0)) if pd.notna(row.get('gross_salary')) else 0,
+                    "agp": float(row.get('agp', 0)) if pd.notna(row.get('agp')) else 0,
+                    "da": float(row.get('da', 0)) if pd.notna(row.get('da')) else 0,
+                    "hra": float(row.get('hra', 0)) if pd.notna(row.get('hra')) else 0,
+                    "cla": float(row.get('cla', 0)) if pd.notna(row.get('cla')) else 0,
+                    "other_allowance": float(row.get('other_allowance', 0)) if pd.notna(row.get('other_allowance')) else 0,
+                    "provident_fund": float(row.get('provident_fund', 0)) if pd.notna(row.get('provident_fund')) else 0,
+                    "profession_tax": float(row.get('profession_tax', 0)) if pd.notna(row.get('profession_tax')) else 0,
+                    "bus": float(row.get('bus', 0)) if pd.notna(row.get('bus')) else 0,
+                    "accommodation": float(row.get('accommodation', 0)) if pd.notna(row.get('accommodation')) else 0,
+                    "tds": float(row.get('tds', 0)) if pd.notna(row.get('tds')) else 0,
+                    "localmart": float(row.get('localmart', 0)) if pd.notna(row.get('localmart')) else 0,
+                    "other_deduction": float(row.get('other', 0)) if pd.notna(row.get('other')) else 0,
+                    "highest_qualification": str(row.get('highest_qualification', '')).strip() if pd.notna(row.get('highest_qualification')) else None,
+                    "experience_years": int(row.get('experience_years', 0)) if pd.notna(row.get('experience_years')) else 0,
+                    "address": str(row.get('address', '')).strip() if pd.notna(row.get('address')) else None,
+                    "bank_name": str(row.get('bank_name', '')).strip() if pd.notna(row.get('bank_name')) else None,
+                    "bank_account": str(row.get('bank_account', '')).strip() if pd.notna(row.get('bank_account')) else None,
+                    "ifsc_code": str(row.get('ifsc_code', '')).strip() if pd.notna(row.get('ifsc_code')) else None,
+                }
+                
+                emp = Employee(**emp_data)
+                emp_dict = emp.model_dump()
+                emp_dict["created_at"] = emp_dict["created_at"].isoformat()
+                emp_dict["updated_at"] = emp_dict["updated_at"].isoformat()
+                await db.employees.insert_one(emp_dict)
+                
+                # Initialize leave balances
+                leave_balances = []
+                for leave_type in LEAVE_TYPES:
+                    balance = {
+                        "employee_id": emp.employee_id,
+                        "leave_type": leave_type,
+                        "total": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10,
+                        "used": 0,
+                        "balance": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10
+                    }
+                    leave_balances.append(balance)
+                await db.leave_balances.insert_many(leave_balances)
+                
+                results["success"].append({
+                    "row": idx + 2,
+                    "employee_id": emp.employee_id,
+                    "name": f"{emp.first_name} {emp.last_name}",
+                    "email": emp.email
+                })
+                
+            except Exception as e:
+                results["errors"].append({
+                    "row": idx + 2,
+                    "email": str(row.get('email', 'N/A')),
+                    "error": str(e)
+                })
+        
+        await log_audit(current_user, "bulk_upload", "employee", None, f"Bulk uploaded {len(results['success'])} employees, {len(results['errors'])} errors")
+        return {
+            "message": f"Bulk upload completed. {len(results['success'])} employees added, {len(results['errors'])} errors.",
+            "results": results
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to process file: {str(e)}")
+
+
+# ==================== EMPLOYEE PHOTO UPLOAD ====================
+
+@router.post("/employees/{employee_id}/photo")
+async def upload_employee_photo(employee_id: str, file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
+    """Upload employee profile photo - employees can upload their own"""
+    user_role = current_user.get("role")
+    if user_role == "employee":
+        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        if not emp or emp["employee_id"] != employee_id:
+            raise HTTPException(status_code=403, detail="Can only upload your own photo")
+    elif user_role not in ["hr", "admin", "super_admin", "finance", "principal", "hod"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    if file.content_type not in ["image/jpeg", "image/png", "image/webp"]:
+        raise HTTPException(status_code=400, detail="Only JPEG, PNG, WEBP images allowed")
+    
+    contents = await file.read()
+    if len(contents) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size must be less than 2MB")
+    
+    photos_dir = Path("uploads/photos")
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    ext = file.filename.split(".")[-1] if "." in file.filename else "jpg"
+    filename = f"{employee_id}.{ext}"
+    filepath = photos_dir / filename
+    with open(filepath, "wb") as f:
+        f.write(contents)
+    
+    photo_url = f"/api/employees/{employee_id}/photo"
+    await db.employees.update_one({"employee_id": employee_id}, {"$set": {"profile_picture": photo_url}})
+    return {"message": "Photo uploaded", "photo_url": photo_url}
+
+@router.get("/employees/{employee_id}/photo")
+async def get_employee_photo(employee_id: str):
+    """Get employee profile photo"""
+    photos_dir = Path("uploads/photos")
+    for ext in ["jpg", "jpeg", "png", "webp"]:
+        filepath = photos_dir / f"{employee_id}.{ext}"
+        if filepath.exists():
+            media_type = f"image/{'jpeg' if ext in ['jpg','jpeg'] else ext}"
+            return StreamingResponse(open(filepath, "rb"), media_type=media_type)
+    raise HTTPException(status_code=404, detail="Photo not found")
+
+@router.post("/users/me/photo")
+async def upload_user_photo(file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
+    """Upload photo for current user (works for all roles including those without employee records)"""
+    if file.content_type not in ["image/jpeg", "image/png", "image/webp"]:
+        raise HTTPException(status_code=400, detail="Only JPEG, PNG, WEBP images allowed")
+    
+    contents = await file.read()
+    if len(contents) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size must be less than 2MB")
+    
+    user_id = current_user.get("user_id")
+    photos_dir = Path("uploads/photos")
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    ext = file.filename.split(".")[-1] if "." in file.filename else "jpg"
+    filename = f"user_{user_id}.{ext}"
+    filepath = photos_dir / filename
+    with open(filepath, "wb") as f:
+        f.write(contents)
+    
+    photo_url = f"/api/users/{user_id}/photo"
+    await db.users.update_one({"user_id": user_id}, {"$set": {"profile_picture": photo_url}})
+    
+    # Also update employee record if exists
+    emp = await db.employees.find_one({"email": current_user.get("email")}, {"_id": 0})
+    if emp:
+        emp_photo_url = f"/api/employees/{emp['employee_id']}/photo"
+        # Copy file for employee path too
+        emp_filepath = photos_dir / f"{emp['employee_id']}.{ext}"
+        with open(emp_filepath, "wb") as f:
+            f.write(contents)
+        await db.employees.update_one({"employee_id": emp["employee_id"]}, {"$set": {"profile_picture": emp_photo_url}})
+    
+    return {"message": "Photo uploaded", "photo_url": photo_url}
+
+@router.get("/users/{user_id}/photo")
+async def get_user_photo(user_id: str):
+    """Get user profile photo"""
+    photos_dir = Path("uploads/photos")
+    for ext in ["jpg", "jpeg", "png", "webp"]:
+        filepath = photos_dir / f"user_{user_id}.{ext}"
+        if filepath.exists():
+            media_type = f"image/{'jpeg' if ext in ['jpg','jpeg'] else ext}"
+            return StreamingResponse(open(filepath, "rb"), media_type=media_type)
+    raise HTTPException(status_code=404, detail="Photo not found")
+
+
+# ==================== EMPLOYEE EXIT MANAGEMENT ====================
+
+@router.post("/employees/{employee_id}/exit")
+async def exit_employee(employee_id: str, exit_date: str, reason: str = "Resignation", remarks: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    """Exit/offboard an employee - HR only"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR can exit employees")
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    exit_record = {
+        "exit_id": f"exit_{uuid.uuid4().hex[:10]}",
+        "employee_id": employee_id, "entity_id": emp.get("entity_id"),
+        "exit_date": exit_date, "reason": reason, "remarks": remarks,
+        "processed_by": current_user.get("user_id"),
+        "relieving_letter_generated": False, "experience_letter_generated": False,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.employee_exits.insert_one(exit_record)
+    await db.employees.update_one({"employee_id": employee_id}, {"$set": {"is_active": False, "exit_date": exit_date, "exit_reason": reason}})
+    await db.users.update_one({"email": emp.get("email")}, {"$set": {"is_active": False}})
+    exit_record.pop("_id", None)
+    await log_audit(current_user, "exit", "employee", employee_id, f"Processed exit for employee {employee_id}: {reason}")
+    return exit_record
+
+@router.get("/employees/exits")
+async def get_exit_records(entity_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    """Get employee exit records"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    query = {}
+    if entity_id:
+        query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
+        query["entity_id"] = current_user["entity_id"]
+    exits = await db.employee_exits.find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return exits
+
+@router.get("/employees/{employee_id}/relieving-letter")
+async def generate_relieving_letter(employee_id: str, current_user: dict = Depends(get_current_user)):
+    """Generate relieving letter PDF"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    entity = await db.entities.find_one({"entity_id": emp.get("entity_id")}, {"_id": 0}) or {}
+    
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=50, bottomMargin=50)
+    styles = getSampleStyleSheet()
+    elements = []
+    
+    title_style = ParagraphStyle('Title', parent=styles['Heading1'], alignment=1, fontSize=18, spaceAfter=10, textColor=colors.HexColor('#DC2626'))
+    body_style = ParagraphStyle('Body', parent=styles['Normal'], fontSize=12, leading=18, spaceBefore=10)
+    
+    elements.append(Paragraph(entity.get('name', 'Sanjay Ghodawat Institute'), title_style))
+    elements.append(Paragraph("RELIEVING LETTER", ParagraphStyle('Sub', alignment=1, fontSize=14, spaceAfter=30)))
+    elements.append(Paragraph(f"Date: {datetime.now().strftime('%d %B %Y')}", body_style))
+    elements.append(Paragraph(f"Ref: SGI/HR/RL/{datetime.now().strftime('%Y')}/{employee_id}", body_style))
+    elements.append(Spacer(1, 20))
+    
+    name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}"
+    elements.append(Paragraph(f"To,<br/><b>{name}</b><br/>{emp.get('designation', '')}<br/>Department: {emp.get('department', '')}", body_style))
+    elements.append(Spacer(1, 20))
+    elements.append(Paragraph(f"Dear {name},", body_style))
+    elements.append(Paragraph(
+        f"This is to certify that <b>{name}</b> was employed with <b>{entity.get('name', 'SGI')}</b> "
+        f"as <b>{emp.get('designation', '')}</b> in the <b>{emp.get('department', '')}</b> department "
+        f"from <b>{emp.get('date_of_joining', 'N/A')}</b> to <b>{emp.get('exit_date', datetime.now().strftime('%Y-%m-%d'))}</b>.", body_style))
+    elements.append(Paragraph(
+        f"We confirm that {name} has been relieved from duties and all dues have been settled. "
+        f"We wish all the best in future endeavors.", body_style))
+    elements.append(Spacer(1, 50))
+    elements.append(Paragraph("For " + entity.get('name', 'SGI'), body_style))
+    elements.append(Spacer(1, 30))
+    elements.append(Paragraph("_________________________", body_style))
+    elements.append(Paragraph("Authorized Signatory (HR)", body_style))
+    
+    doc.build(elements)
+    buffer.seek(0)
+    await db.employee_exits.update_one({"employee_id": employee_id}, {"$set": {"relieving_letter_generated": True}})
+    return StreamingResponse(buffer, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=Relieving_Letter_{name.replace(' ','_')}.pdf"})
+
+@router.get("/employees/{employee_id}/experience-letter")
+async def generate_experience_letter(employee_id: str, current_user: dict = Depends(get_current_user)):
+    """Generate experience letter PDF"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    entity = await db.entities.find_one({"entity_id": emp.get("entity_id")}, {"_id": 0}) or {}
+    
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=50, bottomMargin=50)
+    styles = getSampleStyleSheet()
+    elements = []
+    
+    title_style = ParagraphStyle('Title', parent=styles['Heading1'], alignment=1, fontSize=18, spaceAfter=10, textColor=colors.HexColor('#DC2626'))
+    body_style = ParagraphStyle('Body', parent=styles['Normal'], fontSize=12, leading=18, spaceBefore=10)
+    
+    elements.append(Paragraph(entity.get('name', 'Sanjay Ghodawat Institute'), title_style))
+    elements.append(Paragraph("EXPERIENCE CERTIFICATE", ParagraphStyle('Sub', alignment=1, fontSize=14, spaceAfter=30)))
+    elements.append(Paragraph(f"Date: {datetime.now().strftime('%d %B %Y')}", body_style))
+    elements.append(Paragraph(f"Ref: SGI/HR/EXP/{datetime.now().strftime('%Y')}/{employee_id}", body_style))
+    elements.append(Spacer(1, 20))
+    elements.append(Paragraph("TO WHOM IT MAY CONCERN", ParagraphStyle('ToWhom', alignment=1, fontSize=12, spaceAfter=20)))
+    
+    name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}"
+    join_date = emp.get('date_of_joining', 'N/A')
+    exit_date = emp.get('exit_date', datetime.now().strftime('%Y-%m-%d'))
+    
+    elements.append(Paragraph(
+        f"This is to certify that <b>{name}</b> has worked with <b>{entity.get('name', 'SGI')}</b> "
+        f"as <b>{emp.get('designation', '')}</b> in the <b>{emp.get('department', '')}</b> department "
+        f"from <b>{join_date}</b> to <b>{exit_date}</b>.", body_style))
+    
+    exp = emp.get('experience_years', 0)
+    elements.append(Paragraph(
+        f"During the tenure of <b>{exp} year(s)</b>, {name} has demonstrated excellent professional skills "
+        f"and was found to be sincere, hardworking, and dedicated. The conduct and character has been satisfactory.", body_style))
+    elements.append(Paragraph(
+        f"We wish {name} all the best in future professional pursuits.", body_style))
+    elements.append(Spacer(1, 50))
+    elements.append(Paragraph("For " + entity.get('name', 'SGI'), body_style))
+    elements.append(Spacer(1, 30))
+    elements.append(Paragraph("_________________________", body_style))
+    elements.append(Paragraph("Authorized Signatory (HR)", body_style))
+    
+    doc.build(elements)
+    buffer.seek(0)
+    await db.employee_exits.update_one({"employee_id": employee_id}, {"$set": {"experience_letter_generated": True}})
+    return StreamingResponse(buffer, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=Experience_Letter_{name.replace(' ','_')}.pdf"})
+

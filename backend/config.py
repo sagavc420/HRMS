@@ -1,0 +1,179 @@
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / '.env')
+
+# JWT Configuration
+JWT_SECRET = os.environ.get('JWT_SECRET', 'hrms-secret-key-change-in-production')
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRATION_HOURS = 24
+
+# Email Configuration (Resend)
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
+SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+
+# All available permissions in the system
+ALL_PERMISSIONS = [
+    "users.view", "users.add", "users.edit", "users.delete", "users.approve",
+    "roles.view", "roles.add", "roles.edit", "roles.delete", "roles.assign",
+    "entities.view", "entities.add", "entities.edit", "entities.delete",
+    "employees.view", "employees.add", "employees.edit", "employees.delete",
+    "employees.view_salary", "employees.edit_salary",
+    "attendance.view", "attendance.mark", "attendance.edit", "attendance.bulk_mark",
+    "leaves.view", "leaves.apply", "leaves.approve_l1", "leaves.approve_l2",
+    "leaves.approve_l3", "leaves.reject", "leaves.view_all",
+    "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
+    "reports.view", "reports.export", "reports.compliance",
+    "settings.view", "settings.edit", "settings.system"
+]
+
+DEFAULT_ROLES = {
+    "super_admin": {
+        "name": "Super Administrator",
+        "description": "Full system access - can manage entities and all settings",
+        "is_system_role": True,
+        "permissions": ALL_PERMISSIONS
+    },
+    "admin": {
+        "name": "Administrator",
+        "description": "Entity administrator - manages users and settings within entity",
+        "is_system_role": True,
+        "permissions": [
+            "users.view", "users.add", "users.edit", "users.approve",
+            "roles.view", "roles.assign",
+            "employees.view", "employees.add", "employees.edit", "employees.delete",
+            "employees.view_salary", "employees.edit_salary",
+            "attendance.view", "attendance.mark", "attendance.edit", "attendance.bulk_mark",
+            "leaves.view", "leaves.apply", "leaves.approve_l1", "leaves.approve_l2",
+            "leaves.approve_l3", "leaves.reject", "leaves.view_all",
+            "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
+            "reports.view", "reports.export", "reports.compliance",
+            "settings.view", "settings.edit"
+        ]
+    },
+    "hr": {
+        "name": "HR Manager",
+        "description": "Human Resources manager - handles employee lifecycle and final leave approvals",
+        "is_system_role": True,
+        "permissions": [
+            "users.view", "users.add", "users.edit", "users.approve",
+            "roles.view",
+            "employees.view", "employees.add", "employees.edit",
+            "employees.view_salary", "employees.edit_salary",
+            "attendance.view", "attendance.mark", "attendance.edit", "attendance.bulk_mark",
+            "leaves.view", "leaves.apply", "leaves.approve_l3", "leaves.reject", "leaves.view_all",
+            "payroll.view", "payroll.generate", "payroll.view_all",
+            "reports.view", "reports.export",
+            "settings.view"
+        ]
+    },
+    "principal": {
+        "name": "Principal/Dean",
+        "description": "Institution head - second level leave approval",
+        "is_system_role": True,
+        "permissions": [
+            "users.view",
+            "employees.view",
+            "attendance.view",
+            "leaves.view", "leaves.apply", "leaves.approve_l2", "leaves.view_all",
+            "payroll.view",
+            "reports.view", "reports.compliance",
+            "settings.view"
+        ]
+    },
+    "hod": {
+        "name": "Head of Department",
+        "description": "Department head - first level leave approval for department",
+        "is_system_role": True,
+        "permissions": [
+            "users.view",
+            "employees.view",
+            "attendance.view", "attendance.mark",
+            "leaves.view", "leaves.apply", "leaves.approve_l1",
+            "payroll.view",
+            "reports.view",
+            "settings.view"
+        ]
+    },
+    "finance": {
+        "name": "Finance Manager",
+        "description": "Finance department - payroll and financial reports",
+        "is_system_role": True,
+        "permissions": [
+            "employees.view", "employees.view_salary",
+            "attendance.view",
+            "leaves.view",
+            "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
+            "reports.view", "reports.export",
+            "settings.view"
+        ]
+    },
+    "employee": {
+        "name": "Employee",
+        "description": "Regular staff member - basic self-service access",
+        "is_system_role": True,
+        "permissions": [
+            "attendance.view",
+            "leaves.view", "leaves.apply",
+            "payroll.view",
+            "settings.view"
+        ]
+    }
+}
+
+DEFAULT_LEAVE_APPROVAL_HIERARCHY = {
+    "L1": ["hod"],
+    "L2": ["hr", "admin"],
+    "L3": ["principal", "dean", "super_admin"]
+}
+
+LEAVE_APPROVAL_HIERARCHY = DEFAULT_LEAVE_APPROVAL_HIERARCHY
+
+ENTITY_TYPES = ["International School", "JEE/NEET Coaching Academy", "University (UGC)", "Engineering/Polytechnic (AICTE)"]
+
+EMPLOYEE_CATEGORIES = [
+    "Professor", "Associate Professor", "Assistant Professor",
+    "Lecturer", "Visiting Faculty", "School Teacher",
+    "Coaching Faculty", "Lab Instructor", "Non-teaching Staff",
+    "Contract/Adhoc Faculty", "Guest Faculty"
+]
+
+LEAVE_TYPES = [
+    "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
+    "Paternity Leave", "Study Leave", "Academic Leave", "On-Duty", "Vacation Leave"
+]
+
+APPOINTMENT_TYPES = ["Permanent", "11-Month Contract", "Temporary", "Contractual", "Visiting", "Ad-hoc", "Probation"]
+
+DOCUMENT_CATEGORIES = {
+    "personal": {
+        "name": "Personal Documents",
+        "types": ["PAN Card", "Aadhar Card", "Voter ID", "Passport", "Driving License", "Other ID"]
+    },
+    "educational": {
+        "name": "Educational Documents",
+        "types": ["10th Marksheet", "10th Certificate", "12th Marksheet", "12th Certificate",
+                 "Graduation Marksheet", "Graduation Degree", "Post-Graduation Marksheet",
+                 "Post-Graduation Degree", "PhD Certificate", "Diploma", "Other Qualification"]
+    },
+    "professional": {
+        "name": "Professional Documents",
+        "types": ["Experience Letter", "Relieving Letter", "Offer Letter", "Appointment Letter",
+                 "Salary Slip", "NOC", "Character Certificate", "Other Professional"]
+    },
+    "other": {
+        "name": "Other Documents",
+        "types": ["Resume/CV", "Photograph", "Address Proof", "Bank Details", "Other"]
+    }
+}
+
+SCORING_TYPES = ["rating_5", "rating_10", "numeric_100", "yes_no", "text"]
+
+ATS_PIPELINE_STAGES = ["Applied", "Screening", "Credential_Review", "Demo_Lecture", "Interview", "Offer", "Hired"]
+
+RECRUITMENT_STATUSES = ["Draft", "HOD_Pending", "Principal_Pending", "Approved", "Onboarding_Sent", "Completed", "Rejected"]
+
+SERVICE_BOOK_ENTRY_TYPES = ["promotion", "transfer", "disciplinary"]
+DISCIPLINARY_ACTION_TYPES = ["Warning", "Show Cause", "Suspension", "Fine", "Demotion", "Termination", "Censure", "Other"]

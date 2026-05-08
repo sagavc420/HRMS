@@ -1,0 +1,176 @@
+<analysis>**original_problem_statement:**
+The user wants to build a comprehensive Human Resource Management System (HRMS) for a large educational campus. The system must centrally manage multiple institutes (School, Coaching, University, Engineering) while allowing for entity-specific compliance rules (UGC, AICTE, etc.).
+
+**PRODUCT REQUIREMENTS:**
+1.  **Employee Master & Recruitment:** Manages detailed employee profiles and automates the hiring pipeline.
+2.  **Attendance Management:** Supports multiple attendance mechanisms.
+3.  **Leave Management:** Handles various leave types with a defined approval workflow and customizable policies.
+4.  **Payroll & Salary Processing:** Automates salary calculation, provides salary slip history, tax forms (Form 16), and detailed deduction breakdowns (PF, ESI). Includes a finance approval workflow.
+5.  **Compliance & Regulatory Norms:** Tracks and enforces rules from bodies like AICTE and UGC.
+6.  **Performance & Academic Workload Management:** Manages appraisals, API scores, and workload allocation.
+7.  **Reporting & Analytics Dashboard:** Provides real-time insights, including a consolidated payroll dashboard and custom report generation.
+8.  **System Governance & Security:** Implements multi-entity RBAC and audit trails.
+9.  **Institute Management:** Super Admin can add, view, edit, and delete institutes.
+10. **Document Management:** Employees can upload personal and educational documents.
+11. **Employee Engagement:** Includes features like birthday notifications and event highlights on the dashboard.
+12. **Notice/Announcement System:** A hierarchical system for issuing notices.
+13. **Employee Exit Management:** HR can process employee exits and generate relieving/experience letters.
+
+**User's preferred language**: English
+
+**what currently exists?**
+A full-stack HRMS application with a FastAPI backend, React frontend, and MongoDB database. It features a multi-level security model with JWT authentication and RBAC.
+
+The system includes modules for employee management, attendance (mocked), leaves, payroll, and performance. Recently, several major features were completed:
+- A comprehensive payroll system with a 5-tab UI and bulk generation.
+- A Finance Manager role with a dedicated payroll verification workflow (verify, reject, finalize, mark as paid, bank export).
+- A customizable leave policy system allowing HR to create and assign leave templates to employees.
+- Dashboard enhancements, including a leave balance display for all users, event highlights, and employee profile photos.
+- A complete employee exit management workflow for HR.
+- A user-level photo upload feature that works for all roles (including non-employees like Admin/HR).
+
+**Last working item**:
+-   **Last item agent was working:** The agent began implementing a new **Recruitment and Onboarding Module**. The goal is to create a full hiring pipeline, from HR initiating a request to the new employee self-onboarding via a unique link. The agent's last action was to add the required backend Pydantic models and API endpoint stubs into .
+-   **Status:** IN PROGRESS
+-   **Agent Testing Done:** N
+-   **Which testing method agent to use?** both
+-   **User Testing Done:** N
+
+**All Pending/In progress Issue list**:
+-   None.
+
+**In progress Task List**:
+-   **Task 1: Implement Recruitment and Onboarding Module (P0)**
+    -   **Where to resume:**
+        -   **Backend:** The initial code has been added to . The next step is to test the newly created endpoints (, , ) to ensure the state machine logic (HR -> HOD -> Principal) works. The function to upsert onboarded employee data into the main  collection also needs to be implemented and verified.
+        -   **Frontend:** Create two new pages from scratch:
+            1.  : A dashboard for HR to initiate recruitment requests and track the status of all active pipelines.
+            2.  : A public, mobile-responsive form for candidates to submit their personal details, qualifications, and documents using a unique token.
+        -   **Routing:** Add routes for  and  in  and a navigation link for Recruitment in  for authorized roles (HR).
+    -   **What will be achieved with this?** This will automate the entire hiring process, from requisition to the employee becoming active in the system, fulfilling a core HRMS requirement.
+    -   **Status:** IN PROGRESS
+    -   **Should Test frontend/backend/both after fix?** both
+    -   **Blocked on something:** None
+
+**Upcoming and Future Tasks**
+-   **Upcoming Tasks:**
+    -   **(P0) Refactor :** The monolith  file is now over 5500 lines and is a critical maintenance risk. It must be broken down into a modular structure using FastAPI's APIRouter for different domains (e.g., , , ).
+    -   **(P1)** Implement AICTE Workload Tracking module.
+    -   **(P2)** Implement UGC API Score Tracking module.
+    -   **(P2)** Implement a detailed audit trail feature to log user actions.
+-   **Future Tasks:**
+    -   Integrate with CBCS for subject and credit hour tracking.
+    -   Enhance the reporting module with advanced salary budget forecasting.
+    -   Develop a mobile app with geo-tagged attendance marking.
+    -   Add a salary revision workflow (Finance proposes, Principal approves).
+    -   Add a Policy Comparison view for HR.
+
+**Completed work in this session**
+-   **Comprehensive Payroll System:** Implemented and tested a 5-tab interface (Records, History, Form 16, PF/ESI, Dashboard) with bulk generation capabilities. (DONE)
+-   **Finance Manager Workflow:** Created institute-specific Finance Manager accounts and implemented a full payroll verification workflow (verify, reject, mark-paid, bank export). (DONE)
+-   **Dashboard Enhancements:** Added sections for Event Highlights and My Leave Balance and displayed the user's profile photo in the welcome header. (DONE)
+-   **Employee Exit Management:** Implemented an HR feature to process employee exits and generate relieving/experience letters. (DONE)
+-   **Custom Reports:** Added a Custom Reports tab for HR/Finance to download employee, bank, and salary data. (DONE)
+-   **Photo Display Bug Fix:** Fixed a critical bug where non-employee users (Admin/HR) couldn't upload photos by implementing universal user-level photo endpoints. (DONE)
+-   **Customizable Leave Policy System:** Built a complete module for HR to create, assign, and manage employee leave policies and track changes. (DONE)
+
+**Earlier issues found/mentioned but not fixed**
+-   None.
+
+**Known issue recurrence from previous fork**
+-   None.
+
+**Code Architecture**
+
+
+**Key Technical Concepts**
+-   **Backend:** FastAPI
+-   **Frontend:** React
+-   **Database:** MongoDB
+-   **Authentication:** JWT
+-   **File Storage:** Local filesystem (, ).
+
+**key DB schema**
+-   **users:** 
+-   **recruitments:** 
+-   **onboarding_data:** 
+-   **leave_policies:** 
+-   **leave_policy_logs:** 
+
+**changes in tech stack**
+-   None.
+
+**All files of reference**
+-   : Heavily modified with endpoints for payroll, finance, events, exit management, user photos, leave policies, and now recruitment.
+-   : Rewritten with a 5-tab UI and finance workflow.
+-   : Updated with events, user photos, and leave balances.
+-   : Updated with user-level photo upload.
+-   : Updated with exit management workflow.
+-   : Updated with a custom reports download tab.
+-   : New page for managing leave policies.
+-   : Added nav links for Leave Policy and Finance.
+-   : Updated with a route for the new  page.
+-   : Continuously updated.
+
+**Areas that need refactoring**:
+-   The  file is critically oversized at over 5500 lines. It is unmanageable and poses a significant risk to future development and stability. This should be the highest priority refactoring task after the current P0 feature is completed.
+
+**key api endpoints**
+-    (CRUD)
+-   
+-    (GET/POST for candidate form)
+-    (CRUD)
+-   
+-   
+-   
+-   
+-   
+-    (for any logged-in user)
+-   
+
+**Critical Info for New Agent**
+-   Your immediate priority is the **P0 task**: Complete the Recruitment & Onboarding module. Start by testing the backend endpoints added in the last step, then build the two required frontend pages ( and ).
+-   After completing the recruitment module, you **must** prioritize refactoring . The monolith is unsustainable. Propose a plan to break it into logical routers (e.g., , , , ) to the user.
+
+**documents and test reports created in this job**
+-   
+-   
+-   
+-   
+
+**Last 10 User Messages and any pending HUMAN messages**
+1.  **User:** Requested the implementation of a Recruitment and Onboarding Module. (IN PROGRESS)
+2.  **User:** Approved the plan to implement the customizable leave policy feature. (COMPLETED)
+3.  **Agent:** Asked for confirmation to start on the leave policy feature. (COMPLETED)
+4.  **User:** Requested a customizable leave policy system for each employee, managed by HR. (COMPLETED)
+5.  **User:** Requested to display the leave balance for every employee on the dashboard. (COMPLETED)
+6.  **User:** Reported a problem with photo display, specifying where it should appear and that it wasn't showing after upload. (COMPLETED)
+7.  **Agent:** Asked for clarification on the photo display issue. (COMPLETED)
+8.  **User:** Requested to add the employee's photo to the dashboard welcome screen. (COMPLETED)
+9.  **User:** Provided a large list of feature requests: employee photos on the dashboard, event highlights, a finance manager role for payroll, employee exit management, and custom reports. (COMPLETED)
+10. **User:** Asked for the finance manager login details. (COMPLETED)
+
+**Project Health Check:**
+-   **Broken:** None
+-   **Mocked:** Attendance data is still mocked and not connected to a real data source.
+
+**3rd Party Integrations**
+-   **Resend:** Used for sending email notifications.
+-   **ReportLab:** Used for generating PDF documents like salary slips.
+
+**Testing status**
+-   **Testing agent used after significant changes:** YES. Used to validate the payroll system, finance workflow, and leave policy features.
+-   **Troubleshoot agent used after agent stuck in loop:** NO
+-   **Test files created:** None.
+-   **Known regressions:** None.
+
+**Credentials to test flow:**
+-   **Super Admin:**  / 
+-   **HR (SGIEC):**  / 
+-   **Principal (SGU):**  / 
+-   **HOD (CSE):**  / 
+-   **Employee (CSE):**  / 
+-   **Finance Manager (SGIEC):**  / 
+
+**What agent forgot to execute**
+-   The agent has just begun the recruitment module implementation. No steps have been forgotten yet for this task.</analysis>

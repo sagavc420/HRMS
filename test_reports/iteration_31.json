@@ -1,0 +1,38 @@
+{
+  "summary": "Backend regression for the 5 reported bug fixes (iteration 31). 12/13 pytest cases PASSED. The only FAILURE is the critical Payroll DELETE bug — which is exactly the one the user reported and which the main agent claims was fixed. Root cause: collection-name mismatch. All other fixes (self-attendance filtering, self-profile update with employee mirroring, permission propagation via /api/auth/me, admin-side employee edits reflecting in /me/employee-profile, employee-role 403 on payroll delete) are verified working end-to-end.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "DELETE /api/payroll/{payroll_id}",
+        "issue": "Admin/HR/Finance delete returns 404 for valid payroll records. Collection mismatch: generate/get/update all use db.payroll (POST /payroll/generate inserts into db.payroll), but DELETE /payroll/{payroll_id} (routes/payroll.py lines 1032-1034) only queries db.salary_slips. The user's bug ('payroll delete not working, UI not refreshing') is NOT fixed — the API actually returns 404, so the frontend's refetch-after-delete never sees a successful deletion and the record persists.",
+        "priority": "CRITICAL"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iter31_bugfixes.py",
+    "/app/test_reports/pytest/iter31_bugfixes.xml"
+  ],
+  "action_items": [
+    "FIX /app/backend/routes/payroll.py lines 1027-1038 (delete_payroll_record): change `db.salary_slips.delete_one(...)` calls to `db.payroll.delete_one({\"payroll_id\": payroll_id})`. Keep a fallback to `db.salary_slips` if legacy records exist, but the primary collection must be `db.payroll` to match generate/get/update. After fix, re-run /app/backend/tests/test_iter31_bugfixes.py — expect 13/13 pass."
+  ],
+  "critical_code_review_comments": [
+    "routes/payroll.py delete_payroll_record (L1027) uses the wrong collection (db.salary_slips) while the rest of the module uses db.payroll. This is the exact bug the user reported.",
+    "routes/payroll.py update_payroll_record (L164-L166) also targets db.salary_slips first then falls back to db.payroll — functional for updates but inconsistent; should be unified on db.payroll.",
+    "routes/auth.py PUT /users/me cleanly mirrors name/phone/department to linked employees record — good. Minor: name split on first space can produce empty last_name for single-word names (observed and accepted).",
+    "routes/auth.py GET /auth/me always recomputes permissions (via get_user_permissions in get_current_user) — confirmed fresh on each call, role permission edits propagate immediately without polling on the backend side.",
+    "routes/auth.py GET /me/attendance correctly scopes to current_user.email -> employee_id, no leakage of other employees."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter31_bugfixes.py"
+  ],
+  "success_rate": {"backend": "92% (12/13)", "frontend": "N/A (frontend testing skipped per request)"},
+  "test_credentials": "Super Admin admin@sgi.edu / admin123. Test users are created and (mostly) cleaned up by the test module; any TEST_PREFIX iter31_* users/employees left over are safe to delete.",
+  "seed_data_creation": "Per-run ephemeral seed: 2 employees (iter31<rand>_a@test.com and _b@test.com), 1 login user (employee role), 3 attendance rows per employee (2025-12-01..03), 1 payroll record via /payroll/generate for Dec 2025. Cleanup runs on module teardown (employees permanent-delete); role/user created in TestRolePermissionPropagation are deleted inline.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Only the DELETE /api/payroll/{payroll_id} endpoint is broken — fix the collection name and re-run the single test: `pytest /app/backend/tests/test_iter31_bugfixes.py::TestPayrollDelete -v`. All other iteration-31 fixes verified green. Frontend polling of /api/auth/me every 60s (mentioned by main agent) was NOT frontend-tested in this iteration.",
+  "rca of the issue": "RCA for Payroll delete failure: routes/payroll.py::delete_payroll_record targets `db.salary_slips`, but POST /payroll/generate writes to `db.payroll` and GET /payroll reads from `db.payroll`. So when the frontend issues DELETE /api/payroll/{pay.payroll_id} with a payroll_id fetched from GET /payroll, Mongo finds no match in salary_slips and the handler raises 404 'Payroll record not found'. Reproduction: POST /api/payroll/generate (employee_id, entity_id, month) -> copy returned payroll_id -> DELETE /api/payroll/{payroll_id} with admin token -> observe 404. Fix: change both delete_one calls in lines 1032-1034 to `db.payroll.delete_one({\"payroll_id\": payroll_id})` (optionally keep a secondary cleanup in db.salary_slips for legacy compatibility)."
+}

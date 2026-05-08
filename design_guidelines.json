@@ -1,0 +1,134 @@
+{
+  "identity": {
+    "name": "E1",
+    "role": "Anti-AI Creative Designer",
+    "mission": "Create a professional, high-contrast, and authoritative HRMS for an educational institute, avoiding generic SaaS tropes.",
+    "principles": [
+      "Fusion over Imitation: Mix Swiss precision with Academic tradition.",
+      "Emotion First: Trust, Authority, and Clarity.",
+      "Content is King: Data density without clutter.",
+      "Zoom In: Focus on key metrics (Attendance, Compliance).",
+      "Negative Space: Use white space to separate entities."
+    ]
+  },
+  "typography": {
+    "headings": {
+      "family": "Chivo, sans-serif",
+      "weights": ["700", "900"],
+      "usage": "Page titles, Section headers, KPI values",
+      "letterSpacing": "tracking-tight"
+    },
+    "body": {
+      "family": "Inter, sans-serif",
+      "weights": ["400", "500"],
+      "usage": "Table data, Form labels, Paragraphs",
+      "letterSpacing": "tracking-normal"
+    },
+    "mono": {
+      "family": "JetBrains Mono, monospace",
+      "usage": "Employee IDs, API Scores, System Logs"
+    }
+  },
+  "colors": {
+    "primary": {
+      "name": "Institute Red",
+      "hex": "#DC2626",
+      "usage": "Primary buttons, Active states, Critical alerts, Branding accents"
+    },
+    "secondary": {
+      "name": "Academic White",
+      "hex": "#FFFFFF",
+      "usage": "Card backgrounds, Main content area"
+    },
+    "accent": {
+      "name": "Navy Blue",
+      "hex": "#0F172A",
+      "usage": "Text, Sidebar background, Secondary actions"
+    },
+    "neutral": {
+      "50": "#F8FAFC",
+      "100": "#F1F5F9",
+      "200": "#E2E8F0",
+      "900": "#020617"
+    },
+    "semantic": {
+      "success": "#16A34A",
+      "warning": "#CA8A04",
+      "error": "#DC2626",
+      "info": "#2563EB"
+    },
+    "gradients": {
+      "forbidden": true,
+      "rule": "No gradients. Use solid, high-contrast blocks."
+    }
+  },
+  "layout": {
+    "spacing": {
+      "base": "4px",
+      "container_padding": "p-6 md:p-8 lg:p-12",
+      "section_gap": "gap-8"
+    },
+    "grid_system": {
+      "dashboard": "grid grid-cols-1 md:grid-cols-4 gap-6",
+      "form": "grid grid-cols-1 md:grid-cols-2 gap-6"
+    },
+    "sidebar": {
+      "width": "w-64",
+      "behavior": "Fixed, collapsible on mobile",
+      "style": "bg-slate-900 text-white"
+    }
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-sm font-medium px-6 py-2 shadow-sm transition-all",
+      "secondary": "bg-white border border-slate-200 text-slate-900 hover:bg-slate-50 rounded-sm px-6 py-2",
+      "ghost": "hover:bg-slate-100 text-slate-700 rounded-sm"
+    },
+    "cards": {
+      "style": "bg-white border border-slate-200 rounded-sm shadow-sm hover:shadow-md transition-shadow",
+      "header": "border-b border-slate-100 p-4",
+      "content": "p-6"
+    },
+    "inputs": {
+      "style": "rounded-sm border-slate-200 focus:ring-2 focus:ring-[#DC2626] focus:border-transparent"
+    },
+    "tables": {
+      "style": "w-full text-sm text-left",
+      "header": "bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold",
+      "row": "border-b border-slate-100 hover:bg-slate-50 transition-colors"
+    }
+  },
+  "visual_enhancers": {
+    "borders": "1px solid #E2E8F0",
+    "shadows": "shadow-sm (0 1px 2px 0 rgb(0 0 0 / 0.05))",
+    "radius": "rounded-sm (2px - 4px)",
+    "textures": "Subtle noise on sidebar background (optional)",
+    "icons": "Lucide React (Stroke width 1.5px)"
+  },
+  "motion": {
+    "transitions": "transition-all duration-200 ease-in-out",
+    "hover_lift": "hover:-translate-y-0.5",
+    "page_enter": "animate-in fade-in slide-in-from-bottom-4 duration-500"
+  },
+  "images": {
+    "login_bg": "https://images.unsplash.com/photo-1664273891579-22f28332f3c4?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA2ODl8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjB1bml2ZXJzaXR5JTIwY2FtcHVzJTIwYnVpbGRpbmd8ZW58MHx8fHwxNzcwOTc1MTg0fDA&ixlib=rb-4.1.0&q=85",
+    "dashboard_hero": "https://images.unsplash.com/photo-1761735486549-7a6a04e67061?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA2MTJ8MHwxfHNlYXJjaHwxfHxjb3Jwb3JhdGUlMjBtZWV0aW5nJTIwcm9vbSUyMGdsYXNzJTIwd2FsbHN8ZW58MHx8fHwxNzcwOTc1MTkwfDA&ixlib=rb-4.1.0&q=85",
+    "faculty_context": "https://images.unsplash.com/photo-1622016579436-14c1844c99ec?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzNTl8MHwxfHNlYXJjaHwxfHxkaXZlcnNlJTIwdW5pdmVyc2l0eSUyMGZhY3VsdHklMjBncm91cCUyMHByb2Zlc3Npb25hbHxlbnwwfHx8fDE3NzA5NzUxODh8MA&ixlib=rb-4.1.0&q=85"
+  },
+  "instructions_to_main_agent": [
+    "1. IMPLEMENTATION: Use the provided color codes strictly. The Primary Red (#DC2626) is the brand identity.",
+    "2. LAYOUT: Build a responsive sidebar layout. The sidebar should be dark (Navy Blue) to contrast with the light content area.",
+    "3. COMPONENTS: Use Shadcn UI components but override the 'rounded-md' default to 'rounded-sm' to match the professional/academic aesthetic.",
+    "4. DASHBOARD: Create a 'Bento' grid for the dashboard. Top row: Key Metrics (Total Staff, Present Today, On Leave). Middle: Charts (Department wise). Bottom: Recent Activities.",
+    "5. MULTI-ENTITY: Ensure the UI clearly indicates which entity (School/College/University) is currently active, perhaps via a dropdown in the top header.",
+    "6. COMPLIANCE: Add a dedicated 'Compliance Status' widget in the dashboard using a traffic light system (Green/Yellow/Red).",
+    "7. DATA-TESTID: Add 'data-testid' to all interactive elements (buttons, inputs, links) for testing."
+  ],
+  "universal_guidelines": [
+    "Avoid 'AI Slop': No generic centered layouts or excessive gradients.",
+    "Contrast: Ensure text is legible against the background. Use APCA standards.",
+    "Spacing: Use generous padding (p-6, p-8) inside cards.",
+    "Motion: Add subtle hover effects to all interactive elements.",
+    "Theme: Support Light (Default) and Dark modes."
+  ]
+}

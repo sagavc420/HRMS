@@ -1,0 +1,80 @@
+from fastapi import FastAPI, APIRouter
+from dotenv import load_dotenv
+from starlette.middleware.cors import CORSMiddleware
+import os
+import logging
+from pathlib import Path
+
+from database import client, ensure_indexes
+
+# Route modules
+from routes.auth import router as auth_router
+from routes.admin import router as admin_router
+from routes.employees import router as employees_router
+from routes.attendance import router as attendance_router
+from routes.leaves import router as leaves_router
+from routes.payroll import router as payroll_router
+from routes.performance import router as performance_router
+from routes.recruitment import router as recruitment_router
+from routes.dashboard import router as dashboard_router
+from routes.reports import router as reports_router
+from routes.documents import router as documents_router
+from routes.notices import router as notices_router
+from routes.service_book import router as service_book_router
+from routes.misc import router as misc_router
+from routes.lnd import router as lnd_router
+from routes.audit import router as audit_router
+from routes.salary_revision import router as salary_revision_router
+from routes.essl import router as essl_router
+from routes.user_manual import router as user_manual_router
+from routes.face import router as face_router
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / '.env')
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="HRMS API", version="3.0.0")
+
+api_router = APIRouter(prefix="/api")
+
+# Include all route modules
+api_router.include_router(auth_router)
+api_router.include_router(admin_router)
+api_router.include_router(employees_router)
+api_router.include_router(attendance_router)
+api_router.include_router(leaves_router)
+api_router.include_router(payroll_router)
+api_router.include_router(performance_router)
+api_router.include_router(recruitment_router)
+api_router.include_router(dashboard_router)
+api_router.include_router(reports_router)
+api_router.include_router(documents_router)
+api_router.include_router(notices_router)
+api_router.include_router(service_book_router)
+api_router.include_router(misc_router)
+api_router.include_router(lnd_router)
+api_router.include_router(audit_router)
+api_router.include_router(salary_revision_router)
+api_router.include_router(essl_router)
+api_router.include_router(user_manual_router)
+api_router.include_router(face_router)
+
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.on_event("startup")
+async def startup_db():
+    await ensure_indexes()
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    client.close()

@@ -1,0 +1,1480 @@
+from fastapi import APIRouter, HTTPException, Depends, Request, Response, UploadFile, File
+from fastapi.security import HTTPBearer
+from fastapi.responses import StreamingResponse
+from typing import List, Optional, Dict, Any
+from datetime import datetime, timezone, timedelta
+import uuid
+import logging
+
+from database import db
+from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from config import *
+from models import *
+from helpers.audit import log_audit
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+# ==================== ROLE MANAGEMENT ENDPOINTS ====================
+
+@router.get("/roles")
+async def get_roles(entity_id: Optional[str] = None, current_user: dict = Depends(require_permission("roles.view"))):
+    """Get all roles (system + custom)"""
+    # Return system roles
+    system_roles = []
+    for code, role_data in DEFAULT_ROLES.items():
+        system_roles.append({
+            "role_id": f"system_{code}",
+            "code": code,
+            "name": role_data["name"],
+            "description": role_data["description"],
+            "permissions": role_data["permissions"],
+            "is_system_role": True,
+            "is_active": True
+        })
+    
+    # Get custom roles
+    query = {}
+    if entity_id:
+        query["$or"] = [{"entity_id": entity_id}, {"entity_id": None}]
+    
+    custom_roles = await db.roles.find(query, {"_id": 0}).to_list(100)
+    
+    return {"system_roles": system_roles, "custom_roles": custom_roles}
+
+@router.post("/roles")
+async def create_role(role_data: RoleCreate, current_user: dict = Depends(require_permission("roles.add"))):
+    """Create a custom role"""
+    # Only super_admin can create global roles
+    if role_data.entity_id is None and current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only super admin can create global roles")
+    
+    # Check if code already exists
+    existing = await db.roles.find_one({"code": role_data.code}, {"_id": 0})
+    if existing or role_data.code in DEFAULT_ROLES:
+        raise HTTPException(status_code=400, detail="Role code already exists")
+    
+    # Validate permissions
+    invalid_perms = [p for p in role_data.permissions if p not in ALL_PERMISSIONS]
+    if invalid_perms:
+        raise HTTPException(status_code=400, detail=f"Invalid permissions: {invalid_perms}")
+    
+    role = Role(
+        name=role_data.name,
+        code=role_data.code,
+        description=role_data.description,
+        entity_id=role_data.entity_id,
+        permissions=role_data.permissions,
+        is_system_role=False,
+        created_by=current_user.get("user_id")
+    )
+    
+    role_dict = role.model_dump()
+    role_dict["created_at"] = role_dict["created_at"].isoformat()
+    await db.roles.insert_one(role_dict)
+    
+    await log_audit(current_user, "create", "role", role.role_id, f"Created role: {role_data.name}")
+    return role
+
+@router.put("/roles/{role_id}")
+async def update_role(role_id: str, role_data: RoleUpdate, current_user: dict = Depends(require_permission("roles.edit"))):
+    """Update a custom role"""
+    role = await db.roles.find_one({"role_id": role_id}, {"_id": 0})
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    
+    if role.get("is_system_role"):
+        raise HTTPException(status_code=403, detail="Cannot modify system roles")
+    
+    update_data = {}
+    if role_data.name:
+        update_data["name"] = role_data.name
+    if role_data.description is not None:
+        update_data["description"] = role_data.description
+    if role_data.permissions is not None:
+        invalid_perms = [p for p in role_data.permissions if p not in ALL_PERMISSIONS]
+        if invalid_perms:
+            raise HTTPException(status_code=400, detail=f"Invalid permissions: {invalid_perms}")
+        update_data["permissions"] = role_data.permissions
+    if role_data.is_active is not None:
+        update_data["is_active"] = role_data.is_active
+    
+    if update_data:
+        await db.roles.update_one({"role_id": role_id}, {"$set": update_data})
+    
+    return await db.roles.find_one({"role_id": role_id}, {"_id": 0})
+
+@router.delete("/roles/{role_id}")
+async def delete_role(role_id: str, current_user: dict = Depends(require_permission("roles.delete"))):
+    """Delete a custom role"""
+    role = await db.roles.find_one({"role_id": role_id}, {"_id": 0})
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    
+    if role.get("is_system_role"):
+        raise HTTPException(status_code=403, detail="Cannot delete system roles")
+    
+    # Check if any users have this role
+    users_with_role = await db.users.count_documents({"role_id": role_id})
+    if users_with_role > 0:
+        raise HTTPException(status_code=400, detail=f"{users_with_role} users have this role. Reassign them first.")
+    
+    await db.roles.delete_one({"role_id": role_id})
+    await log_audit(current_user, "delete", "role", role_id, f"Deleted role: {role.get('name')}")
+    return {"message": "Role deleted"}
+
+@router.get("/permissions")
+async def get_all_permissions(current_user: dict = Depends(get_current_user)):
+    """Get all available permissions"""
+    permissions = []
+    categories = {
+        "users": "User Management",
+        "roles": "Role Management",
+        "entities": "Entity Management",
+        "employees": "Employee Management",
+        "attendance": "Attendance Management",
+        "leaves": "Leave Management",
+        "payroll": "Payroll Management",
+        "reports": "Reports & Analytics",
+        "settings": "Settings"
+    }
+    
+    for perm in ALL_PERMISSIONS:
+        category_code = perm.split(".")[0]
+        permissions.append({
+            "code": perm,
+            "name": perm.replace(".", " ").replace("_", " ").title(),
+            "category": categories.get(category_code, "Other"),
+            "category_code": category_code
+        })
+    
+    return permissions
+
+
+# ==================== USER MANAGEMENT ENDPOINTS ====================
+
+@router.get("/users")
+async def get_users(
+    entity_id: Optional[str] = None,
+    role: Optional[str] = None,
+    approval_status: Optional[str] = None,
+    current_user: dict = Depends(require_permission("users.view"))
+):
+    """Get all users"""
+    query = {}
+    
+    # Non-super-admins can only see users in their entity
+    if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
+        query["entity_id"] = current_user["entity_id"]
+    elif entity_id:
+        query["entity_id"] = entity_id
+    
+    if role:
+        query["role"] = role
+    if approval_status:
+        query["approval_status"] = approval_status
+    
+    users = await db.users.find(query, {"_id": 0, "password_hash": 0}).to_list(1000)
+    
+    # Add permissions to each user
+    for user in users:
+        user["permissions"] = await get_user_permissions(user)
+    
+    return users
+
+@router.get("/users/pending-approval")
+async def get_pending_users(current_user: dict = Depends(require_permission("users.approve"))):
+    """Get users pending approval"""
+    query = {"approval_status": "pending"}
+    
+    if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
+        query["entity_id"] = current_user["entity_id"]
+    
+    users = await db.users.find(query, {"_id": 0, "password_hash": 0}).to_list(100)
+    return users
+
+@router.post("/users/{user_id}/approve")
+async def approve_user(user_id: str, approval: UserApproval, current_user: dict = Depends(require_permission("users.approve"))):
+    """Approve or reject a user"""
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user.get("approval_status") != "pending":
+        raise HTTPException(status_code=400, detail="User is not pending approval")
+    
+    # HR can only approve users in their entity
+    if current_user.get("role") != "super_admin":
+        if user.get("entity_id") != current_user.get("entity_id"):
+            raise HTTPException(status_code=403, detail="Cannot approve users from other entities")
+    
+    update_data = {
+        "approval_status": "approved" if approval.action == "approve" else "rejected",
+        "is_approved": approval.action == "approve",
+        "approved_by": current_user.get("user_id"),
+        "approved_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.users.update_one({"user_id": user_id}, {"$set": update_data})
+    
+    await log_audit(current_user, f"user_{approval.action}", "user", user_id, f"User {approval.action}d: {user.get('email')}")
+    return {"message": f"User {approval.action}d successfully"}
+
+@router.put("/users/{user_id}")
+async def update_user(user_id: str, user_data: UserUpdate, current_user: dict = Depends(require_permission("users.edit"))):
+    """Update user details and permissions"""
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Can't modify super_admin unless you're super_admin
+    if user.get("role") == "super_admin" and current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Cannot modify super admin")
+    
+    # Only super_admin can change roles to admin/hr
+    if user_data.role and user_data.role in ["super_admin", "admin"] and current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only super admin can assign admin roles")
+    
+    update_data = {}
+    if user_data.name:
+        update_data["name"] = user_data.name
+    if user_data.role:
+        update_data["role"] = user_data.role
+    if user_data.role_id is not None:
+        update_data["role_id"] = user_data.role_id
+    if user_data.entity_id is not None:
+        update_data["entity_id"] = user_data.entity_id
+    if user_data.department is not None:
+        update_data["department"] = user_data.department
+    if user_data.reports_to is not None:
+        update_data["reports_to"] = user_data.reports_to
+    if user_data.is_active is not None:
+        update_data["is_active"] = user_data.is_active
+    if user_data.custom_permissions is not None:
+        # Validate permissions
+        invalid = [p for p in user_data.custom_permissions if p not in ALL_PERMISSIONS]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"Invalid permissions: {invalid}")
+        update_data["custom_permissions"] = user_data.custom_permissions
+    if user_data.revoked_permissions is not None:
+        invalid = [p for p in user_data.revoked_permissions if p not in ALL_PERMISSIONS]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"Invalid permissions: {invalid}")
+        update_data["revoked_permissions"] = user_data.revoked_permissions
+    
+    if update_data:
+        await db.users.update_one({"user_id": user_id}, {"$set": update_data})
+    
+    updated_user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
+    updated_user["permissions"] = await get_user_permissions(updated_user)
+    await log_audit(current_user, "update", "user", user_id, f"Updated user: {user.get('email')}, fields: {list(update_data.keys())}")
+    return updated_user
+
+@router.delete("/users/{user_id}")
+async def delete_user(user_id: str, current_user: dict = Depends(require_permission("users.delete"))):
+    """Deactivate a user"""
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user.get("role") == "super_admin":
+        raise HTTPException(status_code=403, detail="Cannot delete super admin")
+    
+    await db.users.update_one(
+        {"user_id": user_id},
+        {"$set": {"is_active": False}}
+    )
+    await log_audit(current_user, "deactivate", "user", user_id, f"Deactivated user: {user.get('email')}")
+    return {"message": "User deactivated"}
+
+
+# ==================== ENTITY ENDPOINTS (Super Admin Only) ====================
+
+@router.post("/entities")
+async def create_entity(entity_data: EntityCreate, current_user: dict = Depends(require_permission("entities.add"))):
+    """Create a new entity/college - Super Admin only"""
+    entity = Entity(
+        **entity_data.model_dump(),
+        created_by=current_user.get("user_id")
+    )
+    entity_dict = entity.model_dump()
+    entity_dict["created_at"] = entity_dict["created_at"].isoformat()
+    await db.entities.insert_one(entity_dict)
+    await log_audit(current_user, "create", "entity", entity.entity_id, f"Created entity: {entity_data.name}")
+    return entity
+
+@router.get("/entities")
+async def get_entities(current_user: dict = Depends(get_current_user)):
+    """Get all entities"""
+    # Non-super-admins only see their assigned entity
+    if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
+        entities = await db.entities.find({"entity_id": current_user["entity_id"]}, {"_id": 0}).to_list(10)
+    else:
+        entities = await db.entities.find({}, {"_id": 0}).to_list(100)
+    return entities
+
+@router.put("/entities/{entity_id}")
+async def update_entity(entity_id: str, entity_data: dict, current_user: dict = Depends(require_permission("entities.edit"))):
+    """Update entity details"""
+    result = await db.entities.update_one({"entity_id": entity_id}, {"$set": entity_data})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    return await db.entities.find_one({"entity_id": entity_id}, {"_id": 0})
+
+@router.delete("/entities/{entity_id}")
+async def delete_entity(entity_id: str, current_user: dict = Depends(require_permission("entities.delete"))):
+    """Delete an entity - Super Admin only"""
+    # Check if entity has users assigned
+    user_count = await db.users.count_documents({"entity_id": entity_id})
+    if user_count > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete entity with {user_count} users assigned. Reassign or delete users first.")
+    
+    result = await db.entities.delete_one({"entity_id": entity_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    await log_audit(current_user, "delete", "entity", entity_id, f"Deleted entity {entity_id}")
+    return {"message": "Entity deleted successfully"}
+
+@router.post("/entities/{entity_id}/assign-hr")
+async def assign_hr_to_entity(entity_id: str, hr_user_id: str, current_user: dict = Depends(require_permission("entities.edit"))):
+    """Assign HR to an entity - Super Admin only"""
+    # Verify user exists and is HR
+    hr_user = await db.users.find_one({"user_id": hr_user_id}, {"_id": 0})
+    if not hr_user:
+        raise HTTPException(status_code=404, detail="HR user not found")
+    
+    # Update user role to HR and assign to entity
+    await db.users.update_one(
+        {"user_id": hr_user_id},
+        {"$set": {"role": "hr", "entity_id": entity_id, "is_approved": True, "approval_status": "approved"}}
+    )
+    
+    # Update entity with HR
+    await db.entities.update_one(
+        {"entity_id": entity_id},
+        {"$set": {"hr_user_id": hr_user_id}}
+    )
+    
+    return {"message": f"HR assigned to entity successfully"}
+
+# ==================== DEPARTMENT ENDPOINTS ====================
+
+@router.post("/departments")
+async def create_department(dept_data: DepartmentCreate, current_user: dict = Depends(require_permission("employees.add"))):
+    dept = Department(**dept_data.model_dump())
+    dept_dict = dept.model_dump()
+    dept_dict["created_at"] = dept_dict["created_at"].isoformat()
+    await db.departments.insert_one(dept_dict)
+    return dept
+
+@router.get("/departments")
+async def get_departments(entity_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    query = {}
+    if entity_id:
+        query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
+        query["entity_id"] = current_user["entity_id"]
+    departments = await db.departments.find(query, {"_id": 0}).to_list(100)
+    return departments
+
+@router.put("/departments/{department_id}/assign-hod")
+async def assign_hod(department_id: str, hod_user_id: str, current_user: dict = Depends(require_permission("roles.assign"))):
+    """Assign HOD to a department"""
+    await db.departments.update_one(
+        {"department_id": department_id},
+        {"$set": {"hod_id": hod_user_id}}
+    )
+    
+    # Update user role to HOD
+    await db.users.update_one(
+        {"user_id": hod_user_id},
+        {"$set": {"role": "hod"}}
+    )
+    
+    return {"message": "HOD assigned successfully"}
+
+
+# ==================== FINANCE MANAGER ACCOUNT SETUP ====================
+
+@router.post("/setup-finance-manager")
+async def setup_finance_manager(current_user: dict = Depends(get_current_user)):
+    """Create finance manager accounts for each entity - Super Admin only"""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    
+    entities = await db.entities.find({}, {"_id": 0}).to_list(100)
+    created = []
+    
+    for entity in entities:
+        code = entity.get("code", "").lower()
+        email = f"finance.{code}@sgi.edu"
+        existing = await db.users.find_one({"email": email})
+        if existing:
+            created.append({"email": email, "action": "already_exists"})
+            continue
+        
+        user = {
+            "user_id": f"user_finance_{code}",
+            "email": email,
+            "name": f"Finance Manager ({entity.get('code', '')})",
+            "role": "finance",
+            "entity_id": entity["entity_id"],
+            "department": "Finance",
+            "password_hash": hash_password("finance123"),
+            "is_active": True, "is_approved": True, "approval_status": "approved",
+            "custom_permissions": [], "revoked_permissions": [],
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await db.users.insert_one(user)
+        
+        emp = Employee(
+            entity_id=entity["entity_id"], first_name="Finance", last_name=f"Manager ({entity.get('code','')})",
+            email=email, category="Non-Teaching", department="Finance",
+            designation="Finance Manager", date_of_joining=datetime.now().strftime("%Y-%m-%d"),
+            appointment_type="Permanent", basic_salary=65000
+        )
+        emp_dict = emp.model_dump()
+        emp_dict["created_at"] = emp_dict["created_at"].isoformat()
+        emp_dict["updated_at"] = emp_dict["updated_at"].isoformat()
+        emp_dict["user_id"] = user["user_id"]
+        await db.employees.insert_one(emp_dict)
+        created.append({"email": email, "password": "finance123", "entity": entity.get("code",""), "action": "created"})
+    
+    return {"message": "Finance managers setup complete", "accounts": created}
+
+
+
+# ==================== SEED DATA ====================
+
+@router.post("/seed-data")
+async def seed_initial_data():
+    """Seed initial data for demo with complete hierarchy"""
+    existing_entities = await db.entities.count_documents({})
+    if existing_entities > 0:
+        return {"message": "Data already seeded"}
+    
+    # Use SGI Engineering College as main demo entity
+    main_entity_id = f"entity_{uuid.uuid4().hex[:8]}"
+    
+    # Create super admin
+    super_admin = {
+        "user_id": f"user_admin",
+        "email": "admin@sgi.edu",
+        "name": "System Administrator",
+        "role": "super_admin",
+        "password_hash": hash_password("admin123"),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(super_admin)
+    
+    # Create entities
+    entities_data = [
+        {"name": "SGI International School", "type": "International School", "code": "SGIS", "compliance_body": "CBSE/IB"},
+        {"name": "SGI JEE/NEET Academy", "type": "JEE/NEET Coaching Academy", "code": "SGIJEE", "compliance_body": "Internal"},
+        {"name": "Sanjay Ghodawat University", "type": "University (UGC)", "code": "SGU", "compliance_body": "UGC"},
+        {"name": "SGI Engineering College", "type": "Engineering/Polytechnic (AICTE)", "code": "SGIEC", "compliance_body": "AICTE/MSBTE"},
+    ]
+    
+    entities = []
+    for i, ed in enumerate(entities_data):
+        entity_id = main_entity_id if ed["code"] == "SGIEC" else f"entity_{uuid.uuid4().hex[:8]}"
+        entity = Entity(
+            entity_id=entity_id,
+            name=ed["name"],
+            type=ed["type"],
+            code=ed["code"],
+            compliance_body=ed["compliance_body"],
+            created_by=super_admin["user_id"]
+        )
+        entity_dict = entity.model_dump()
+        entity_dict["created_at"] = entity_dict["created_at"].isoformat()
+        await db.entities.insert_one(entity_dict)
+        entities.append(entity)
+    
+    # Get main entity (SGI Engineering College) for demo users
+    main_entity = next(e for e in entities if e.code == "SGIEC")
+    
+    # Create departments for main entity
+    departments_data = [
+        ("Computer Science", "CS"), ("Electronics", "ECE"), ("Mechanical", "ME"),
+        ("Civil", "CE"), ("Mathematics", "MATH"), ("Physics", "PHY")
+    ]
+    
+    dept_ids = {}
+    for dept_name, dept_code in departments_data:
+        dept = Department(entity_id=main_entity.entity_id, name=dept_name, code=dept_code)
+        dept_dict = dept.model_dump()
+        dept_dict["created_at"] = dept_dict["created_at"].isoformat()
+        await db.departments.insert_one(dept_dict)
+        dept_ids[dept_code] = dept.department_id
+    
+    # Also create departments for other entities
+    for entity in entities:
+        if entity.entity_id != main_entity.entity_id:
+            for dept_name, dept_code in departments_data:
+                dept = Department(entity_id=entity.entity_id, name=dept_name, code=dept_code)
+                dept_dict = dept.model_dump()
+                dept_dict["created_at"] = dept_dict["created_at"].isoformat()
+                await db.departments.insert_one(dept_dict)
+    
+    # ========== CREATE DEMO USERS FOR MAIN ENTITY ==========
+    
+    # 1. HR Manager
+    hr_user = {
+        "user_id": "user_hr",
+        "email": "hr@sgi.edu",
+        "name": "Meera Kulkarni (HR Manager)",
+        "role": "hr",
+        "entity_id": main_entity.entity_id,
+        "department": "Administration",
+        "password_hash": hash_password("hr123"),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(hr_user)
+    await db.entities.update_one({"entity_id": main_entity.entity_id}, {"$set": {"hr_user_id": hr_user["user_id"]}})
+    
+    # 2. Principal/Dean
+    principal_user = {
+        "user_id": "user_principal",
+        "email": "principal@sgi.edu",
+        "name": "Dr. Sanjay Patil (Principal)",
+        "role": "principal",
+        "entity_id": main_entity.entity_id,
+        "password_hash": hash_password("principal123"),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(principal_user)
+    
+    # 3. HOD - Computer Science Department
+    hod_cs_user = {
+        "user_id": "user_hod_cs",
+        "email": "hod.cs@sgi.edu",
+        "name": "Dr. Rajesh Sharma (HOD - CS)",
+        "role": "hod",
+        "entity_id": main_entity.entity_id,
+        "department": "Computer Science",
+        "password_hash": hash_password("hod123"),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(hod_cs_user)
+    
+    # Update CS department with HOD
+    await db.departments.update_one(
+        {"department_id": dept_ids["CS"]},
+        {"$set": {"hod_id": hod_cs_user["user_id"]}}
+    )
+    
+    # 4. HOD - Electronics Department
+    hod_ece_user = {
+        "user_id": "user_hod_ece",
+        "email": "hod.ece@sgi.edu",
+        "name": "Dr. Priya Patel (HOD - ECE)",
+        "role": "hod",
+        "entity_id": main_entity.entity_id,
+        "department": "Electronics",
+        "password_hash": hash_password("hod123"),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(hod_ece_user)
+    await db.departments.update_one(
+        {"department_id": dept_ids["ECE"]},
+        {"$set": {"hod_id": hod_ece_user["user_id"]}}
+    )
+    
+    # 5. Finance Manager
+    finance_user = {
+        "user_id": "user_finance",
+        "email": "finance@sgi.edu",
+        "name": "Anil Deshmukh (Finance Manager)",
+        "role": "finance",
+        "entity_id": main_entity.entity_id,
+        "department": "Administration",
+        "password_hash": hash_password("finance123"),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(finance_user)
+    
+    # 6-8. Regular Employees (with user accounts)
+    employee_users = [
+        {
+            "user_id": "user_emp1",
+            "email": "amit.kumar@sgi.edu",
+            "name": "Amit Kumar (Assistant Professor - CS)",
+            "role": "employee",
+            "entity_id": main_entity.entity_id,
+            "department": "Computer Science",
+            "reports_to": hod_cs_user["user_id"],
+            "password_hash": hash_password("emp123"),
+        },
+        {
+            "user_id": "user_emp2",
+            "email": "sunita.verma@sgi.edu",
+            "name": "Sunita Verma (Lecturer - ECE)",
+            "role": "employee",
+            "entity_id": main_entity.entity_id,
+            "department": "Electronics",
+            "reports_to": hod_ece_user["user_id"],
+            "password_hash": hash_password("emp123"),
+        },
+        {
+            "user_id": "user_emp3",
+            "email": "rahul.joshi@sgi.edu",
+            "name": "Rahul Joshi (Lab Instructor - CS)",
+            "role": "employee",
+            "entity_id": main_entity.entity_id,
+            "department": "Computer Science",
+            "reports_to": hod_cs_user["user_id"],
+            "password_hash": hash_password("emp123"),
+        }
+    ]
+    
+    for emp_user in employee_users:
+        emp_user["is_active"] = True
+        emp_user["is_approved"] = True
+        emp_user["approval_status"] = "approved"
+        emp_user["custom_permissions"] = []
+        emp_user["revoked_permissions"] = []
+        emp_user["created_at"] = datetime.now(timezone.utc).isoformat()
+        await db.users.insert_one(emp_user)
+    
+    # Create HR users for other entities too
+    for entity in entities:
+        if entity.entity_id != main_entity.entity_id:
+            other_hr = {
+                "user_id": f"user_{uuid.uuid4().hex[:12]}",
+                "email": f"hr.{entity.code.lower()}@sgi.edu",
+                "name": f"HR Manager - {entity.name}",
+                "role": "hr",
+                "entity_id": entity.entity_id,
+                "password_hash": hash_password("hr123"),
+                "is_active": True,
+                "is_approved": True,
+                "approval_status": "approved",
+                "custom_permissions": [],
+                "revoked_permissions": [],
+                "created_at": datetime.now(timezone.utc).isoformat()
+            }
+            await db.users.insert_one(other_hr)
+            await db.entities.update_one({"entity_id": entity.entity_id}, {"$set": {"hr_user_id": other_hr["user_id"]}})
+    
+    # ========== CREATE EMPLOYEES WITH USER LINKS ==========
+    
+    sample_employees = [
+        # CS Department employees
+        {"first_name": "Rajesh", "last_name": "Sharma", "category": "Professor", "department": "Computer Science", 
+         "designation": "HOD & Professor", "basic_salary": 150000, "user_id": hod_cs_user["user_id"]},
+        {"first_name": "Amit", "last_name": "Kumar", "category": "Assistant Professor", "department": "Computer Science", 
+         "designation": "Assistant Professor", "basic_salary": 80000, "user_id": "user_emp1"},
+        {"first_name": "Rahul", "last_name": "Joshi", "category": "Lab Instructor", "department": "Computer Science", 
+         "designation": "Lab Assistant", "basic_salary": 35000, "user_id": "user_emp3"},
+        # ECE Department employees
+        {"first_name": "Priya", "last_name": "Patel", "category": "Associate Professor", "department": "Electronics", 
+         "designation": "HOD & Associate Professor", "basic_salary": 120000, "user_id": hod_ece_user["user_id"]},
+        {"first_name": "Sunita", "last_name": "Verma", "category": "Lecturer", "department": "Electronics", 
+         "designation": "Senior Lecturer", "basic_salary": 60000, "user_id": "user_emp2"},
+        # Other departments
+        {"first_name": "Vikram", "last_name": "Singh", "category": "Assistant Professor", "department": "Mechanical", 
+         "designation": "Assistant Professor", "basic_salary": 75000},
+        {"first_name": "Neha", "last_name": "Gupta", "category": "Lecturer", "department": "Civil", 
+         "designation": "Lecturer", "basic_salary": 55000},
+        {"first_name": "Meera", "last_name": "Kulkarni", "category": "Non-teaching Staff", "department": "Administration", 
+         "designation": "HR Manager", "basic_salary": 70000, "user_id": hr_user["user_id"]},
+        {"first_name": "Sanjay", "last_name": "Patil", "category": "Professor", "department": "Administration", 
+         "designation": "Principal", "basic_salary": 200000, "user_id": principal_user["user_id"]},
+        {"first_name": "Anil", "last_name": "Deshmukh", "category": "Non-teaching Staff", "department": "Administration", 
+         "designation": "Finance Manager", "basic_salary": 65000, "user_id": finance_user["user_id"]},
+    ]
+    
+    employee_ids = {}
+    for emp_data in sample_employees:
+        user_id = emp_data.pop("user_id", None)
+        emp = Employee(
+            entity_id=main_entity.entity_id,
+            email=f"{emp_data['first_name'].lower()}.{emp_data['last_name'].lower()}@sgi.edu",
+            date_of_joining="2023-01-15",
+            appointment_type="Permanent",
+            experience_years=8,
+            highest_qualification="PhD" if emp_data["category"] in ["Professor", "Associate Professor"] else "M.Tech",
+            user_id=user_id,
+            **emp_data
+        )
+        emp_dict = emp.model_dump()
+        emp_dict["created_at"] = emp_dict["created_at"].isoformat()
+        emp_dict["updated_at"] = emp_dict["updated_at"].isoformat()
+        await db.employees.insert_one(emp_dict)
+        
+        employee_ids[emp.email] = emp.employee_id
+        
+        # Create leave balances
+        for leave_type in LEAVE_TYPES:
+            balance = {"employee_id": emp.employee_id, "leave_type": leave_type, "total": 12, "used": 0, "balance": 12}
+            await db.leave_balances.insert_one(balance)
+        
+        # Create attendance for last 30 days
+        for day_offset in range(30):
+            date = (datetime.now(timezone.utc) - timedelta(days=day_offset)).strftime("%Y-%m-%d")
+            weekday = (datetime.now(timezone.utc) - timedelta(days=day_offset)).weekday()
+            if weekday < 5:
+                status = "present" if day_offset % 7 != 0 else "absent"
+                att = Attendance(
+                    employee_id=emp.employee_id,
+                    entity_id=main_entity.entity_id,
+                    date=date,
+                    check_in="09:00:00" if status == "present" else None,
+                    check_out="17:30:00" if status == "present" else None,
+                    status=status,
+                    work_hours=8.5 if status == "present" else 0,
+                    late_mark=day_offset % 10 == 0
+                )
+                att_dict = att.model_dump()
+                att_dict["created_at"] = att_dict["created_at"].isoformat()
+                await db.attendance.insert_one(att_dict)
+    
+    # Create a sample pending leave request for demo
+    sample_leave = LeaveRequest(
+        employee_id=employee_ids["amit.kumar@sgi.edu"],
+        entity_id=main_entity.entity_id,
+        leave_type="Casual Leave",
+        start_date=(datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%d"),
+        end_date=(datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%d"),
+        days=3,
+        reason="Family function - need to attend a wedding",
+        status="pending",
+        current_approval_level="L1"
+    )
+    leave_dict = sample_leave.model_dump()
+    leave_dict["created_at"] = leave_dict["created_at"].isoformat()
+    leave_dict["updated_at"] = leave_dict["updated_at"].isoformat()
+    await db.leave_requests.insert_one(leave_dict)
+    
+    return {
+        "message": "Demo data seeded successfully with complete hierarchy",
+        "demo_credentials": {
+            "super_admin": {"email": "admin@sgi.edu", "password": "admin123", "role": "Super Administrator"},
+            "hr": {"email": "hr@sgi.edu", "password": "hr123", "role": "HR Manager (L3 Approval)"},
+            "principal": {"email": "principal@sgi.edu", "password": "principal123", "role": "Principal (L2 Approval)"},
+            "hod_cs": {"email": "hod.cs@sgi.edu", "password": "hod123", "role": "HOD Computer Science (L1 Approval)"},
+            "hod_ece": {"email": "hod.ece@sgi.edu", "password": "hod123", "role": "HOD Electronics (L1 Approval)"},
+            "finance": {"email": "finance@sgi.edu", "password": "finance123", "role": "Finance Manager"},
+            "employee1": {"email": "amit.kumar@sgi.edu", "password": "emp123", "role": "Employee (CS Dept)"},
+            "employee2": {"email": "sunita.verma@sgi.edu", "password": "emp123", "role": "Employee (ECE Dept)"},
+            "employee3": {"email": "rahul.joshi@sgi.edu", "password": "emp123", "role": "Employee (CS Dept)"}
+        },
+        "leave_approval_flow": "Employee → HOD (L1) → Principal (L2) → HR (L3)"
+    }
+
+
+# ==================== RESET DEMO USERS ====================
+
+# ==================== SUPER ADMIN: PASSWORD RESET ====================
+
+class AdminCreateUser(BaseModel):
+    email: EmailStr
+    password: str
+    name: str
+    role: str = "employee"
+    entity_id: Optional[str] = None
+    department: Optional[str] = None
+
+@router.post("/admin/create-user")
+async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(get_current_user)):
+    """Super Admin creates a new pre-approved user with any role."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    existing = await db.users.find_one({"email": data.email}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user_id = f"user_{uuid.uuid4().hex[:12]}"
+    new_user = {
+        "user_id": user_id,
+        "email": data.email,
+        "name": data.name,
+        "role": data.role,
+        "entity_id": data.entity_id or "",
+        "department": data.department or "",
+        "password_hash": hash_password(data.password),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.users.insert_one(new_user)
+    await log_audit(current_user, "create_user", "user", user_id, f"Created user: {data.email} with role {data.role}")
+    return {"message": f"User {data.email} created successfully", "user_id": user_id}
+
+
+@router.post("/admin/bulk-create-employee-accounts")
+async def bulk_create_employee_accounts(current_user: dict = Depends(get_current_user)):
+    """Create login accounts for all employees who don't have one. Links user_id to employee record."""
+    if current_user.get("role") not in ("super_admin", "admin"):
+        raise HTTPException(status_code=403, detail="Super Admin/Admin only")
+
+    employees = await db.employees.find({"is_active": True}, {"_id": 0}).to_list(5000)
+    results = {"created": 0, "skipped": 0, "errors": [], "accounts": []}
+
+    for emp in employees:
+        email = emp.get("email", "").strip()
+        if not email:
+            results["errors"].append(f"{emp['employee_id']}: No email address")
+            continue
+
+        # Check if user account already exists for this email
+        existing_user = await db.users.find_one({"email": email}, {"_id": 0})
+        if existing_user:
+            # Link user_id to employee if not already linked
+            if not emp.get("user_id"):
+                await db.employees.update_one(
+                    {"employee_id": emp["employee_id"]},
+                    {"$set": {"user_id": existing_user["user_id"]}}
+                )
+            results["skipped"] += 1
+            continue
+
+        # Generate a default password: first 4 chars of name (lowercase) + last 4 of employee_id
+        first_name = emp.get("first_name", "emp").strip()
+        default_pwd = (first_name[:4].lower() + emp["employee_id"][-4:]).replace(" ", "")
+        if len(default_pwd) < 4:
+            default_pwd = "emp" + emp["employee_id"][-4:]
+
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        new_user = {
+            "user_id": user_id,
+            "email": email,
+            "name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip(),
+            "role": "employee",
+            "entity_id": emp.get("entity_id", ""),
+            "department": emp.get("department", ""),
+            "password_hash": hash_password(default_pwd),
+            "is_active": True,
+            "is_approved": True,
+            "approval_status": "approved",
+            "must_change_password": True,
+            "custom_permissions": [],
+            "revoked_permissions": [],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.users.insert_one(new_user)
+
+        # Link user_id to employee record
+        await db.employees.update_one(
+            {"employee_id": emp["employee_id"]},
+            {"$set": {"user_id": user_id}}
+        )
+
+        results["created"] += 1
+        results["accounts"].append({
+            "employee_id": emp["employee_id"],
+            "name": new_user["name"],
+            "email": email,
+            "password": default_pwd,
+            "entity_id": emp.get("entity_id", ""),
+        })
+
+    await log_audit(current_user, "bulk_create_accounts", "user", "bulk", f"Created {results['created']} employee accounts")
+    return results
+
+
+async def _get_all_employee_credentials(entity_id: str = None):
+    """Reconstruct employee credentials from employee + user records."""
+    emp_query = {"is_active": True}
+    if entity_id:
+        emp_query["entity_id"] = entity_id
+    employees = await db.employees.find(emp_query, {"_id": 0}).to_list(5000)
+    entities = await db.entities.find({}, {"_id": 0}).to_list(100)
+    entity_map = {e["entity_id"]: e.get("name", "") for e in entities}
+
+    creds = []
+    for emp in employees:
+        email = emp.get("email", "").strip()
+        if not email:
+            continue
+        user = await db.users.find_one({"email": email}, {"_id": 0})
+        if not user:
+            continue
+        first_name = emp.get("first_name", "emp").strip()
+        default_pwd = (first_name[:4].lower() + emp["employee_id"][-4:]).replace(" ", "")
+        if len(default_pwd) < 4:
+            default_pwd = "emp" + emp["employee_id"][-4:]
+        creds.append({
+            "employee_id": emp["employee_id"],
+            "name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip(),
+            "email": email,
+            "password": default_pwd,
+            "department": emp.get("department", ""),
+            "designation": emp.get("designation", ""),
+            "entity": entity_map.get(emp.get("entity_id", ""), emp.get("entity_id", "")),
+        })
+    return creds
+
+
+@router.get("/admin/employee-credentials/pdf")
+async def download_credentials_pdf(entity_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    """Download all employee login credentials as a branded PDF."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr"):
+        raise HTTPException(status_code=403, detail="Super Admin/Admin/HR only")
+
+    creds = await _get_all_employee_credentials(entity_id)
+    if not creds:
+        raise HTTPException(status_code=404, detail="No employee accounts found")
+
+    import io
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors
+    from reportlab.lib.units import cm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), topMargin=1.5*cm, bottomMargin=1.5*cm, leftMargin=1.5*cm, rightMargin=1.5*cm)
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name='Title2', fontSize=18, leading=22, textColor=colors.HexColor("#DC2626"), fontName='Helvetica-Bold', spaceAfter=4))
+    styles.add(ParagraphStyle(name='Sub', fontSize=10, textColor=colors.HexColor("#64748B"), spaceAfter=12))
+    styles.add(ParagraphStyle(name='Footer', fontSize=8, textColor=colors.HexColor("#94A3B8"), alignment=TA_CENTER))
+
+    elements = []
+    elements.append(Paragraph("SGI HRMS — Employee Login Credentials", styles['Title2']))
+    elements.append(Paragraph(f"Generated on {datetime.now().strftime('%d %B %Y, %I:%M %p')}  |  Total: {len(creds)} employees  |  CONFIDENTIAL", styles['Sub']))
+
+    header = ["#", "Employee ID", "Name", "Email", "Password", "Department", "Institute"]
+    data = [header]
+    for i, c in enumerate(creds, 1):
+        data.append([str(i), c["employee_id"], c["name"], c["email"], c["password"], c["department"], c["entity"]])
+
+    col_widths = [25, 80, 120, 180, 80, 100, 140]
+    t = Table(data, colWidths=col_widths, repeatRows=1)
+    t.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#DC2626")),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, 0), 8),
+        ('FONTSIZE', (0, 1), (-1, -1), 7),
+        ('BACKGROUND', (0, 1), (-1, -1), colors.white),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+        ('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor("#E2E8F0")),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('LEFTPADDING', (0, 0), (-1, -1), 4),
+        ('ALIGN', (0, 0), (0, -1), 'CENTER'),
+    ]))
+    elements.append(t)
+    elements.append(Spacer(1, 20))
+    elements.append(Paragraph("This document is confidential. Please distribute credentials securely to respective employees.", styles['Footer']))
+    elements.append(Paragraph("Employees should change their default password upon first login via Settings.", styles['Footer']))
+
+    doc.build(elements)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/pdf",
+                             headers={"Content-Disposition": "attachment; filename=SGI_HRMS_Employee_Credentials.pdf"})
+
+
+@router.get("/admin/employee-credentials/excel")
+async def download_credentials_excel(entity_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    """Download all employee login credentials as CSV/Excel."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr"):
+        raise HTTPException(status_code=403, detail="Super Admin/Admin/HR only")
+
+    creds = await _get_all_employee_credentials(entity_id)
+    if not creds:
+        raise HTTPException(status_code=404, detail="No employee accounts found")
+
+    import io, csv
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["#", "Employee ID", "Name", "Email", "Password", "Department", "Designation", "Institute"])
+    for i, c in enumerate(creds, 1):
+        writer.writerow([i, c["employee_id"], c["name"], c["email"], c["password"], c["department"], c["designation"], c["entity"]])
+
+    output = io.BytesIO(buf.getvalue().encode("utf-8-sig"))
+    return StreamingResponse(output, media_type="text/csv",
+                             headers={"Content-Disposition": "attachment; filename=SGI_HRMS_Employee_Credentials.csv"})
+
+
+class PasswordResetRequest(BaseModel):
+    user_id: str
+    new_password: str
+
+@router.post("/admin/reset-password")
+async def admin_reset_password(data: PasswordResetRequest, current_user: dict = Depends(get_current_user)):
+    """Super Admin resets any user's password."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    user = await db.users.find_one({"user_id": data.user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    await db.users.update_one({"user_id": data.user_id}, {"$set": {"password_hash": hash_password(data.new_password)}})
+    await log_audit(current_user, "reset_password", "user", data.user_id, f"Password reset for {user.get('email')}")
+    return {"message": f"Password reset for {user.get('email')}"}
+
+
+# ==================== SUPER ADMIN: CLEAR ALL DATA ====================
+
+@router.post("/admin/clear-all-data")
+async def clear_all_data(current_user: dict = Depends(get_current_user)):
+    """Super Admin removes ALL data from the system."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    collections = [
+        "entities", "users", "departments", "employees", "leave_requests",
+        "leave_balances", "payroll", "attendance", "performance_appraisals",
+        "documents", "notices", "events", "service_book_entries",
+        "ats_positions", "ats_applicants", "geo_configs", "lnd_activities",
+        "salary_revisions", "audit_logs", "leave_policies", "leave_policy_logs",
+        "roles", "exit_records", "onboarding_data",
+    ]
+    counts = {}
+    for col in collections:
+        result = await db[col].delete_many({})
+        counts[col] = result.deleted_count
+    return {"message": "All data cleared", "deleted_counts": counts}
+
+
+# ==================== SUPER ADMIN: LOAD DEMO DATA ====================
+
+@router.post("/admin/load-demo-data")
+async def load_demo_data(current_user: dict = Depends(get_current_user)):
+    """Super Admin clears everything and seeds fresh demo data with new credentials."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+
+    # Clear all first
+    collections = [
+        "entities", "users", "departments", "employees", "leave_requests",
+        "leave_balances", "payroll", "attendance", "performance_appraisals",
+        "documents", "notices", "events", "service_book_entries",
+        "ats_positions", "ats_applicants", "geo_configs", "lnd_activities",
+        "salary_revisions", "audit_logs", "leave_policies", "leave_policy_logs",
+        "roles", "exit_records", "onboarding_data",
+    ]
+    for col in collections:
+        await db[col].delete_many({})
+
+    main_entity_id = f"entity_{uuid.uuid4().hex[:8]}"
+
+    # Super Admin with new credentials
+    super_admin = {
+        "user_id": "user_admin",
+        "email": "admin@sgi.in",
+        "name": "System Administrator",
+        "role": "super_admin",
+        "password_hash": hash_password("Sgi@555#@!"),
+        "is_active": True, "is_approved": True, "approval_status": "approved",
+        "custom_permissions": [], "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.users.insert_one(super_admin)
+
+    # Entities
+    entities_data = [
+        {"name": "SGI International School", "type": "International School", "code": "SGIS", "compliance_body": "CBSE/IB"},
+        {"name": "SGI JEE/NEET Academy", "type": "JEE/NEET Coaching Academy", "code": "SGIJEE", "compliance_body": "Internal"},
+        {"name": "Sanjay Ghodawat University", "type": "University (UGC)", "code": "SGU", "compliance_body": "UGC"},
+        {"name": "SGI Engineering College", "type": "Engineering/Polytechnic (AICTE)", "code": "SGIEC", "compliance_body": "AICTE/MSBTE"},
+    ]
+    entities = []
+    for ed in entities_data:
+        eid = main_entity_id if ed["code"] == "SGIEC" else f"entity_{uuid.uuid4().hex[:8]}"
+        entity = Entity(entity_id=eid, name=ed["name"], type=ed["type"], code=ed["code"],
+                        compliance_body=ed["compliance_body"], created_by=super_admin["user_id"])
+        ed_dict = entity.model_dump()
+        ed_dict["created_at"] = ed_dict["created_at"].isoformat()
+        await db.entities.insert_one(ed_dict)
+        entities.append(entity)
+
+    main_entity = next(e for e in entities if e.code == "SGIEC")
+
+    # Departments
+    dept_names = [("Computer Science", "CS"), ("Electronics", "ECE"), ("Mechanical", "ME"),
+                  ("Civil", "CE"), ("Mathematics", "MATH"), ("Physics", "PHY")]
+    dept_ids = {}
+    for entity in entities:
+        for dn, dc in dept_names:
+            dept = Department(entity_id=entity.entity_id, name=dn, code=dc)
+            dd = dept.model_dump()
+            dd["created_at"] = dd["created_at"].isoformat()
+            await db.departments.insert_one(dd)
+            if entity.entity_id == main_entity.entity_id:
+                dept_ids[dc] = dept.department_id
+
+    # Demo users
+    demo_users = [
+        {"user_id": "user_hr", "email": "hr@sgi.in", "name": "Meera Kulkarni (HR Manager)", "role": "hr",
+         "entity_id": main_entity.entity_id, "department": "Administration", "password": "hr123"},
+        {"user_id": "user_principal", "email": "principal@sgi.in", "name": "Dr. Sanjay Patil (Principal)", "role": "principal",
+         "entity_id": main_entity.entity_id, "password": "principal123"},
+        {"user_id": "user_hod_cs", "email": "hod.cs@sgi.in", "name": "Dr. Rajesh Sharma (HOD - CS)", "role": "hod",
+         "entity_id": main_entity.entity_id, "department": "Computer Science", "password": "hod123"},
+        {"user_id": "user_hod_ece", "email": "hod.ece@sgi.in", "name": "Dr. Priya Patel (HOD - ECE)", "role": "hod",
+         "entity_id": main_entity.entity_id, "department": "Electronics", "password": "hod123"},
+        {"user_id": "user_finance", "email": "finance@sgi.in", "name": "Anil Deshmukh (Finance Manager)", "role": "finance",
+         "entity_id": main_entity.entity_id, "department": "Administration", "password": "finance123"},
+        {"user_id": "user_emp1", "email": "amit.kumar@sgi.in", "name": "Amit Kumar (Asst Prof - CS)", "role": "employee",
+         "entity_id": main_entity.entity_id, "department": "Computer Science", "reports_to": "user_hod_cs", "password": "emp123"},
+        {"user_id": "user_emp2", "email": "sunita.verma@sgi.in", "name": "Sunita Verma (Lecturer - ECE)", "role": "employee",
+         "entity_id": main_entity.entity_id, "department": "Electronics", "reports_to": "user_hod_ece", "password": "emp123"},
+        {"user_id": "user_emp3", "email": "rahul.joshi@sgi.in", "name": "Rahul Joshi (Lab Instructor - CS)", "role": "employee",
+         "entity_id": main_entity.entity_id, "department": "Computer Science", "reports_to": "user_hod_cs", "password": "emp123"},
+    ]
+
+    for u in demo_users:
+        pwd = u.pop("password")
+        user_doc = {**u, "password_hash": hash_password(pwd), "is_active": True, "is_approved": True,
+                    "approval_status": "approved", "custom_permissions": [], "revoked_permissions": [],
+                    "created_at": datetime.now(timezone.utc).isoformat()}
+        await db.users.insert_one(user_doc)
+
+    await db.entities.update_one({"entity_id": main_entity.entity_id}, {"$set": {"hr_user_id": "user_hr"}})
+    await db.departments.update_one({"department_id": dept_ids.get("CS")}, {"$set": {"hod_id": "user_hod_cs"}})
+    await db.departments.update_one({"department_id": dept_ids.get("ECE")}, {"$set": {"hod_id": "user_hod_ece"}})
+
+    # HR for other entities
+    for entity in entities:
+        if entity.entity_id != main_entity.entity_id:
+            hr_id = f"user_{uuid.uuid4().hex[:12]}"
+            hr_doc = {
+                "user_id": hr_id, "email": f"hr.{entity.code.lower()}@sgi.in",
+                "name": f"HR Manager - {entity.name}", "role": "hr", "entity_id": entity.entity_id,
+                "password_hash": hash_password("hr123"), "is_active": True, "is_approved": True,
+                "approval_status": "approved", "custom_permissions": [], "revoked_permissions": [],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await db.users.insert_one(hr_doc)
+            await db.entities.update_one({"entity_id": entity.entity_id}, {"$set": {"hr_user_id": hr_id}})
+
+    # Employees
+    sample_emps = [
+        {"first_name": "Rajesh", "last_name": "Sharma", "category": "Professor", "department": "Computer Science",
+         "designation": "HOD & Professor", "basic_salary": 150000, "user_id": "user_hod_cs"},
+        {"first_name": "Amit", "last_name": "Kumar", "category": "Assistant Professor", "department": "Computer Science",
+         "designation": "Assistant Professor", "basic_salary": 80000, "user_id": "user_emp1"},
+        {"first_name": "Rahul", "last_name": "Joshi", "category": "Lab Instructor", "department": "Computer Science",
+         "designation": "Lab Assistant", "basic_salary": 35000, "user_id": "user_emp3"},
+        {"first_name": "Priya", "last_name": "Patel", "category": "Associate Professor", "department": "Electronics",
+         "designation": "HOD & Associate Professor", "basic_salary": 120000, "user_id": "user_hod_ece"},
+        {"first_name": "Sunita", "last_name": "Verma", "category": "Lecturer", "department": "Electronics",
+         "designation": "Senior Lecturer", "basic_salary": 60000, "user_id": "user_emp2"},
+        {"first_name": "Vikram", "last_name": "Singh", "category": "Assistant Professor", "department": "Mechanical",
+         "designation": "Assistant Professor", "basic_salary": 75000},
+        {"first_name": "Neha", "last_name": "Gupta", "category": "Lecturer", "department": "Civil",
+         "designation": "Lecturer", "basic_salary": 55000},
+        {"first_name": "Meera", "last_name": "Kulkarni", "category": "Non-teaching Staff", "department": "Administration",
+         "designation": "HR Manager", "basic_salary": 70000, "user_id": "user_hr"},
+        {"first_name": "Sanjay", "last_name": "Patil", "category": "Professor", "department": "Administration",
+         "designation": "Principal", "basic_salary": 200000, "user_id": "user_principal"},
+        {"first_name": "Anil", "last_name": "Deshmukh", "category": "Non-teaching Staff", "department": "Administration",
+         "designation": "Finance Manager", "basic_salary": 65000, "user_id": "user_finance"},
+    ]
+    for ed in sample_emps:
+        uid = ed.pop("user_id", None)
+        emp = Employee(
+            entity_id=main_entity.entity_id,
+            email=f"{ed['first_name'].lower()}.{ed['last_name'].lower()}@sgi.in",
+            date_of_joining="2023-01-15", appointment_type="Permanent", experience_years=8,
+            highest_qualification="PhD" if ed["category"] in ["Professor", "Associate Professor"] else "M.Tech",
+            user_id=uid, **ed,
+        )
+        emp_d = emp.model_dump()
+        emp_d["created_at"] = emp_d["created_at"].isoformat()
+        emp_d["updated_at"] = emp_d["updated_at"].isoformat()
+        await db.employees.insert_one(emp_d)
+        for lt in LEAVE_TYPES:
+            await db.leave_balances.insert_one({"employee_id": emp.employee_id, "leave_type": lt, "total": 12, "used": 0, "balance": 12})
+
+    return {
+        "message": "Demo data loaded with new credentials",
+        "credentials": {
+            "super_admin": {"email": "admin@sgi.in", "password": "Sgi@555#@!"},
+            "hr": {"email": "hr@sgi.in", "password": "hr123"},
+            "principal": {"email": "principal@sgi.in", "password": "principal123"},
+            "hod_cs": {"email": "hod.cs@sgi.in", "password": "hod123"},
+            "hod_ece": {"email": "hod.ece@sgi.in", "password": "hod123"},
+            "finance": {"email": "finance@sgi.in", "password": "finance123"},
+            "employee1": {"email": "amit.kumar@sgi.in", "password": "emp123"},
+            "employee2": {"email": "sunita.verma@sgi.in", "password": "emp123"},
+            "employee3": {"email": "rahul.joshi@sgi.in", "password": "emp123"},
+        },
+    }
+
+
+# ==================== SUPER ADMIN: UNIVERSAL RECORD DELETE ====================
+
+@router.delete("/admin/records/{collection}/{record_id}")
+async def admin_delete_record(collection: str, record_id: str, current_user: dict = Depends(get_current_user)):
+    """Super Admin deletes any record from any collection."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+
+    COLLECTION_ID_MAP = {
+        "employees": "employee_id", "users": "user_id", "entities": "entity_id",
+        "departments": "department_id", "leave_requests": "leave_id", "payroll": "payroll_id",
+        "attendance": "record_id", "lnd_activities": "activity_id", "salary_revisions": "revision_id",
+        "ats_positions": "position_id", "ats_applicants": "applicant_id",
+        "performance_appraisals": "appraisal_id", "documents": "document_id",
+        "notices": "notice_id", "events": "event_id", "service_book_entries": "entry_id",
+        "geo_configs": "config_id", "leave_policies": "policy_id", "roles": "role_id",
+    }
+    id_field = COLLECTION_ID_MAP.get(collection)
+    if not id_field:
+        raise HTTPException(status_code=400, detail=f"Unknown collection: {collection}")
+
+    result = await db[collection].delete_one({id_field: record_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Record not found")
+    await log_audit(current_user, "delete", collection, record_id, f"Super Admin deleted {collection}/{record_id}")
+    return {"message": f"Deleted {collection}/{record_id}"}
+
+
+# ==================== SUPER ADMIN: UNIVERSAL RECORD UPDATE ====================
+
+@router.put("/admin/records/{collection}/{record_id}")
+async def admin_update_record(collection: str, record_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """Super Admin updates any record in any collection."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+
+    COLLECTION_ID_MAP = {
+        "employees": "employee_id", "users": "user_id", "entities": "entity_id",
+        "departments": "department_id", "leave_requests": "leave_id", "payroll": "payroll_id",
+        "attendance": "record_id", "lnd_activities": "activity_id", "salary_revisions": "revision_id",
+        "ats_positions": "position_id", "ats_applicants": "applicant_id",
+        "performance_appraisals": "appraisal_id", "documents": "document_id",
+        "notices": "notice_id", "events": "event_id", "service_book_entries": "entry_id",
+        "geo_configs": "config_id", "leave_policies": "policy_id", "roles": "role_id",
+    }
+    id_field = COLLECTION_ID_MAP.get(collection)
+    if not id_field:
+        raise HTTPException(status_code=400, detail=f"Unknown collection: {collection}")
+
+    body = await request.json()
+    body.pop("_id", None)
+    body.pop(id_field, None)  # prevent changing the ID
+    body["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    result = await db[collection].update_one({id_field: record_id}, {"$set": body})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Record not found")
+    updated = await db[collection].find_one({id_field: record_id}, {"_id": 0})
+    await log_audit(current_user, "update", collection, record_id, f"Super Admin updated {collection}/{record_id}: {list(body.keys())}")
+    return updated
+
+
+# ==================== SUPER ADMIN: BULK OPERATIONS ====================
+
+@router.post("/admin/bulk-delete")
+async def admin_bulk_delete(request: Request, current_user: dict = Depends(get_current_user)):
+    """Super Admin bulk deletes records. Body: {collection, record_ids: []}"""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+
+    body = await request.json()
+    collection = body.get("collection")
+    record_ids = body.get("record_ids", [])
+
+    COLLECTION_ID_MAP = {
+        "employees": "employee_id", "users": "user_id", "entities": "entity_id",
+        "departments": "department_id", "leave_requests": "leave_id", "payroll": "payroll_id",
+        "attendance": "record_id", "lnd_activities": "activity_id", "salary_revisions": "revision_id",
+    }
+    id_field = COLLECTION_ID_MAP.get(collection)
+    if not id_field:
+        raise HTTPException(status_code=400, detail=f"Unknown collection: {collection}")
+
+    result = await db[collection].delete_many({id_field: {"$in": record_ids}})
+    await log_audit(current_user, "bulk_delete", collection, None, f"Bulk deleted {result.deleted_count} records from {collection}")
+    return {"message": f"Deleted {result.deleted_count} records", "deleted_count": result.deleted_count}
+
+
+@router.post("/admin/bulk-update")
+async def admin_bulk_update(request: Request, current_user: dict = Depends(get_current_user)):
+    """Super Admin bulk updates records. Body: {collection, record_ids: [], update_fields: {}}"""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+
+    body = await request.json()
+    collection = body.get("collection")
+    record_ids = body.get("record_ids", [])
+    update_fields = body.get("update_fields", {})
+
+    COLLECTION_ID_MAP = {
+        "employees": "employee_id", "users": "user_id", "entities": "entity_id",
+        "departments": "department_id", "leave_requests": "leave_id", "payroll": "payroll_id",
+        "attendance": "record_id", "lnd_activities": "activity_id", "salary_revisions": "revision_id",
+    }
+    id_field = COLLECTION_ID_MAP.get(collection)
+    if not id_field:
+        raise HTTPException(status_code=400, detail=f"Unknown collection: {collection}")
+
+    update_fields["updated_at"] = datetime.now(timezone.utc).isoformat()
+    result = await db[collection].update_many({id_field: {"$in": record_ids}}, {"$set": update_fields})
+    await log_audit(current_user, "bulk_update", collection, None, f"Bulk updated {result.modified_count} records in {collection}")
+    return {"message": f"Updated {result.modified_count} records", "modified_count": result.modified_count}
+
+
+@router.post("/reset-demo-users")
+async def reset_demo_users(current_user: dict = Depends(require_permission("entities.edit"))):
+    """Reset/Create demo users for testing leave approval workflow"""
+    
+    # Get main entity (SGI Engineering College)
+    main_entity = await db.entities.find_one({"code": "SGIEC"}, {"_id": 0})
+    if not main_entity:
+        raise HTTPException(status_code=404, detail="Main entity (SGIEC) not found")
+    
+    main_entity_id = main_entity["entity_id"]
+    
+    # Get CS department
+    cs_dept = await db.departments.find_one({"entity_id": main_entity_id, "code": "CS"}, {"_id": 0})
+    cs_dept_id = cs_dept["department_id"] if cs_dept else None
+    
+    demo_users_created = []
+    
+    # Demo user definitions
+    demo_users = [
+        {
+            "user_id": "user_principal",
+            "email": "principal@sgi.edu",
+            "name": "Dr. Sanjay Patil (Principal)",
+            "role": "principal",
+            "entity_id": main_entity_id,
+            "department": None,
+        },
+        {
+            "user_id": "user_hod_cs",
+            "email": "hod.cs@sgi.edu",
+            "name": "Dr. Rajesh Sharma (HOD - CS)",
+            "role": "hod",
+            "entity_id": main_entity_id,
+            "department": "Computer Science",
+        },
+        {
+            "user_id": "user_emp1",
+            "email": "employee@sgi.edu",
+            "name": "Amit Kumar (Employee - CS)",
+            "role": "employee",
+            "entity_id": main_entity_id,
+            "department": "Computer Science",
+            "reports_to": "user_hod_cs",
+        },
+    ]
+    
+    passwords = {
+        "principal@sgi.edu": "principal123",
+        "hod.cs@sgi.edu": "hod123",
+        "employee@sgi.edu": "emp123",
+    }
+    
+    for user_data in demo_users:
+        # Check if user already exists
+        existing = await db.users.find_one({"email": user_data["email"]}, {"_id": 0})
+        if existing:
+            # Update the existing user to ensure correct settings
+            await db.users.update_one(
+                {"email": user_data["email"]},
+                {"$set": {
+                    "role": user_data["role"],
+                    "entity_id": user_data["entity_id"],
+                    "department": user_data.get("department"),
+                    "reports_to": user_data.get("reports_to"),
+                    "is_active": True,
+                    "is_approved": True,
+                    "approval_status": "approved",
+                    "password_hash": hash_password(passwords[user_data["email"]])
+                }}
+            )
+            demo_users_created.append({"email": user_data["email"], "action": "updated"})
+        else:
+            # Create new user
+            new_user = {
+                **user_data,
+                "password_hash": hash_password(passwords[user_data["email"]]),
+                "is_active": True,
+                "is_approved": True,
+                "approval_status": "approved",
+                "custom_permissions": [],
+                "revoked_permissions": [],
+                "created_at": datetime.now(timezone.utc).isoformat()
+            }
+            await db.users.insert_one(new_user)
+            demo_users_created.append({"email": user_data["email"], "action": "created"})
+    
+    # Update CS department with HOD
+    if cs_dept_id:
+        await db.departments.update_one(
+            {"department_id": cs_dept_id},
+            {"$set": {"hod_id": "user_hod_cs"}}
+        )
+    
+    # Create employee records if they don't exist
+    emp_exists = await db.employees.find_one({"email": "employee@sgi.edu"}, {"_id": 0})
+    if not emp_exists:
+        emp = Employee(
+            entity_id=main_entity_id,
+            first_name="Amit",
+            last_name="Kumar",
+            email="employee@sgi.edu",
+            category="Assistant Professor",
+            department="Computer Science",
+            designation="Assistant Professor",
+            date_of_joining="2023-01-15",
+            appointment_type="Permanent",
+            basic_salary=80000,
+            highest_qualification="M.Tech",
+            experience_years=5,
+            user_id="user_emp1"
+        )
+        emp_dict = emp.model_dump()
+        emp_dict["created_at"] = emp_dict["created_at"].isoformat()
+        emp_dict["updated_at"] = emp_dict["updated_at"].isoformat()
+        await db.employees.insert_one(emp_dict)
+        
+        # Create leave balances
+        for leave_type in LEAVE_TYPES:
+            balance = {"employee_id": emp.employee_id, "leave_type": leave_type, "total": 12, "used": 0, "balance": 12}
+            await db.leave_balances.insert_one(balance)
+        
+        demo_users_created.append({"email": "employee@sgi.edu", "employee_id": emp.employee_id, "action": "employee_record_created"})
+    
+    return {
+        "message": "Demo users reset successfully",
+        "users_processed": demo_users_created,
+        "credentials": {
+            "principal": {"email": "principal@sgi.edu", "password": "principal123", "role": "Principal (L2 Approval)"},
+            "hod": {"email": "hod.cs@sgi.edu", "password": "hod123", "role": "HOD CS (L1 Approval)"},
+            "employee": {"email": "employee@sgi.edu", "password": "emp123", "role": "Employee"},
+            "hr": {"email": "hr.sgiec@sgi.edu", "password": "hr123", "role": "HR Manager (L3 Approval)"}
+        },
+        "leave_approval_flow": "Employee applies → HOD (L1) approves → Principal (L2) approves → HR (L3) approves"
+    }
+

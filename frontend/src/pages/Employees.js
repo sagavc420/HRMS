@@ -1,0 +1,1112 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useOutletContext } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { Badge } from '../components/ui/badge';
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow
+} from '../components/ui/table';
+import {
+  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger
+} from '../components/ui/dialog';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
+} from '../components/ui/select';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger
+} from '../components/ui/dropdown-menu';
+import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
+import {
+  Users, Plus, Search, Filter, MoreVertical, Eye, Edit, Trash2,
+  Download, Upload, Mail, Phone, Building2, GraduationCap, FileSpreadsheet,
+  CheckCircle, XCircle, AlertTriangle, UserX
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+const API_URL = process.env.REACT_APP_BACKEND_URL;
+
+const EMPLOYEE_CATEGORIES = [
+  "Professor", "Associate Professor", "Assistant Professor",
+  "Lecturer", "Visiting Faculty", "School Teacher",
+  "Coaching Faculty", "Lab Instructor", "Non-teaching Staff",
+  "Contract/Adhoc Faculty", "Guest Faculty"
+];
+
+const APPOINTMENT_TYPES = ["Permanent", "Contract", "Adhoc", "Guest"];
+
+export default function Employees() {
+  const navigate = useNavigate();
+  const { selectedEntity, entities } = useOutletContext() || {};
+  const { user } = useAuth();
+  const [employees, setEmployees] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [uploadResults, setUploadResults] = useState(null);
+  const fileInputRef = useRef(null);
+  const [exitDialogOpen, setExitDialogOpen] = useState(null);
+  const [exitForm, setExitForm] = useState({ exit_date: new Date().toISOString().slice(0, 10), reason: 'Resignation', remarks: '' });
+  
+  // Check if user can add employees
+  const canAddEmployee = ['super_admin', 'admin', 'hr'].includes(user?.role);
+  const canEditEmployee = ['super_admin', 'admin', 'hr'].includes(user?.role);
+  const canExitEmployee = ['super_admin', 'admin', 'hr'].includes(user?.role);
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [editingEmployee, setEditingEmployee] = useState(null);
+  const [bulkDesigOpen, setBulkDesigOpen] = useState(false);
+  const [bulkDesigData, setBulkDesigData] = useState({ employee_ids: [], designation: '' });
+  const [selectedRows, setSelectedRows] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const defaultFormData = {
+    entity_id: '', first_name: '', middle_name: '', last_name: '', email: '', phone: '',
+    gender: '', date_of_birth: '', category: '', department: '', designation: '',
+    date_of_joining: '', appointment_type: 'Permanent',
+    gross_salary: '', basic_salary: '', agp: '', da: '', hra: '', cla: '', other_allowance: '',
+    provident_fund: '', profession_tax: '', bus: '', accommodation: '', tds: '', localmart: '', other_deduction: '',
+    highest_qualification: '', specialization: '', experience_years: 0, address: '',
+    bank_name: '', bank_account: '', ifsc_code: ''
+  };
+  const [formData, setFormData] = useState(defaultFormData);
+
+  useEffect(() => {
+    fetchEmployees();
+  }, [selectedEntity, categoryFilter]);
+
+  const fetchEmployees = async () => {
+    setLoading(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      let url = `${API_URL}/api/employees`;
+      const params = new URLSearchParams();
+      
+      if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
+      if (categoryFilter !== 'all') params.append('category', categoryFilter);
+      
+      if (params.toString()) url += `?${params.toString()}`;
+      
+      const response = await fetch(url, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      
+      if (response.ok) {
+        const data = await response.json();
+        setEmployees(data);
+        // Build dynamic category list from actual data
+        const cats = [...new Set(data.map(e => e.category).filter(Boolean))].sort();
+        setCategories(cats);
+      }
+    } catch (error) {
+      console.error('Failed to fetch employees:', error);
+      toast.error('Failed to load employees');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const response = await fetch(`${API_URL}/api/employees`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          ...formData,
+          basic_salary: parseFloat(formData.basic_salary) || 0,
+          gross_salary: parseFloat(formData.gross_salary) || 0,
+          agp: parseFloat(formData.agp) || 0,
+          da: parseFloat(formData.da) || 0,
+          hra: parseFloat(formData.hra) || 0,
+          cla: parseFloat(formData.cla) || 0,
+          other_allowance: parseFloat(formData.other_allowance) || 0,
+          provident_fund: parseFloat(formData.provident_fund) || 0,
+          profession_tax: parseFloat(formData.profession_tax) || 0,
+          bus: parseFloat(formData.bus) || 0,
+          accommodation: parseFloat(formData.accommodation) || 0,
+          tds: parseFloat(formData.tds) || 0,
+          localmart: parseFloat(formData.localmart) || 0,
+          other_deduction: parseFloat(formData.other_deduction) || 0,
+          experience_years: parseInt(formData.experience_years) || 0,
+          entity_id: formData.entity_id || selectedEntity?.entity_id || entities?.[0]?.entity_id
+        }),
+        credentials: 'include'
+      });
+      
+      if (response.ok) {
+        toast.success('Employee added successfully');
+        setIsDialogOpen(false);
+        setFormData(defaultFormData);
+        fetchEmployees();
+      } else {
+        const error = await response.json();
+        toast.error(error.detail || 'Failed to add employee');
+      }
+    } catch (error) {
+      toast.error('Failed to add employee');
+    }
+  };
+
+  const handleDelete = async (employeeId, permanent = false) => {
+    const msg = permanent
+      ? 'PERMANENTLY DELETE this employee and ALL their records (attendance, leaves, face registration)? This cannot be undone!'
+      : 'Are you sure you want to deactivate this employee?';
+    if (!confirm(msg)) return;
+    
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const url = permanent
+        ? `${API_URL}/api/employees/${employeeId}?permanent=true`
+        : `${API_URL}/api/employees/${employeeId}`;
+      const response = await fetch(url, {
+        method: 'DELETE',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      
+      if (response.ok) {
+        toast.success(permanent ? 'Employee permanently deleted' : 'Employee deactivated');
+        fetchEmployees();
+      } else {
+        const err = await response.json().catch(() => ({}));
+        toast.error(err.detail || 'Failed to delete employee');
+      }
+    } catch (error) {
+      toast.error('Failed to delete employee');
+    }
+  };
+
+  const handleExitEmployee = async () => {
+    if (!exitDialogOpen) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const params = new URLSearchParams({
+        exit_date: exitForm.exit_date,
+        reason: exitForm.reason,
+        remarks: exitForm.remarks
+      });
+      const res = await fetch(`${API_URL}/api/employees/${exitDialogOpen}/exit?${params}`, {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (res.ok) {
+        toast.success('Employee exit processed');
+        setExitDialogOpen(null);
+        fetchEmployees();
+      } else {
+        const err = await res.json();
+        toast.error(err.detail || 'Failed to process exit');
+      }
+    } catch { toast.error('Failed to process exit'); }
+  };
+
+  const downloadLetter = async (employeeId, type) => {
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/employees/${employeeId}/${type}-letter`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = `${type}_letter_${employeeId}.pdf`;
+        document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
+        toast.success(`${type.charAt(0).toUpperCase() + type.slice(1)} letter downloaded`);
+      } else toast.error('Failed to download letter');
+    } catch { toast.error('Failed to download'); }
+  };
+
+  const handleDownloadTemplate = async () => {
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const response = await fetch(`${API_URL}/api/employees/bulk-upload/template`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      
+      if (response.ok) {
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'employee_upload_template.xlsx';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+        toast.success('Template downloaded successfully');
+      } else {
+        toast.error('Failed to download template');
+      }
+    } catch (error) {
+      toast.error('Failed to download template');
+    }
+  };
+
+  const handleBulkUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    
+    setUploadProgress('uploading');
+    setUploadResults(null);
+    
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const formData = new FormData();
+      formData.append('file', file);
+      if (selectedEntity?.entity_id) {
+        formData.append('entity_id', selectedEntity.entity_id);
+      }
+      
+      const response = await fetch(`${API_URL}/api/employees/bulk-upload`, {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        body: formData,
+        credentials: 'include'
+      });
+      
+      const result = await response.json();
+      
+      if (response.ok) {
+        setUploadResults(result.results);
+        setUploadProgress('complete');
+        toast.success(result.message);
+        fetchEmployees();
+      } else {
+        setUploadProgress('error');
+        toast.error(result.detail || 'Upload failed');
+      }
+    } catch (error) {
+      setUploadProgress('error');
+      toast.error('Failed to upload file');
+    }
+    
+    // Reset file input
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const filteredEmployees = employees.filter(emp => {
+    const searchLower = searchTerm.toLowerCase();
+    const matchSearch = !searchTerm || (
+      emp.first_name?.toLowerCase().includes(searchLower) ||
+      emp.last_name?.toLowerCase().includes(searchLower) ||
+      emp.email?.toLowerCase().includes(searchLower) ||
+      emp.employee_id?.toLowerCase().includes(searchLower) ||
+      emp.department?.toLowerCase().includes(searchLower) ||
+      emp.designation?.toLowerCase().includes(searchLower)
+    );
+    return matchSearch;
+  });
+
+  const handleEditEmployee = async () => {
+    if (!editingEmployee) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/employees/${editingEmployee.employee_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+        body: JSON.stringify(editingEmployee),
+        credentials: 'include'
+      });
+      if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Update failed'); }
+      toast.success('Employee updated successfully');
+      setEditDialogOpen(false);
+      setEditingEmployee(null);
+      fetchEmployees();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const handleBulkDesignationUpdate = async () => {
+    const ids = selectedRows.length > 0 ? selectedRows : bulkDesigData.employee_ids;
+    if (ids.length === 0 || !bulkDesigData.designation) {
+      toast.error('Select employees and enter designation');
+      return;
+    }
+    try {
+      const token = localStorage.getItem('hrms-token');
+      let successCount = 0;
+      for (const empId of ids) {
+        const res = await fetch(`${API_URL}/api/employees/${empId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ designation: bulkDesigData.designation }),
+          credentials: 'include'
+        });
+        if (res.ok) successCount++;
+      }
+      toast.success(`Designation updated for ${successCount} employees`);
+      setBulkDesigOpen(false);
+      setBulkDesigData({ employee_ids: [], designation: '' });
+      setSelectedRows([]);
+      fetchEmployees();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const toggleRowSelect = (empId) => {
+    setSelectedRows(prev => prev.includes(empId) ? prev.filter(id => id !== empId) : [...prev, empId]);
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedRows.length === filteredEmployees.length) {
+      setSelectedRows([]);
+    } else {
+      setSelectedRows(filteredEmployees.map(e => e.employee_id));
+    }
+  };
+
+  const openEditDialog = (emp) => {
+    setEditingEmployee({ ...emp });
+    setEditDialogOpen(true);
+  };
+
+  const getInitials = (firstName, lastName) => {
+    return `${firstName?.[0] || ''}${lastName?.[0] || ''}`.toUpperCase();
+  };
+
+  const getCategoryBadgeColor = (category) => {
+    const colors = {
+      'Professor': 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400',
+      'Associate Professor': 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
+      'Assistant Professor': 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-400',
+      'Lecturer': 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/30 dark:text-cyan-400',
+      'School Teacher': 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+      'Non-teaching Staff': 'bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-400',
+    };
+    return colors[category] || 'bg-slate-100 text-slate-800';
+  };
+
+  return (
+    <div className="space-y-6 animate-fade-in" data-testid="employees-page">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl md:text-3xl font-bold text-slate-900 dark:text-white">
+            Employee Management
+          </h1>
+          <p className="text-slate-500 dark:text-slate-400">
+            Manage faculty and staff across all entities
+          </p>
+        </div>
+        {canAddEmployee && (
+          <div className="flex gap-2 flex-wrap">
+            {selectedRows.length > 0 && (
+              <Button variant="outline" className="border-indigo-400 text-indigo-700 hover:bg-indigo-50" onClick={() => setBulkDesigOpen(true)} data-testid="bulk-designation-btn">
+                <Edit className="w-4 h-4 mr-2" />
+                Update Designation ({selectedRows.length})
+              </Button>
+            )}
+            {/* Bulk Upload Dialog */}
+            <Dialog open={isBulkUploadOpen} onOpenChange={setIsBulkUploadOpen}>
+              <DialogTrigger asChild>
+                <Button variant="outline" className="border-[#DC2626] text-[#DC2626] hover:bg-red-50" data-testid="bulk-upload-btn">
+                  <Upload className="w-4 h-4 mr-2" />
+                  Bulk Upload
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="max-w-lg">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <FileSpreadsheet className="w-5 h-5 text-[#DC2626]" />
+                    Bulk Employee Upload
+                  </DialogTitle>
+                  <DialogDescription>
+                    Upload multiple employees at once using an Excel file
+                  </DialogDescription>
+                </DialogHeader>
+                
+                <div className="space-y-4 mt-4">
+                  {/* Step 1: Download Template */}
+                  <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                    <h4 className="font-medium mb-2">Step 1: Download Template</h4>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 mb-3">
+                      Download the Excel template and fill in employee details
+                    </p>
+                    <Button variant="outline" onClick={handleDownloadTemplate} data-testid="download-template-btn">
+                      <Download className="w-4 h-4 mr-2" />
+                      Download Template
+                    </Button>
+                  </div>
+                  
+                  {/* Step 2: Upload File */}
+                  <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                    <h4 className="font-medium mb-2">Step 2: Upload Filled Template</h4>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 mb-3">
+                      Upload the completed Excel file (.xlsx)
+                    </p>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".xlsx,.xls"
+                      onChange={handleBulkUpload}
+                      className="hidden"
+                      id="bulk-upload-input"
+                    />
+                    <Button 
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploadProgress === 'uploading'}
+                    data-testid="upload-file-btn"
+                  >
+                    <Upload className="w-4 h-4 mr-2" />
+                    {uploadProgress === 'uploading' ? 'Uploading...' : 'Select & Upload File'}
+                  </Button>
+                </div>
+                
+                {/* Upload Results */}
+                {uploadResults && (
+                  <div className="p-4 border rounded-lg">
+                    <h4 className="font-medium mb-3">Upload Results</h4>
+                    <div className="grid grid-cols-3 gap-4 text-center mb-4">
+                      <div className="p-2 bg-slate-100 rounded">
+                        <p className="text-2xl font-bold">{uploadResults.total_rows}</p>
+                        <p className="text-xs text-slate-500">Total Rows</p>
+                      </div>
+                      <div className="p-2 bg-green-100 rounded">
+                        <p className="text-2xl font-bold text-green-700">{uploadResults.success?.length || 0}</p>
+                        <p className="text-xs text-green-600">Success</p>
+                      </div>
+                      <div className="p-2 bg-red-100 rounded">
+                        <p className="text-2xl font-bold text-red-700">{uploadResults.errors?.length || 0}</p>
+                        <p className="text-xs text-red-600">Errors</p>
+                      </div>
+                    </div>
+                    
+                    {uploadResults.errors?.length > 0 && (
+                      <div className="mt-2">
+                        <p className="text-sm font-medium text-red-600 mb-2">Errors:</p>
+                        <div className="max-h-32 overflow-y-auto space-y-1">
+                          {uploadResults.errors.map((err, idx) => (
+                            <div key={idx} className="text-xs p-2 bg-red-50 rounded flex items-start gap-2">
+                              <XCircle className="w-3 h-3 text-red-500 mt-0.5 flex-shrink-0" />
+                              <span>Row {err.row}: {err.error} ({err.email})</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    
+                    {uploadResults.success?.length > 0 && (
+                      <div className="mt-2">
+                        <p className="text-sm font-medium text-green-600 mb-2">
+                          Successfully Added ({uploadResults.success.length}):
+                        </p>
+                        <div className="max-h-32 overflow-y-auto space-y-1">
+                          {uploadResults.success.slice(0, 5).map((emp, idx) => (
+                            <div key={idx} className="text-xs p-2 bg-green-50 rounded flex items-center gap-2">
+                              <CheckCircle className="w-3 h-3 text-green-500 flex-shrink-0" />
+                              <span>{emp.name} - {emp.email}</span>
+                            </div>
+                          ))}
+                          {uploadResults.success.length > 5 && (
+                            <p className="text-xs text-slate-500 pl-5">
+                              ...and {uploadResults.success.length - 5} more
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </DialogContent>
+          </Dialog>
+          
+          {/* Add Employee Dialog */}
+          <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+            <DialogTrigger asChild>
+              <Button className="btn-primary" data-testid="add-employee-btn">
+                <Plus className="w-4 h-4 mr-2" />
+                Add Employee
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+              <DialogHeader>
+                <DialogTitle>Add New Employee</DialogTitle>
+                <DialogDescription>
+                  Fill in the details to onboard a new staff member
+                </DialogDescription>
+              </DialogHeader>
+              <form onSubmit={handleSubmit} className="space-y-4 mt-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="entity_id">Entity</Label>
+                    <Select
+                      value={formData.entity_id || selectedEntity?.entity_id || ''}
+                      onValueChange={(value) => setFormData({ ...formData, entity_id: value })}
+                    >
+                      <SelectTrigger data-testid="entity-select">
+                        <SelectValue placeholder="Select entity" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {entities?.map(entity => (
+                          <SelectItem key={entity.entity_id} value={entity.entity_id}>
+                            {entity.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="category">Category</Label>
+                    <Select
+                      value={formData.category}
+                      onValueChange={(value) => setFormData({ ...formData, category: value })}
+                    >
+                      <SelectTrigger data-testid="category-select">
+                        <SelectValue placeholder="Select category" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {EMPLOYEE_CATEGORIES.map(cat => (
+                          <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Personal Details */}
+                  <p className="text-xs font-semibold text-blue-600 pt-2 border-t">Personal Details</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label>First Name *</Label>
+                      <Input value={formData.first_name} onChange={(e) => setFormData({ ...formData, first_name: e.target.value })} required data-testid="first-name-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Middle Name</Label>
+                      <Input value={formData.middle_name} onChange={(e) => setFormData({ ...formData, middle_name: e.target.value })} data-testid="middle-name-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Last Name *</Label>
+                      <Input value={formData.last_name} onChange={(e) => setFormData({ ...formData, last_name: e.target.value })} required data-testid="last-name-input" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Email *</Label>
+                      <Input type="email" value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} required data-testid="email-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Phone</Label>
+                      <Input value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} data-testid="phone-input" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label>Gender</Label>
+                      <Select value={formData.gender} onValueChange={(v) => setFormData({ ...formData, gender: v })}>
+                        <SelectTrigger data-testid="gender-select"><SelectValue placeholder="Select" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Male">Male</SelectItem>
+                          <SelectItem value="Female">Female</SelectItem>
+                          <SelectItem value="Other">Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Date of Birth</Label>
+                      <Input type="date" value={formData.date_of_birth} onChange={(e) => setFormData({ ...formData, date_of_birth: e.target.value })} data-testid="dob-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Address</Label>
+                      <Input value={formData.address} onChange={(e) => setFormData({ ...formData, address: e.target.value })} placeholder="Full address" data-testid="address-input" />
+                    </div>
+                  </div>
+
+                  {/* Employment Details */}
+                  <p className="text-xs font-semibold text-green-600 pt-2 border-t">Employment Details</p>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Department *</Label>
+                      <Input value={formData.department} onChange={(e) => setFormData({ ...formData, department: e.target.value })} placeholder="e.g., Computer Science" required data-testid="department-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Designation *</Label>
+                      <Input value={formData.designation} onChange={(e) => setFormData({ ...formData, designation: e.target.value })} placeholder="e.g., Senior Professor" required data-testid="designation-input" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Date of Joining *</Label>
+                      <Input type="date" value={formData.date_of_joining} onChange={(e) => setFormData({ ...formData, date_of_joining: e.target.value })} required data-testid="doj-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Appointment Type</Label>
+                      <Select value={formData.appointment_type} onValueChange={(value) => setFormData({ ...formData, appointment_type: value })}>
+                        <SelectTrigger data-testid="appointment-type-select"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {APPOINTMENT_TYPES.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {/* Salary & Allowances */}
+                  <p className="text-xs font-semibold text-amber-600 pt-2 border-t">Salary & Allowances (Monthly in INR)</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <Label>Gross Salary</Label>
+                      <Input type="number" value={formData.gross_salary} onChange={(e) => setFormData({ ...formData, gross_salary: e.target.value })} data-testid="gross-salary-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Basic Salary</Label>
+                      <Input type="number" value={formData.basic_salary} onChange={(e) => setFormData({ ...formData, basic_salary: e.target.value })} data-testid="salary-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>AGP</Label>
+                      <Input type="number" value={formData.agp} onChange={(e) => setFormData({ ...formData, agp: e.target.value })} placeholder="Academic Grade Pay" data-testid="agp-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>DA</Label>
+                      <Input type="number" value={formData.da} onChange={(e) => setFormData({ ...formData, da: e.target.value })} placeholder="Dearness Allowance" data-testid="da-input" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label>HRA</Label>
+                      <Input type="number" value={formData.hra} onChange={(e) => setFormData({ ...formData, hra: e.target.value })} placeholder="House Rent" data-testid="hra-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>CLA</Label>
+                      <Input type="number" value={formData.cla} onChange={(e) => setFormData({ ...formData, cla: e.target.value })} placeholder="City Living" data-testid="cla-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Other Allowance</Label>
+                      <Input type="number" value={formData.other_allowance} onChange={(e) => setFormData({ ...formData, other_allowance: e.target.value })} data-testid="other-allow-input" />
+                    </div>
+                  </div>
+
+                  {/* Deductions */}
+                  <p className="text-xs font-semibold text-red-600 pt-2 border-t">Deductions (Monthly in INR)</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <Label>Provident Fund</Label>
+                      <Input type="number" value={formData.provident_fund} onChange={(e) => setFormData({ ...formData, provident_fund: e.target.value })} data-testid="pf-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Prof. Tax</Label>
+                      <Input type="number" value={formData.profession_tax} onChange={(e) => setFormData({ ...formData, profession_tax: e.target.value })} data-testid="pt-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>TDS</Label>
+                      <Input type="number" value={formData.tds} onChange={(e) => setFormData({ ...formData, tds: e.target.value })} data-testid="tds-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Bus</Label>
+                      <Input type="number" value={formData.bus} onChange={(e) => setFormData({ ...formData, bus: e.target.value })} data-testid="bus-input" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label>Accommodation</Label>
+                      <Input type="number" value={formData.accommodation} onChange={(e) => setFormData({ ...formData, accommodation: e.target.value })} data-testid="accommodation-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Localmart</Label>
+                      <Input type="number" value={formData.localmart} onChange={(e) => setFormData({ ...formData, localmart: e.target.value })} data-testid="localmart-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Other Deduction</Label>
+                      <Input type="number" value={formData.other_deduction} onChange={(e) => setFormData({ ...formData, other_deduction: e.target.value })} data-testid="other-ded-input" />
+                    </div>
+                  </div>
+
+                  {/* Qualifications & Bank */}
+                  <p className="text-xs font-semibold text-purple-600 pt-2 border-t">Qualifications & Bank Details</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label>Qualification</Label>
+                      <Select value={formData.highest_qualification} onValueChange={(value) => setFormData({ ...formData, highest_qualification: value })}>
+                        <SelectTrigger data-testid="qualification-select"><SelectValue placeholder="Select" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="PhD">PhD</SelectItem>
+                          <SelectItem value="M.Tech">M.Tech</SelectItem>
+                          <SelectItem value="M.Phil">M.Phil</SelectItem>
+                          <SelectItem value="M.Sc">M.Sc</SelectItem>
+                          <SelectItem value="MBA">MBA</SelectItem>
+                          <SelectItem value="B.Tech">B.Tech</SelectItem>
+                          <SelectItem value="B.Sc">B.Sc</SelectItem>
+                          <SelectItem value="Other">Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Specialization</Label>
+                      <Input value={formData.specialization} onChange={(e) => setFormData({ ...formData, specialization: e.target.value })} placeholder="e.g., Machine Learning" data-testid="specialization-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Experience (Years)</Label>
+                      <Input type="number" value={formData.experience_years} onChange={(e) => setFormData({ ...formData, experience_years: parseInt(e.target.value) || 0 })} data-testid="experience-input" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label>Bank Name</Label>
+                      <Input value={formData.bank_name} onChange={(e) => setFormData({ ...formData, bank_name: e.target.value })} data-testid="bank-name-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Account Number</Label>
+                      <Input value={formData.bank_account} onChange={(e) => setFormData({ ...formData, bank_account: e.target.value })} data-testid="bank-account-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>IFSC Code</Label>
+                      <Input value={formData.ifsc_code} onChange={(e) => setFormData({ ...formData, ifsc_code: e.target.value })} data-testid="ifsc-input" />
+                    </div>
+                  </div>
+                </div>
+                <div className="flex justify-end gap-3 pt-4">
+                  <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" className="btn-primary" data-testid="submit-employee-btn">
+                    Add Employee
+                  </Button>
+                </div>
+              </form>
+            </DialogContent>
+          </Dialog>
+        </div>
+        )}
+      </div>
+
+      {/* Filters */}
+      <Card>
+        <CardContent className="p-4">
+          <div className="flex flex-col md:flex-row gap-4">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <Input
+                placeholder="Search by name, email, ID, or department..."
+                className="pl-10"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                data-testid="employee-search"
+              />
+            </div>
+            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+              <SelectTrigger className="w-full md:w-[200px]" data-testid="category-filter">
+                <Filter className="w-4 h-4 mr-2" />
+                <SelectValue placeholder="All Categories" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Categories</SelectItem>
+                {(categories.length > 0 ? categories : EMPLOYEE_CATEGORIES).map(cat => (
+                  <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Employee Table */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Users className="w-5 h-5 text-[#DC2626]" />
+            Staff Directory ({filteredEmployees.length})
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {loading ? (
+            <div className="space-y-4">
+              {[...Array(5)].map((_, i) => (
+                <div key={i} className="h-16 bg-slate-100 dark:bg-slate-800 rounded animate-pulse" />
+              ))}
+            </div>
+          ) : filteredEmployees.length === 0 ? (
+            <div className="text-center py-12">
+              <Users className="w-16 h-16 mx-auto text-slate-300 mb-4" />
+              <h3 className="text-lg font-medium text-slate-900 dark:text-white">No employees found</h3>
+              <p className="text-slate-500">Add employees or adjust your filters</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto responsive-card-table">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    {canEditEmployee && (
+                      <TableHead className="w-10">
+                        <input type="checkbox" checked={selectedRows.length === filteredEmployees.length && filteredEmployees.length > 0}
+                          onChange={toggleSelectAll} className="rounded" data-testid="select-all-checkbox" />
+                      </TableHead>
+                    )}
+                    <TableHead>Employee</TableHead>
+                    <TableHead>Designation</TableHead>
+                    <TableHead>Department</TableHead>
+                    <TableHead>Category</TableHead>
+                    <TableHead className="hidden md:table-cell">Contact</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredEmployees.map(emp => (
+                    <TableRow key={emp.employee_id} data-testid={`employee-row-${emp.employee_id}`}
+                      className={selectedRows.includes(emp.employee_id) ? 'bg-blue-50' : ''}>
+                      {canEditEmployee && (
+                        <TableCell>
+                          <input type="checkbox" checked={selectedRows.includes(emp.employee_id)}
+                            onChange={() => toggleRowSelect(emp.employee_id)} className="rounded" />
+                        </TableCell>
+                      )}
+                      <TableCell>
+                        <div className="flex items-center gap-3">
+                          <Avatar className="w-10 h-10">
+                            <AvatarImage src={emp.profile_picture ? `${API_URL}${emp.profile_picture}` : undefined} />
+                            <AvatarFallback className="bg-[#DC2626] text-white text-sm">
+                              {getInitials(emp.first_name, emp.last_name)}
+                            </AvatarFallback>
+                          </Avatar>
+                          <div>
+                            <p className="font-medium text-slate-900 dark:text-white">
+                              {emp.first_name} {emp.last_name}
+                            </p>
+                            <code className="text-[10px] text-slate-400">{emp.employee_id}</code>
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <span className="text-sm font-medium text-slate-800" data-testid={`designation-${emp.employee_id}`}>
+                          {emp.designation || <span className="text-slate-400 italic">Not set</span>}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-sm">{emp.department}</TableCell>
+                      <TableCell>
+                        <Badge className={getCategoryBadgeColor(emp.category)}>
+                          {emp.category}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="hidden md:table-cell">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1 text-sm text-slate-600 dark:text-slate-400">
+                            <Mail className="w-3 h-3" />
+                            <span className="truncate max-w-[150px]">{emp.email}</span>
+                          </div>
+                          {emp.phone && (
+                            <div className="flex items-center gap-1 text-sm text-slate-600 dark:text-slate-400">
+                              <Phone className="w-3 h-3" />
+                              {emp.phone}
+                            </div>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge className={emp.is_active ? 'badge-success' : 'badge-error'}>
+                          {emp.is_active ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="icon" data-testid={`employee-actions-${emp.employee_id}`}>
+                              <MoreVertical className="w-4 h-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem onClick={() => navigate(`/employees/${emp.employee_id}`)}>
+                              <Eye className="w-4 h-4 mr-2" />
+                              View Details
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => openEditDialog(emp)} data-testid={`edit-employee-${emp.employee_id}`}>
+                              <Edit className="w-4 h-4 mr-2" />
+                              Edit Details
+                            </DropdownMenuItem>
+                            {canExitEmployee && emp.is_active !== false && (
+                              <DropdownMenuItem onClick={() => setExitDialogOpen(emp.employee_id)} data-testid={`exit-employee-${emp.employee_id}`}>
+                                <UserX className="w-4 h-4 mr-2" />
+                                Exit Employee
+                              </DropdownMenuItem>
+                            )}
+                            {emp.is_active === false && canExitEmployee && (
+                              <>
+                                <DropdownMenuItem onClick={() => downloadLetter(emp.employee_id, 'relieving')} data-testid={`relieving-letter-${emp.employee_id}`}>
+                                  <FileSpreadsheet className="w-4 h-4 mr-2" />
+                                  Relieving Letter
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => downloadLetter(emp.employee_id, 'experience')} data-testid={`experience-letter-${emp.employee_id}`}>
+                                  <FileSpreadsheet className="w-4 h-4 mr-2" />
+                                  Experience Letter
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                            <DropdownMenuItem 
+                              className="text-orange-600"
+                              onClick={() => handleDelete(emp.employee_id, false)}
+                            >
+                              <XCircle className="w-4 h-4 mr-2" />
+                              Deactivate
+                            </DropdownMenuItem>
+                            {user?.role === 'super_admin' && (
+                              <DropdownMenuItem 
+                                className="text-red-600 font-medium"
+                                onClick={() => handleDelete(emp.employee_id, true)}
+                                data-testid={`permanent-delete-${emp.employee_id}`}
+                              >
+                                <Trash2 className="w-4 h-4 mr-2" />
+                                Permanent Delete
+                              </DropdownMenuItem>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Exit Employee Dialog */}
+      <Dialog open={!!exitDialogOpen} onOpenChange={() => setExitDialogOpen(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Exit Employee</DialogTitle>
+            <DialogDescription>Process employee separation and generate exit documents</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="space-y-2">
+              <Label>Exit Date</Label>
+              <Input type="date" value={exitForm.exit_date} onChange={e => setExitForm({...exitForm, exit_date: e.target.value})} data-testid="exit-date" />
+            </div>
+            <div className="space-y-2">
+              <Label>Reason</Label>
+              <Select value={exitForm.reason} onValueChange={v => setExitForm({...exitForm, reason: v})}>
+                <SelectTrigger data-testid="exit-reason"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Resignation">Resignation</SelectItem>
+                  <SelectItem value="Retirement">Retirement</SelectItem>
+                  <SelectItem value="Termination">Termination</SelectItem>
+                  <SelectItem value="Contract End">Contract End</SelectItem>
+                  <SelectItem value="Transfer">Transfer</SelectItem>
+                  <SelectItem value="Other">Other</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Remarks</Label>
+              <Input placeholder="Additional notes..." value={exitForm.remarks} onChange={e => setExitForm({...exitForm, remarks: e.target.value})} data-testid="exit-remarks" />
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setExitDialogOpen(null)}>Cancel</Button>
+              <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleExitEmployee} data-testid="confirm-exit-btn">
+                <UserX className="w-4 h-4 mr-1.5" />Process Exit
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Employee Dialog */}
+      <Dialog open={editDialogOpen} onOpenChange={(open) => { setEditDialogOpen(open); if (!open) setEditingEmployee(null); }}>
+        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Edit Employee Details</DialogTitle>
+            <DialogDescription>Update employee information. Changes will reflect across the entire application.</DialogDescription>
+          </DialogHeader>
+          {editingEmployee && (
+            <div className="space-y-4 mt-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div><Label className="text-xs">First Name</Label><Input value={editingEmployee.first_name || ''} onChange={(e) => setEditingEmployee({...editingEmployee, first_name: e.target.value})} data-testid="edit-first-name" /></div>
+                <div><Label className="text-xs">Middle Name</Label><Input value={editingEmployee.middle_name || ''} onChange={(e) => setEditingEmployee({...editingEmployee, middle_name: e.target.value})} /></div>
+                <div><Label className="text-xs">Last Name</Label><Input value={editingEmployee.last_name || ''} onChange={(e) => setEditingEmployee({...editingEmployee, last_name: e.target.value})} data-testid="edit-last-name" /></div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div><Label className="text-xs">Email</Label><Input value={editingEmployee.email || ''} onChange={(e) => setEditingEmployee({...editingEmployee, email: e.target.value})} data-testid="edit-email" /></div>
+                <div><Label className="text-xs">Phone</Label><Input value={editingEmployee.phone || ''} onChange={(e) => setEditingEmployee({...editingEmployee, phone: e.target.value})} data-testid="edit-phone" /></div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs font-semibold text-[#DC2626]">Designation *</Label>
+                  <Input value={editingEmployee.designation || ''} onChange={(e) => setEditingEmployee({...editingEmployee, designation: e.target.value})} placeholder="e.g., Associate Professor" data-testid="edit-designation" className="border-[#DC2626]/30 focus:border-[#DC2626]" />
+                </div>
+                <div><Label className="text-xs">Department</Label><Input value={editingEmployee.department || ''} onChange={(e) => setEditingEmployee({...editingEmployee, department: e.target.value})} data-testid="edit-department" /></div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs">Category</Label>
+                  <Select value={editingEmployee.category || ''} onValueChange={(v) => setEditingEmployee({...editingEmployee, category: v})}>
+                    <SelectTrigger data-testid="edit-category"><SelectValue placeholder="Select" /></SelectTrigger>
+                    <SelectContent>
+                      {[...EMPLOYEE_CATEGORIES, ...categories.filter(c => !EMPLOYEE_CATEGORIES.includes(c))].map(cat => (
+                        <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-xs">Appointment Type</Label>
+                  <Select value={editingEmployee.appointment_type || ''} onValueChange={(v) => setEditingEmployee({...editingEmployee, appointment_type: v})}>
+                    <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                    <SelectContent>
+                      {APPOINTMENT_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div><Label className="text-xs">Gender</Label><Input value={editingEmployee.gender || ''} onChange={(e) => setEditingEmployee({...editingEmployee, gender: e.target.value})} /></div>
+                <div><Label className="text-xs">Qualification</Label><Input value={editingEmployee.highest_qualification || ''} onChange={(e) => setEditingEmployee({...editingEmployee, highest_qualification: e.target.value})} /></div>
+                <div><Label className="text-xs">Experience (yrs)</Label><Input type="number" value={editingEmployee.experience_years || 0} onChange={(e) => setEditingEmployee({...editingEmployee, experience_years: parseInt(e.target.value) || 0})} /></div>
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <Button variant="outline" onClick={() => setEditDialogOpen(false)}>Cancel</Button>
+                <Button className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" onClick={handleEditEmployee} data-testid="save-edit-employee-btn">
+                  Save Changes
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk Designation Update Dialog */}
+      <Dialog open={bulkDesigOpen} onOpenChange={setBulkDesigOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Bulk Update Designation</DialogTitle>
+            <DialogDescription>Update designation for {selectedRows.length} selected employee(s)</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="text-sm text-slate-600">
+              <p className="font-medium mb-2">Selected employees:</p>
+              <div className="max-h-32 overflow-y-auto space-y-1">
+                {selectedRows.map(id => {
+                  const emp = employees.find(e => e.employee_id === id);
+                  return emp ? (
+                    <div key={id} className="flex items-center justify-between text-xs bg-slate-50 p-1.5 rounded">
+                      <span>{emp.first_name} {emp.last_name}</span>
+                      <span className="text-slate-400">{emp.designation || 'No designation'}</span>
+                    </div>
+                  ) : null;
+                })}
+              </div>
+            </div>
+            <div>
+              <Label>New Designation</Label>
+              <Input value={bulkDesigData.designation} onChange={(e) => setBulkDesigData({...bulkDesigData, designation: e.target.value})} placeholder="e.g., Senior Assistant Professor" data-testid="bulk-designation-input" />
+            </div>
+            <div className="flex justify-end gap-3">
+              <Button variant="outline" onClick={() => setBulkDesigOpen(false)}>Cancel</Button>
+              <Button className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" onClick={handleBulkDesignationUpdate} data-testid="confirm-bulk-designation-btn">
+                Update {selectedRows.length} Employee(s)
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

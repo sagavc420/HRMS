@@ -1,0 +1,118 @@
+{
+  "summary": "Iteration 13: Comprehensive testing of Academic ATS (Applicant Tracking System) redesign and Recruitment/Onboarding workflow. Backend: 28/28 tests passed (100%). Frontend: All ATS features working correctly - two-pane layout, position cards, candidate cards, pipeline indicator, academic credentials card, demo lecture card, advance/reject functionality, evaluation dialogs. Onboarding page with 4-step wizard working.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "Onboarding page",
+        "issues": ["Date of Birth field uses browser's default date picker instead of shadcn calendar component - minor inconsistency with rest of app"]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_ats_recruitment.py",
+    "/app/test_reports/pytest/ats_recruitment_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [],
+  "updated_files": [
+    "/app/backend/tests/test_ats_recruitment.py"
+  ],
+  "success_rate": {
+    "backend": "100% (28/28 passed)",
+    "frontend": "100%"
+  },
+  "test_credentials": {
+    "hr": "hr.sgiec@sgi.edu / hr123",
+    "hod": "hod.cs@sgi.edu / hod123",
+    "principal": "principal@sgi.edu / principal123",
+    "admin": "admin@sgi.edu / admin123",
+    "employee": "employee@sgi.edu / emp123"
+  },
+  "seed_data_creation": "Test positions and candidates created during testing with TEST_ prefix",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Academic ATS fully tested. Two separate systems exist: (1) ATS with /api/ats/* endpoints for position/candidate tracking with 7-stage pipeline (Applied→Screening→Credential_Review→Demo_Lecture→Interview→Offer→Hired), and (2) Recruitment with /api/recruitments for approval workflow (Draft→HOD_Pending→Principal_Pending→Approved) + /api/onboarding for candidate self-service. Correct credentials: HR=hr.sgiec@sgi.edu/hr123, HOD=hod.cs@sgi.edu/hod123, Principal=principal@sgi.edu/principal123. Frontend uses data-testid attributes extensively for testing.",
+  "features_tested_summary": {
+    "ats_position_crud": {
+      "create": "PASS - POST /api/ats/positions creates position with requirements",
+      "list": "PASS - GET /api/ats/positions returns positions with candidate counts",
+      "update": "PASS - PUT /api/ats/positions/{id} updates position fields",
+      "delete": "PASS - DELETE /api/ats/positions/{id} removes position and candidates"
+    },
+    "ats_candidate_crud": {
+      "add": "PASS - POST /api/ats/candidates adds candidate with academic credentials",
+      "list": "PASS - GET /api/ats/positions/{id}/candidates returns candidates",
+      "detail": "PASS - GET /api/ats/candidates/{id} returns candidate with evaluations"
+    },
+    "ats_pipeline": {
+      "advance": "PASS - PUT /api/ats/candidates/{id}/advance moves through all 7 stages",
+      "final_stage": "PASS - Cannot advance past Hired stage (returns 400)"
+    },
+    "ats_reject": {
+      "reject_with_reason": "PASS - PUT /api/ats/candidates/{id}/reject?reason=... marks rejected",
+      "cannot_advance_rejected": "PASS - Rejected candidates cannot be advanced (returns 400)"
+    },
+    "ats_evaluations": {
+      "add": "PASS - POST /api/ats/evaluations adds demo lecture scores (1-5)",
+      "get": "PASS - GET /api/ats/evaluations/{candidate_id} returns evaluations"
+    },
+    "recruitment_approval_flow": {
+      "create_draft": "PASS - POST /api/recruitments creates Draft status",
+      "submit_to_hod": "PASS - PUT /api/recruitments/{id}/submit moves to HOD_Pending",
+      "hod_approve": "PASS - PUT /api/recruitments/{id}/hod-review?action=approve moves to Principal_Pending",
+      "principal_approve": "PASS - PUT /api/recruitments/{id}/principal-review?action=approve generates onboarding_token",
+      "hod_reject": "PASS - PUT /api/recruitments/{id}/hod-review?action=reject moves to Rejected"
+    },
+    "onboarding": {
+      "get_info": "PASS - GET /api/onboarding/{token} returns recruitment info (public)",
+      "invalid_token": "PASS - Invalid token returns 404",
+      "submit_form": "PASS - POST /api/onboarding/{token}/submit creates employee and user account",
+      "missing_fields": "PASS - Missing required fields returns 400"
+    },
+    "frontend_ats": {
+      "two_pane_layout": "PASS - Positions sidebar + candidates panel",
+      "position_cards": "PASS - Display title, entity, department, candidates count, requirements badges",
+      "candidate_cards": "PASS - Display name, email, stage badge, PhD/UGC NET badges",
+      "candidate_detail": "PASS - Shows pipeline indicator, credentials card, demo lecture card, stage history",
+      "add_position_dialog": "PASS - Opens and creates position",
+      "add_candidate_dialog": "PASS - Opens and creates candidate",
+      "advance_button": "PASS - Advances candidate to next stage with toast notification",
+      "reject_dialog": "PASS - Opens with reason textarea",
+      "add_evaluation_dialog": "PASS - Opens with 5 slider controls for scoring"
+    },
+    "frontend_onboarding": {
+      "page_load": "PASS - 4-step wizard loads with candidate info",
+      "form_fields": "PASS - Personal details form with required fields"
+    }
+  },
+  "api_endpoints_tested": [
+    "POST /api/auth/login - Authentication for HR, HOD, Principal, Admin",
+    "POST /api/ats/positions - Create position",
+    "GET /api/ats/positions - List positions",
+    "PUT /api/ats/positions/{id} - Update position",
+    "DELETE /api/ats/positions/{id} - Delete position",
+    "POST /api/ats/candidates - Add candidate",
+    "GET /api/ats/positions/{id}/candidates - List position candidates",
+    "GET /api/ats/candidates/{id} - Get candidate detail",
+    "PUT /api/ats/candidates/{id}/advance - Advance candidate",
+    "PUT /api/ats/candidates/{id}/reject - Reject candidate",
+    "POST /api/ats/evaluations - Add evaluation",
+    "GET /api/ats/evaluations/{candidate_id} - Get evaluations",
+    "POST /api/recruitments - Create recruitment",
+    "PUT /api/recruitments/{id}/submit - Submit to HOD",
+    "PUT /api/recruitments/{id}/hod-review - HOD review",
+    "PUT /api/recruitments/{id}/principal-review - Principal review",
+    "GET /api/onboarding/{token} - Get onboarding info",
+    "POST /api/onboarding/{token}/submit - Submit onboarding form"
+  ],
+  "mocked_apis": {
+    "has_mocked_apis": false,
+    "mocked_apis_list": []
+  }
+}

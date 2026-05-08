@@ -1,0 +1,38 @@
+{
+  "summary": "Tested HRMS employee self-service fixes for iteration 29. Backend: 7/7 pytest cases passed for /api/me/employee-profile, /api/me/attendance-status, /api/me/payslip-summary, employee-role leave submission, and admin employees list. Frontend: All 8 dashboard widgets render (today-attendance, leave-summary, payslip, profile, leave-balance, quick-actions, recent-leaves, notices). Leaves page tab shows 'My Leave Requests' for employee role; Apply Leave dialog renders read-only employee-self-display ('ISHWAR KURHADE — Sanjay Ghodawat Junior College') instead of select-employee dropdown. Leave submission succeeds and the new request appears with 'Pending HOD' status badge. Admin role still sees select-employee dropdown.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/leaves", "issue": "entity_id is required in payload (422 if missing). Frontend sends it correctly via myProfile.entity_id; documentation/tests need to include it. Not a bug."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Apply Leave Dialog", "issues": ["DialogContent missing aria-describedby/Description (a11y warning in console). Minor accessibility issue, not blocking."]},
+      {"screen": "Employee Dashboard - Profile card", "issues": ["Designation shown as 'PRINCIPAL' for employee record ISHWAR KURHADE — appears to be seeded data/role mismatch in employees collection, not a UI bug. Worth flagging to verify employee data integrity."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_employee_self_endpoints.py",
+    "/app/test_reports/pytest/employee_self_endpoints.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "auth.py /me/employee-profile, /me/attendance-status, /me/payslip-summary correctly exclude mongo _id and check via email lookup — clean implementation.",
+    "Leaves.js correctly auto-fetches myProfile for employee role and passes entity_id during submission (line 136 area).",
+    "Dashboard.js renderEmployeeDashboard layout is well organized with proper data-testid coverage on all widgets.",
+    "Minor: Apply Leave dialog (Leaves.js) should add DialogDescription or aria-describedby to silence Radix Dialog a11y warning."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_employee_self_endpoints.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "Employee: kurhadeishwar123@gmail.com / ishwC0A4 (must_change_password handling not triggered — flag was already false). Admin: admin@sgi.edu / admin123. HR: hr@sgjjc.in / hr@sgijc123 (not tested directly; admin path covers HR-equivalent dropdown rendering).",
+  "seed_data_creation": "Created 2 TEST_-prefixed leave requests for employee EMP0BD8C0A4 during testing (TEST_pytest_iteration29 on 2026-02-15, TEST_iter29 frontend submit on 2026-03-10). Both in pending state. Can be cleaned up via leave_id queries.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "All three reported bugs (employee name visibility in leave dropdown, leave status visibility post-submission, dashboard redesign) are verified fixed and working. Two TEST_ leave records exist for EMP0BD8C0A4. The /api/leaves POST requires entity_id in the payload (422 otherwise) — frontend handles this correctly via myProfile.entity_id. Console shows expected 401/403/404 noise for endpoints employee role doesn't have access to (e.g. all-employees list, dashboard stats), this is by design via permission checks.",
+  "rca of the issue": "N/A — all three reported bugs verified fixed."
+}

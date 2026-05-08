@@ -1,0 +1,73 @@
+# SGI HRMS - Product Requirements Document
+
+## Original Problem Statement
+Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. Multi-entity management with entity-specific compliance.
+
+## Tech Stack
+- Frontend: React + Shadcn UI + Tailwind CSS + face-api.js (@vladmandic/face-api)
+- Backend: FastAPI (Python)
+- Database: MongoDB
+- PDF: ReportLab | Biometric: pyzk
+
+## What's Been Implemented (Complete)
+- Multi-entity RBAC, Employee CRUD, ATS, Payroll, Leaves, Performance, L&D
+- ESSL Biometric Integration, Geo-Fence per Institute
+- Admin Panel with entity filter, credential management
+- User Manuals, Birthday Notifications, Audit Trail
+- Force Password Change on First Login
+- GPS Fine-Tuning Tool, Mobile Responsive Design, Bottom Nav Bar
+- Swipe gesture check-in on mobile
+- Performance: DB indexes, connection pooling, thread-pool bcrypt
+- Human-friendly error messages
+- IST timezone for all attendance operations
+- Login page cleaned (no register, no Google, no demo data)
+
+### Face Detection + Geo-Fence Attendance (NEW)
+- **Face Registration**: HR captures via webcam (auto-approved) or employee self-registers (pending HR approval)
+- **Face Verification**: Client-side face-api.js (TensorFlow.js) — zero API cost, runs in browser
+- **Liveness Detection**: Blink detection (EAR algorithm) prevents photo spoofing
+- **Combined Check-in Flow**: GPS Only OR Face + GPS mode toggle
+  - Step 1: Geo-fence verification (must be on campus)
+  - Step 2: Camera opens, face detected with landmarks
+  - Step 3: Liveness check (2 blinks required)
+  - Step 4: Face embedding compared to stored embedding (cosine similarity + euclidean distance)
+  - Step 5: Attendance marked with type `face_geo`
+- **Backend**: `/api/face/register`, `/api/face/approve`, `/api/face/status/{id}`, `/api/attendance/face-geo-checkin`
+- **Frontend**: FaceCapture component (webcam + overlay + liveness), mode toggle in Attendance, FaceRegistrationPanel in Settings
+- **Models**: Hosted at `/models/` (~6.8MB total): tiny_face_detector, face_landmark_68, face_recognition
+
+## Key DB Collections
+- `face_registrations`: `{registration_id, employee_id, descriptor[128], status, registered_by}`
+- `attendance`: now includes `attendance_type: 'face_geo'`, `face_verified`, `face_distance`, `face_similarity`
+
+## Recent Work (Feb 2026)
+- **Forgot Password OTP flow** (Resend email integration) - DONE
+- **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
+- **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
+
+## Bug Fixes (Feb 5, 2026 — Session 2: Face Registration & Attendance Flow)
+- **Face registration: prevent duplicate submissions**
+  - Backend: `POST /api/face/register` now returns 409 with clear message ("A face registration request is already submitted. Please wait for HR approval.") if a pending request exists for that employee. HR auto-approve path still works and overrides any prior pending requests.
+  - Backend: `GET /api/face/status/{employee_id}` now also returns `pending: bool` and `pending_request: {...}` so the UI can reflect waiting state.
+  - Frontend `FaceRegistrationPanel`: added pending UI state (blue "Request Submitted — Awaiting HR approval" card with disabled button), `submittingRef` guard against rapid double-clicks, auto-refresh status when 409 hits.
+- **Attendance flow: button disabled per-day + clear date+time message**
+  - Frontend `FaceGeoCheckIn` now accepts `todayRecord` prop. Check-In button disabled with "Checked in at HH:MM:SS" label after first successful check-in. Check-Out button disabled until check-in done; greys out after check-out.
+  - When both done, the whole component is replaced with a green "Attendance complete for today" card.
+  - Success toast now includes weekday + date + time: "Attendance marked — Checked in on Tue, 5 May 2026 at 09:15:23".
+  - Done step shows full breakdown (date, time, work hours, late mark / awaiting approval badges) plus next-action hint ("Check-in disabled until tomorrow. Use Check Out when leaving.").
+  - `submittingRef` guard prevents the face-detection auto-trigger loop from sending duplicate API calls.
+## Bug Fixes (Feb 5, 2026 — Session 1: 5 cross-app issues)
+- **Permission propagation**: `AuthContext` now polls `/api/auth/me` on mount, on window focus, and every 60s. Backend already returned fresh permissions on each call — only frontend wiring needed.
+- **Self-service profile update**: New `PUT /api/users/me` endpoint mirrors name/phone/department to linked employee record. Settings.js was previously MOCKED — now wired with `refreshUser()` for global propagation.
+- **Admin employee edits reflect on employee side**: `/api/me/employee-profile` already non-cached; verified by tests.
+- **My Attendance scoped to self**: New `GET /api/me/attendance` (no permission required, scoped to email→employee_id). MyAttendance UI switched from `/api/attendance` (which leaked everyone's records to managers/HR) to this endpoint.
+- **Payroll delete fix**: Root cause was collection mismatch — `delete_payroll_record` was querying `db.salary_slips` but generate/get/update use `db.payroll`. Fixed; also fixed the same inconsistency in update endpoint. Employee role correctly returns 403. All 13/13 regression tests pass.
+
+## Upcoming Tasks
+- (P1) Integrate with CBCS for subject and credit hour tracking
+- (P2) Salary budget forecasting in Reporting module
+- (P2) Add "Policy Comparison" view for HR
+- (P3) Optionally remove `routes/essl.py` and User Manual ESSL section if user confirms ESSL is fully deprecated
+
+## 3rd Party Integrations
+- ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)

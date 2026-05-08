@@ -1,0 +1,361 @@
+@import url('https://fonts.googleapis.com/css2?family=Chivo:wght@400;500;700;900&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+    :root {
+        /* SGI Brand Colors */
+        --sgi-red: 0 72% 51%;
+        --sgi-red-dark: 0 72% 45%;
+        --sgi-navy: 222 47% 11%;
+        --sgi-white: 0 0% 100%;
+        
+        /* Light Theme */
+        --background: 210 20% 98%;
+        --foreground: 222 47% 11%;
+        --card: 0 0% 100%;
+        --card-foreground: 222 47% 11%;
+        --popover: 0 0% 100%;
+        --popover-foreground: 222 47% 11%;
+        --primary: 0 72% 51%;
+        --primary-foreground: 0 0% 100%;
+        --secondary: 210 40% 96%;
+        --secondary-foreground: 222 47% 11%;
+        --muted: 210 40% 96%;
+        --muted-foreground: 215 16% 47%;
+        --accent: 210 40% 96%;
+        --accent-foreground: 222 47% 11%;
+        --destructive: 0 84% 60%;
+        --destructive-foreground: 0 0% 98%;
+        --border: 214 32% 91%;
+        --input: 214 32% 91%;
+        --ring: 0 72% 51%;
+        --radius: 0.25rem;
+        
+        /* Chart Colors */
+        --chart-1: 0 72% 51%;
+        --chart-2: 217 91% 60%;
+        --chart-3: 142 71% 45%;
+        --chart-4: 43 96% 56%;
+        --chart-5: 280 87% 65%;
+        
+        /* Semantic Colors */
+        --success: 142 71% 45%;
+        --warning: 45 93% 47%;
+        --error: 0 84% 60%;
+        --info: 217 91% 60%;
+    }
+
+    .dark {
+        --background: 222 47% 11%;
+        --foreground: 210 20% 98%;
+        --card: 223 47% 14%;
+        --card-foreground: 210 20% 98%;
+        --popover: 223 47% 14%;
+        --popover-foreground: 210 20% 98%;
+        --primary: 0 72% 55%;
+        --primary-foreground: 0 0% 100%;
+        --secondary: 223 47% 18%;
+        --secondary-foreground: 210 20% 98%;
+        --muted: 223 47% 18%;
+        --muted-foreground: 215 20% 65%;
+        --accent: 223 47% 18%;
+        --accent-foreground: 210 20% 98%;
+        --destructive: 0 62% 50%;
+        --destructive-foreground: 0 0% 98%;
+        --border: 223 47% 22%;
+        --input: 223 47% 22%;
+        --ring: 0 72% 55%;
+    }
+}
+
+@layer base {
+    * {
+        @apply border-border;
+    }
+    
+    body {
+        @apply bg-background text-foreground antialiased;
+        font-family: 'Inter', sans-serif;
+    }
+    
+    h1, h2, h3, h4, h5, h6 {
+        font-family: 'Chivo', sans-serif;
+        @apply tracking-tight;
+    }
+    
+    code, .mono {
+        font-family: 'JetBrains Mono', monospace;
+    }
+}
+
+@layer components {
+    /* Custom scrollbar */
+    .custom-scrollbar::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+    }
+    
+    .custom-scrollbar::-webkit-scrollbar-track {
+        @apply bg-transparent;
+    }
+    
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+        @apply bg-slate-300 dark:bg-slate-600 rounded-full;
+    }
+    
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+        @apply bg-slate-400 dark:bg-slate-500;
+    }
+    
+    /* Sidebar styles */
+    .sidebar {
+        @apply bg-slate-900 text-white;
+    }
+    
+    .sidebar-item {
+        @apply flex items-center gap-3 px-4 py-3 text-slate-300 hover:bg-slate-800 hover:text-white transition-all duration-200 rounded-sm;
+    }
+    
+    .sidebar-item.active {
+        @apply bg-[#DC2626] text-white;
+    }
+    
+    /* Card styles */
+    .stat-card {
+        @apply bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-sm shadow-sm hover:shadow-md transition-shadow p-4 md:p-6 overflow-hidden;
+    }
+    
+    /* Button variants */
+    .btn-primary {
+        @apply bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-sm font-medium px-4 md:px-6 py-2 shadow-sm transition-all duration-200;
+    }
+    
+    .btn-secondary {
+        @apply bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 text-slate-900 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-sm px-4 md:px-6 py-2 transition-all duration-200;
+    }
+    
+    .btn-ghost {
+        @apply hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-sm transition-all duration-200;
+    }
+    
+    /* Table styles */
+    .data-table {
+        @apply w-full text-sm text-left;
+    }
+    
+    .data-table thead {
+        @apply bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-xs font-semibold;
+    }
+    
+    .data-table tbody tr {
+        @apply border-b border-slate-100 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors;
+    }
+    
+    /* Status badges */
+    .badge-success {
+        @apply bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400;
+    }
+    
+    .badge-warning {
+        @apply bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400;
+    }
+    
+    .badge-error {
+        @apply bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400;
+    }
+    
+    .badge-info {
+        @apply bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400;
+    }
+    
+    /* Input focus styles */
+    .input-focus {
+        @apply focus:ring-2 focus:ring-[#DC2626] focus:border-transparent;
+    }
+    
+    /* Animations */
+    .animate-fade-in {
+        animation: fadeIn 0.5s ease-out;
+    }
+    
+    .animate-slide-up {
+        animation: slideUp 0.5s ease-out;
+    }
+    
+    @keyframes fadeIn {
+        from { opacity: 0; }
+        to { opacity: 1; }
+    }
+    
+    @keyframes slideUp {
+        from { 
+            opacity: 0;
+            transform: translateY(20px);
+        }
+        to { 
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+    
+    /* Bento Grid */
+    .bento-grid {
+        @apply grid gap-4 md:gap-6;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    }
+    
+    .bento-item {
+        @apply bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-sm p-4 md:p-6;
+    }
+    
+    .bento-item-large {
+        @apply col-span-1 md:col-span-2;
+    }
+
+    /* Mobile responsive utilities */
+    .mobile-table-wrapper {
+        @apply overflow-x-auto -mx-4 px-4 md:mx-0 md:px-0;
+    }
+
+    .mobile-tabs-scroll {
+        @apply overflow-x-auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+
+    .mobile-tabs-scroll::-webkit-scrollbar {
+        display: none;
+    }
+}
+
+@layer utilities {
+    .text-gradient {
+        @apply bg-clip-text text-transparent bg-gradient-to-r from-[#DC2626] to-[#B91C1C];
+    }
+    
+    .hover-lift {
+        @apply transition-transform duration-200 hover:-translate-y-0.5;
+    }
+
+    /* ===== MOBILE-FIRST RESPONSIVENESS ===== */
+
+    /* Safe-area aware bottom padding for fixed bottom nav on iOS */
+    .pb-safe {
+        padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+    }
+
+    /* Touch-friendly tap targets (44x44 minimum per Apple HIG) on mobile */
+    @media (max-width: 640px) {
+        button, [role="button"], a.btn-primary, a.btn-secondary {
+            min-height: 40px;
+        }
+        /* Bigger select/input on mobile — easier tap */
+        input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="date"], input[type="tel"], select {
+            min-height: 44px;
+            font-size: 16px; /* prevents iOS zoom on focus */
+        }
+    }
+
+    /*
+     * Responsive card-table: any shadcn <Table> wrapped in a parent with
+     * `responsive-card-table` class will stack each row as a card on mobile.
+     * Each <td> uses its corresponding <th> text via aria-label or data-label.
+     * Apply this class on the wrapping <div> around the Table.
+     */
+    @media (max-width: 767px) {
+        .responsive-card-table table {
+            display: block;
+            width: 100%;
+        }
+        .responsive-card-table thead {
+            display: none;
+        }
+        .responsive-card-table tbody {
+            display: block;
+            width: 100%;
+        }
+        .responsive-card-table tbody tr {
+            display: block;
+            background: white;
+            border: 1px solid rgb(226 232 240);
+            border-radius: 12px;
+            margin-bottom: 10px;
+            padding: 12px 14px;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+        }
+        .dark .responsive-card-table tbody tr {
+            background: rgb(30 41 59);
+            border-color: rgb(51 65 85);
+        }
+        .responsive-card-table tbody td {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border: none;
+            padding: 6px 0;
+            font-size: 0.875rem;
+            text-align: right;
+        }
+        .responsive-card-table tbody td::before {
+            content: attr(data-label);
+            font-weight: 600;
+            color: rgb(100 116 139);
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            margin-right: 12px;
+            text-align: left;
+            flex-shrink: 0;
+        }
+        .responsive-card-table tbody td:first-child {
+            border-bottom: 1px solid rgb(226 232 240);
+            padding-bottom: 8px;
+            margin-bottom: 4px;
+            font-weight: 600;
+            font-size: 1rem;
+            text-align: left;
+            justify-content: flex-start;
+        }
+        .responsive-card-table tbody td:first-child::before {
+            display: none;
+        }
+        .responsive-card-table tbody td:last-child {
+            justify-content: flex-end;
+            padding-top: 8px;
+            border-top: 1px solid rgb(226 232 240);
+            margin-top: 4px;
+        }
+    }
+
+    /* Smooth horizontal-scroll tab strips on mobile with snap */
+    .tabs-mobile-snap {
+        -webkit-overflow-scrolling: touch;
+        scroll-snap-type: x mandatory;
+    }
+    .tabs-mobile-snap > * {
+        scroll-snap-align: start;
+    }
+
+    /* App-like sticky header — denser on mobile */
+    @media (max-width: 640px) {
+        h1 { font-size: 1.5rem !important; line-height: 2rem !important; }
+        h2 { font-size: 1.25rem !important; line-height: 1.75rem !important; }
+        .stat-card { padding: 0.75rem !important; }
+    }
+
+    /* Bottom-nav-aware: ensure last interactive element isn't hidden behind it */
+    .pb-bottom-nav {
+        padding-bottom: calc(80px + env(safe-area-inset-bottom));
+    }
+    @media (min-width: 768px) {
+        .pb-bottom-nav { padding-bottom: 1rem; }
+    }
+}
+
+/* Debug wrapper support */
+[data-debug-wrapper="true"] {
+    display: contents !important;
+}

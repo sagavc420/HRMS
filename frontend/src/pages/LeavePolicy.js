@@ -1,0 +1,730 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { useOutletContext } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { Badge } from '../components/ui/badge';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow
+} from '../components/ui/table';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription
+} from '../components/ui/dialog';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
+} from '../components/ui/select';
+import {
+  Shield, Plus, Edit, Trash2, Search, Users, FileText,
+  CheckCircle, XCircle, Clock, Loader2, ArrowRight, History
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+const API_URL = process.env.REACT_APP_BACKEND_URL;
+const getHeaders = () => {
+  const token = localStorage.getItem('hrms-token');
+  return token ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } : {};
+};
+
+const LEAVE_TYPES = [
+  'Casual Leave', 'Earned Leave', 'Medical Leave', 'Maternity Leave',
+  'Paternity Leave', 'Study Leave', 'Academic Leave', 'On-Duty', 'Vacation Leave'
+];
+
+const APPOINTMENT_TYPES = ['Permanent', '11-Month Contract', 'Temporary', 'Contractual', 'Visiting', 'Ad-hoc', 'Probation'];
+
+// ========== POLICY TEMPLATES TAB ==========
+function PolicyTemplatesTab({ selectedEntity }) {
+  const [policies, setPolicies] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editPolicy, setEditPolicy] = useState(null);
+  const [form, setForm] = useState({
+    name: '', appointment_type: 'Permanent',
+    casual_leave: 12, earned_leave: 15, medical_leave: 10,
+    maternity_leave: 180, paternity_leave: 15, study_leave: 10,
+    academic_leave: 12, on_duty: 12, vacation_leave: 12,
+    disabled_categories: []
+  });
+
+  const fetchPolicies = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : '';
+      const res = await fetch(`${API_URL}/api/leave-policies${params}`, { headers: getHeaders(), credentials: 'include' });
+      if (res.ok) setPolicies(await res.json());
+    } catch { toast.error('Failed to load policies'); }
+    finally { setLoading(false); }
+  }, [selectedEntity]);
+
+  useEffect(() => { fetchPolicies(); }, [fetchPolicies]);
+
+  const resetForm = () => {
+    setForm({ name: '', appointment_type: 'Permanent', casual_leave: 12, earned_leave: 15, medical_leave: 10, maternity_leave: 180, paternity_leave: 15, study_leave: 10, academic_leave: 12, on_duty: 12, vacation_leave: 12, disabled_categories: [] });
+    setEditPolicy(null);
+  };
+
+  const handleSave = async () => {
+    if (!form.name) { toast.error('Policy name required'); return; }
+    try {
+      const body = {
+        name: form.name,
+        appointment_type: form.appointment_type,
+        entity_id: selectedEntity?.entity_id || '',
+        casual_leave: parseInt(form.casual_leave) || 0,
+        earned_leave: parseInt(form.earned_leave) || 0,
+        medical_leave: parseInt(form.medical_leave) || 0,
+        maternity_leave: parseInt(form.maternity_leave) || 0,
+        paternity_leave: parseInt(form.paternity_leave) || 0,
+        study_leave: parseInt(form.study_leave) || 0,
+        academic_leave: parseInt(form.academic_leave) || 0,
+        on_duty: parseInt(form.on_duty) || 0,
+        vacation_leave: parseInt(form.vacation_leave) || 0,
+        disabled_categories: form.disabled_categories || []
+      };
+
+      let res;
+      if (editPolicy) {
+        res = await fetch(`${API_URL}/api/leave-policies/${editPolicy.policy_id}`, {
+          method: 'PUT', headers: getHeaders(), credentials: 'include',
+          body: JSON.stringify(body)
+        });
+      } else {
+        res = await fetch(`${API_URL}/api/leave-policies`, {
+          method: 'POST', headers: getHeaders(), credentials: 'include',
+          body: JSON.stringify(body)
+        });
+      }
+      if (res.ok) {
+        toast.success(editPolicy ? 'Policy updated' : 'Policy created');
+        setDialogOpen(false); resetForm(); fetchPolicies();
+      } else { const err = await res.json(); toast.error(err.detail || 'Failed'); }
+    } catch { toast.error('Failed to save policy'); }
+  };
+
+  const handleDelete = async (policyId) => {
+    if (!confirm('Delete this policy template?')) return;
+    try {
+      const res = await fetch(`${API_URL}/api/leave-policies/${policyId}`, { method: 'DELETE', headers: getHeaders(), credentials: 'include' });
+      if (res.ok) { toast.success('Policy deleted'); fetchPolicies(); }
+    } catch { toast.error('Failed to delete'); }
+  };
+
+  const handleToggleActive = async (policy) => {
+    try {
+      const res = await fetch(`${API_URL}/api/leave-policies/${policy.policy_id}`, {
+        method: 'PUT', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({ is_active: !policy.is_active })
+      });
+      if (res.ok) { toast.success(policy.is_active ? 'Policy disabled' : 'Policy enabled'); fetchPolicies(); }
+      else { toast.error('Failed'); }
+    } catch { toast.error('Failed'); }
+  };
+
+  const openEdit = (policy) => {
+    setEditPolicy(policy);
+    setForm({
+      name: policy.name, appointment_type: policy.appointment_type,
+      casual_leave: policy.leave_quotas?.['Casual Leave'] || 0,
+      earned_leave: policy.leave_quotas?.['Earned Leave'] || 0,
+      medical_leave: policy.leave_quotas?.['Medical Leave'] || 0,
+      maternity_leave: policy.leave_quotas?.['Maternity Leave'] || 0,
+      paternity_leave: policy.leave_quotas?.['Paternity Leave'] || 0,
+      study_leave: policy.leave_quotas?.['Study Leave'] || 0,
+      academic_leave: policy.leave_quotas?.['Academic Leave'] || 0,
+      on_duty: policy.leave_quotas?.['On-Duty'] || 0,
+      vacation_leave: policy.leave_quotas?.['Vacation Leave'] || 0,
+      disabled_categories: policy.disabled_categories || []
+    });
+    setDialogOpen(true);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex justify-between items-center">
+        <p className="text-sm text-slate-500">Create policy templates based on appointment type and assign them to employees</p>
+        <Dialog open={dialogOpen} onOpenChange={(v) => { setDialogOpen(v); if (!v) resetForm(); }}>
+          <DialogTrigger asChild>
+            <Button className="btn-primary" data-testid="create-policy-btn"><Plus className="w-4 h-4 mr-1.5" />New Policy</Button>
+          </DialogTrigger>
+          <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{editPolicy ? 'Edit' : 'Create'} Leave Policy</DialogTitle>
+              <DialogDescription>Define leave quotas for each appointment type</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 mt-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label>Policy Name</Label>
+                  <Input value={form.name} onChange={e => setForm({...form, name: e.target.value})} placeholder="e.g., Permanent Faculty" data-testid="policy-name" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Appointment Type</Label>
+                  <Select value={form.appointment_type} onValueChange={v => setForm({...form, appointment_type: v})}>
+                    <SelectTrigger data-testid="policy-type"><SelectValue /></SelectTrigger>
+                    <SelectContent>{APPOINTMENT_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="border-t pt-3">
+                <Label className="text-sm font-semibold text-slate-700">Leave Categories & Quotas (days per year)</Label>
+                <p className="text-xs text-slate-400 mb-3">Toggle to enable/disable each leave type. Set days to 0 if not applicable.</p>
+                <div className="space-y-2">
+                  {[
+                    ['casual_leave', 'Casual Leave'], ['earned_leave', 'Earned Leave'], ['medical_leave', 'Medical Leave'],
+                    ['maternity_leave', 'Maternity Leave'], ['paternity_leave', 'Paternity Leave'], ['study_leave', 'Study Leave'],
+                    ['academic_leave', 'Academic Leave'], ['on_duty', 'On-Duty'], ['vacation_leave', 'Vacation Leave']
+                  ].map(([key, label]) => {
+                    const isDisabled = (form.disabled_categories || []).includes(label);
+                    const toggleCategory = () => {
+                      const cats = form.disabled_categories || [];
+                      setForm({...form, disabled_categories: isDisabled ? cats.filter(c => c !== label) : [...cats, label]});
+                    };
+                    return (
+                      <div key={key} className={`flex items-center gap-3 p-2 rounded-lg border ${isDisabled ? 'bg-slate-50 border-slate-200 opacity-60' : 'bg-white border-slate-200'}`}>
+                        <button type="button" onClick={toggleCategory} className={`w-10 h-5 rounded-full relative transition-colors ${isDisabled ? 'bg-slate-300' : 'bg-green-500'}`} data-testid={`toggle-${key}`}>
+                          <span className={`absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${isDisabled ? 'left-0.5' : 'left-[22px]'}`} />
+                        </button>
+                        <Label className={`text-sm flex-1 ${isDisabled ? 'text-slate-400 line-through' : 'text-slate-700'}`}>{label}</Label>
+                        <Input type="number" min="0" value={form[key]} onChange={e => setForm({...form, [key]: parseInt(e.target.value) || 0})}
+                          disabled={isDisabled} className={`w-20 text-center ${isDisabled ? 'opacity-50' : ''}`} data-testid={`policy-${key}`} />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <Button variant="outline" onClick={() => { setDialogOpen(false); resetForm(); }}>Cancel</Button>
+                <Button className="btn-primary" onClick={handleSave} data-testid="save-policy-btn">
+                  <CheckCircle className="w-4 h-4 mr-1.5" />{editPolicy ? 'Update' : 'Create'} Policy
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      {loading ? (
+        <div className="space-y-3">{[...Array(3)].map((_, i) => <div key={i} className="h-20 bg-slate-100 rounded animate-pulse" />)}</div>
+      ) : policies.length === 0 ? (
+        <Card><CardContent className="py-12 text-center"><Shield className="w-12 h-12 mx-auto text-slate-300 mb-3" /><h3 className="font-medium">No policies yet</h3><p className="text-sm text-slate-500">Create your first leave policy template</p></CardContent></Card>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {policies.map(p => (
+            <Card key={p.policy_id} data-testid={`policy-card-${p.policy_id}`} className={`hover:shadow-md transition-shadow ${!p.is_active ? 'opacity-60 border-dashed' : ''}`}>
+              <CardHeader className="flex-row items-start justify-between pb-2">
+                <div className="flex-1">
+                  <div className="flex items-center gap-2">
+                    <CardTitle className="text-base">{p.name}</CardTitle>
+                    <Badge className={p.is_active ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-500'}>
+                      {p.is_active ? 'Active' : 'Inactive'}
+                    </Badge>
+                  </div>
+                  <Badge className="mt-1 bg-blue-100 text-blue-800">{p.appointment_type}</Badge>
+                </div>
+                <div className="flex gap-1">
+                  <Button size="sm" variant="outline" onClick={() => handleToggleActive(p)} 
+                    className={p.is_active ? 'text-orange-600 hover:bg-orange-50' : 'text-green-600 hover:bg-green-50'}
+                    data-testid={`toggle-policy-${p.policy_id}`} title={p.is_active ? 'Disable' : 'Enable'}>
+                    {p.is_active ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => openEdit(p)} data-testid={`edit-policy-${p.policy_id}`}><Edit className="w-3.5 h-3.5" /></Button>
+                  <Button size="sm" variant="outline" className="text-red-600" onClick={() => handleDelete(p.policy_id)}><Trash2 className="w-3.5 h-3.5" /></Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid grid-cols-3 gap-2">
+                  {Object.entries(p.leave_quotas || {}).map(([type, days]) => {
+                    const isDisabled = (p.disabled_categories || []).includes(type);
+                    return (
+                      <div key={type} className={`text-center p-1.5 rounded text-xs ${isDisabled ? 'bg-red-50 line-through opacity-50' : 'bg-slate-50'}`}>
+                        <p className="text-slate-500 truncate">{type.replace(' Leave', '')}</p>
+                        <p className={`font-bold ${isDisabled ? 'text-red-400' : 'text-slate-900'}`}>{days}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+                {p.disabled_categories?.length > 0 && (
+                  <p className="text-[10px] text-red-500">Disabled: {p.disabled_categories.join(', ')}</p>
+                )}
+                <p className="text-xs text-slate-400">By {p.created_by_name} &bull; {new Date(p.created_at).toLocaleDateString()}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ========== EMPLOYEE LEAVE MANAGEMENT TAB ==========
+function EmployeeLeaveTab({ selectedEntity }) {
+  const [employees, setEmployees] = useState([]);
+  const [policies, setPolicies] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedEmp, setSelectedEmp] = useState(null);
+  const [empBalances, setEmpBalances] = useState([]);
+  const [assignDialog, setAssignDialog] = useState(null);
+  const [modifyDialog, setModifyDialog] = useState(null);
+  const [selectedPolicyId, setSelectedPolicyId] = useState('');
+  const [modifyForm, setModifyForm] = useState({ leave_type: '', new_total: 0, reason: '' });
+  const [selectedEmployees, setSelectedEmployees] = useState([]);
+  const [bulkAssignDialog, setBulkAssignDialog] = useState(false);
+  const [bulkPolicyId, setBulkPolicyId] = useState('');
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : '';
+      const [empRes, polRes] = await Promise.all([
+        fetch(`${API_URL}/api/employees${params}`, { headers: getHeaders(), credentials: 'include' }),
+        fetch(`${API_URL}/api/leave-policies${params}`, { headers: getHeaders(), credentials: 'include' })
+      ]);
+      if (empRes.ok) setEmployees(await empRes.json());
+      if (polRes.ok) setPolicies(await polRes.json());
+    } catch { toast.error('Failed to load data'); }
+    finally { setLoading(false); }
+  }, [selectedEntity]);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  const fetchBalance = async (empId) => {
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/balance/${empId}`, { headers: getHeaders(), credentials: 'include' });
+      if (res.ok) setEmpBalances(await res.json());
+    } catch {}
+  };
+
+  const selectEmployee = (emp) => {
+    setSelectedEmp(emp);
+    fetchBalance(emp.employee_id);
+  };
+
+  const handleAssignPolicy = async () => {
+    if (!assignDialog || !selectedPolicyId) { toast.error('Select a policy'); return; }
+    try {
+      const params = new URLSearchParams({ policy_id: selectedPolicyId });
+      const res = await fetch(`${API_URL}/api/employees/${assignDialog}/apply-leave-policy?${params}`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include'
+      });
+      if (res.ok) {
+        toast.success('Policy applied');
+        setAssignDialog(null); setSelectedPolicyId('');
+        if (selectedEmp?.employee_id === assignDialog) fetchBalance(assignDialog);
+        fetchData();
+      } else { const err = await res.json(); toast.error(err.detail || 'Failed'); }
+    } catch { toast.error('Failed to apply policy'); }
+  };
+
+  const handleModifyLeave = async () => {
+    if (!modifyDialog || !modifyForm.leave_type) return;
+    try {
+      const params = new URLSearchParams({
+        leave_type: modifyForm.leave_type,
+        new_total: modifyForm.new_total.toString(),
+        reason: modifyForm.reason
+      });
+      const res = await fetch(`${API_URL}/api/employees/${modifyDialog}/leave-balance?${params}`, {
+        method: 'PUT', headers: getHeaders(), credentials: 'include'
+      });
+      if (res.ok) {
+        toast.success('Leave balance updated');
+        setModifyDialog(null); setModifyForm({ leave_type: '', new_total: 0, reason: '' });
+        if (selectedEmp?.employee_id === modifyDialog) fetchBalance(modifyDialog);
+      } else { const err = await res.json(); toast.error(err.detail || 'Failed'); }
+    } catch { toast.error('Failed to modify'); }
+  };
+
+  const handleBulkAssign = async () => {
+    if (!bulkPolicyId || selectedEmployees.length === 0) { toast.error('Select a policy and employees'); return; }
+    let success = 0;
+    for (const empId of selectedEmployees) {
+      try {
+        const params = new URLSearchParams({ policy_id: bulkPolicyId });
+        const res = await fetch(`${API_URL}/api/employees/${empId}/apply-leave-policy?${params}`, {
+          method: 'POST', headers: getHeaders(), credentials: 'include'
+        });
+        if (res.ok) success++;
+      } catch {}
+    }
+    toast.success(`Policy applied to ${success} of ${selectedEmployees.length} employees`);
+    setBulkAssignDialog(false); setBulkPolicyId(''); setSelectedEmployees([]);
+    fetchData();
+  };
+
+  const toggleEmpSelect = (empId) => {
+    setSelectedEmployees(prev => prev.includes(empId) ? prev.filter(id => id !== empId) : [...prev, empId]);
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedEmployees.length === filtered.length) setSelectedEmployees([]);
+    else setSelectedEmployees(filtered.map(e => e.employee_id));
+  };
+
+  const filtered = employees.filter(e => {
+    if (e.is_active === false) return false;
+    const name = `${e.first_name} ${e.last_name}`.toLowerCase();
+    return name.includes(searchTerm.toLowerCase()) || e.employee_id.toLowerCase().includes(searchTerm.toLowerCase());
+  });
+
+  return (
+    <div className="space-y-5">
+      <div className="relative">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+        <Input placeholder="Search employees..." className="pl-10" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} data-testid="emp-search" />
+      </div>
+
+      {loading ? (
+        <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-14 bg-slate-100 rounded animate-pulse" />)}</div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          {/* Employee List */}
+          <Card className="lg:col-span-1">
+            <CardHeader className="pb-2">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm">Employees ({filtered.length})</CardTitle>
+                {selectedEmployees.length > 0 && (
+                  <Button size="sm" className="bg-[#DC2626] hover:bg-[#B91C1C] text-white h-7 text-xs" onClick={() => setBulkAssignDialog(true)} data-testid="bulk-assign-btn">
+                    <Shield className="w-3 h-3 mr-1" /> Assign ({selectedEmployees.length})
+                  </Button>
+                )}
+              </div>
+            </CardHeader>
+            <CardContent className="p-0 max-h-[500px] overflow-y-auto">
+              {/* Select All */}
+              <div className="flex items-center gap-2 px-4 py-2 border-b bg-slate-50">
+                <input type="checkbox" checked={selectedEmployees.length === filtered.length && filtered.length > 0} onChange={toggleSelectAll} className="rounded" />
+                <span className="text-xs text-slate-500">Select All</span>
+              </div>
+              {filtered.map(emp => (
+                <div
+                  key={emp.employee_id}
+                  className={`flex items-center gap-2 px-4 py-3 border-b cursor-pointer hover:bg-slate-50 transition-colors ${selectedEmp?.employee_id === emp.employee_id ? 'bg-red-50 border-l-2 border-l-[#DC2626]' : ''}`}
+                  data-testid={`emp-row-${emp.employee_id}`}
+                >
+                  <input type="checkbox" checked={selectedEmployees.includes(emp.employee_id)} onChange={() => toggleEmpSelect(emp.employee_id)} onClick={e => e.stopPropagation()} className="rounded shrink-0" />
+                  <div className="min-w-0 flex-1" onClick={() => selectEmployee(emp)}>
+                    <p className="text-sm font-medium truncate">{emp.first_name} {emp.last_name}</p>
+                    <p className="text-xs text-slate-400">{emp.designation || emp.appointment_type || 'N/A'} &bull; {emp.department}</p>
+                    {emp.leave_policy_name && <Badge className="text-[10px] mt-0.5 bg-emerald-100 text-emerald-700">{emp.leave_policy_name}</Badge>}
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" onClick={() => selectEmployee(emp)} />
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          {/* Employee Leave Details */}
+          <Card className="lg:col-span-2">
+            {selectedEmp ? (
+              <>
+                <CardHeader className="flex-row items-center justify-between">
+                  <div>
+                    <CardTitle className="text-base">{selectedEmp.first_name} {selectedEmp.last_name}</CardTitle>
+                    <p className="text-xs text-slate-500">{selectedEmp.designation} &bull; {selectedEmp.department} &bull; {selectedEmp.appointment_type || 'N/A'}</p>
+                    {selectedEmp.leave_policy_name && <Badge className="mt-1 bg-emerald-100 text-emerald-700">{selectedEmp.leave_policy_name}</Badge>}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="outline" onClick={() => { setAssignDialog(selectedEmp.employee_id); setSelectedPolicyId(''); }} data-testid="assign-policy-btn">
+                      <Shield className="w-3.5 h-3.5 mr-1" />Assign Policy
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => { setModifyDialog(selectedEmp.employee_id); setModifyForm({ leave_type: '', new_total: 0, reason: '' }); }} data-testid="modify-leave-btn">
+                      <Edit className="w-3.5 h-3.5 mr-1" />Modify Leave
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  {empBalances.length === 0 ? (
+                    <p className="text-center py-8 text-slate-500">No leave balances found. Assign a policy first.</p>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-3">
+                      {empBalances.map(lb => {
+                        const remaining = lb.total - lb.used;
+                        const pct = lb.total > 0 ? (remaining / lb.total) * 100 : 0;
+                        return (
+                          <div key={lb.leave_type} className="p-3 rounded-lg border" data-testid={`emp-balance-${lb.leave_type}`}>
+                            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">{lb.leave_type.replace(/ Leave/g, '')}</p>
+                            <div className="flex items-baseline gap-1 mt-1">
+                              <span className="text-xl font-bold">{remaining}</span>
+                              <span className="text-sm text-slate-400">/ {lb.total}</span>
+                            </div>
+                            <div className="w-full h-1.5 bg-slate-100 rounded-full mt-1.5 overflow-hidden">
+                              <div className={`h-full rounded-full ${pct > 50 ? 'bg-emerald-500' : pct > 20 ? 'bg-amber-500' : 'bg-red-500'}`} style={{width: `${Math.max(pct, 0)}%`}} />
+                            </div>
+                            <p className="text-[10px] text-slate-400 mt-1">{lb.used} used</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </CardContent>
+              </>
+            ) : (
+              <CardContent className="py-16 text-center">
+                <Users className="w-12 h-12 mx-auto text-slate-300 mb-3" />
+                <h3 className="font-medium">Select an employee</h3>
+                <p className="text-sm text-slate-500">Click on an employee to view and manage their leave balance</p>
+              </CardContent>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* Assign Policy Dialog */}
+      <Dialog open={!!assignDialog} onOpenChange={() => setAssignDialog(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Assign Leave Policy</DialogTitle>
+            <DialogDescription>Apply a policy template to update all leave quotas</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            {policies.length === 0 ? (
+              <p className="text-sm text-amber-600">No policy templates created yet. Create one in the "Policy Templates" tab first.</p>
+            ) : (
+              <div className="space-y-2">
+                <Label>Select Policy Template</Label>
+                <Select value={selectedPolicyId} onValueChange={setSelectedPolicyId}>
+                  <SelectTrigger data-testid="select-policy"><SelectValue placeholder="Choose a policy" /></SelectTrigger>
+                  <SelectContent>
+                    {policies.map(p => (
+                      <SelectItem key={p.policy_id} value={p.policy_id}>
+                        {p.name} ({p.appointment_type})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {selectedPolicyId && (() => {
+                  const pol = policies.find(p => p.policy_id === selectedPolicyId);
+                  if (!pol) return null;
+                  return (
+                    <div className="p-3 bg-slate-50 rounded-lg mt-2">
+                      <p className="text-xs font-medium text-slate-500 mb-2">Leave quotas:</p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {Object.entries(pol.leave_quotas || {}).map(([t, d]) => (
+                          <div key={t} className="text-xs"><span className="text-slate-500">{t.replace(' Leave','')}: </span><span className="font-bold">{d}</span></div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setAssignDialog(null)}>Cancel</Button>
+              <Button className="btn-primary" onClick={handleAssignPolicy} disabled={!selectedPolicyId} data-testid="confirm-assign-btn">
+                <CheckCircle className="w-4 h-4 mr-1.5" />Apply Policy
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modify Leave Dialog */}
+      <Dialog open={!!modifyDialog} onOpenChange={() => setModifyDialog(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Modify Individual Leave</DialogTitle>
+            <DialogDescription>Override leave quota for a specific leave type</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="space-y-2">
+              <Label>Leave Type</Label>
+              <Select value={modifyForm.leave_type} onValueChange={v => {
+                const existing = empBalances.find(b => b.leave_type === v);
+                setModifyForm({...modifyForm, leave_type: v, new_total: existing?.total || 0 });
+              }}>
+                <SelectTrigger data-testid="modify-leave-type"><SelectValue placeholder="Select leave type" /></SelectTrigger>
+                <SelectContent>{LEAVE_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>New Total (days/year)</Label>
+              <Input type="number" min="0" value={modifyForm.new_total} onChange={e => setModifyForm({...modifyForm, new_total: parseInt(e.target.value) || 0})} data-testid="modify-total" />
+            </div>
+            <div className="space-y-2">
+              <Label>Reason for Change</Label>
+              <Input value={modifyForm.reason} onChange={e => setModifyForm({...modifyForm, reason: e.target.value})} placeholder="e.g., Contract extension approved" data-testid="modify-reason" />
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setModifyDialog(null)}>Cancel</Button>
+              <Button className="btn-primary" onClick={handleModifyLeave} disabled={!modifyForm.leave_type} data-testid="confirm-modify-btn">
+                <CheckCircle className="w-4 h-4 mr-1.5" />Update Balance
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk Assign Policy Dialog */}
+      <Dialog open={bulkAssignDialog} onOpenChange={setBulkAssignDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Bulk Assign Leave Policy</DialogTitle>
+            <DialogDescription>Apply a leave policy to {selectedEmployees.length} selected employee(s)</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="max-h-32 overflow-y-auto border rounded-lg p-2 space-y-1">
+              {selectedEmployees.map(id => {
+                const emp = employees.find(e => e.employee_id === id);
+                return emp ? (
+                  <div key={id} className="flex items-center justify-between text-xs bg-slate-50 p-1.5 rounded">
+                    <span className="font-medium">{emp.first_name} {emp.last_name}</span>
+                    <span className="text-slate-400">{emp.leave_policy_name || 'No policy'}</span>
+                  </div>
+                ) : null;
+              })}
+            </div>
+            <div className="space-y-2">
+              <Label>Select Policy</Label>
+              <Select value={bulkPolicyId} onValueChange={setBulkPolicyId}>
+                <SelectTrigger data-testid="bulk-select-policy"><SelectValue placeholder="Choose a policy" /></SelectTrigger>
+                <SelectContent>
+                  {policies.filter(p => p.is_active !== false).map(p => (
+                    <SelectItem key={p.policy_id} value={p.policy_id}>{p.name} ({p.appointment_type})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setBulkAssignDialog(false)}>Cancel</Button>
+              <Button className="btn-primary" onClick={handleBulkAssign} disabled={!bulkPolicyId} data-testid="confirm-bulk-assign-btn">
+                <CheckCircle className="w-4 h-4 mr-1.5" />Apply to {selectedEmployees.length} Employees
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+function ChangeLogTab({ selectedEntity, isSuperAdmin }) {
+  const [logs, setLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const fetchLogs = async () => {
+      setLoading(true);
+      try {
+        const params = selectedEntity && !isSuperAdmin ? `?entity_id=${selectedEntity.entity_id}` : '';
+        const res = await fetch(`${API_URL}/api/leave-policy-logs${params}`, { headers: getHeaders(), credentials: 'include' });
+        if (res.ok) setLogs(await res.json());
+      } catch { toast.error('Failed to load logs'); }
+      finally { setLoading(false); }
+    };
+    fetchLogs();
+  }, [selectedEntity, isSuperAdmin]);
+
+  return (
+    <div className="space-y-5">
+      <p className="text-sm text-slate-500">
+        {isSuperAdmin ? 'All leave policy changes across all institutes' : 'Leave policy changes for your institute'}
+      </p>
+
+      {loading ? (
+        <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-12 bg-slate-100 rounded animate-pulse" />)}</div>
+      ) : logs.length === 0 ? (
+        <Card><CardContent className="py-12 text-center"><History className="w-12 h-12 mx-auto text-slate-300 mb-3" /><h3 className="font-medium">No changes yet</h3><p className="text-sm text-slate-500">Policy modifications will appear here</p></CardContent></Card>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Employee</TableHead>
+                    <TableHead>Action</TableHead>
+                    <TableHead>Details</TableHead>
+                    <TableHead>Changed By</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {logs.map(log => (
+                    <TableRow key={log.log_id} data-testid={`log-${log.log_id}`}>
+                      <TableCell className="text-xs whitespace-nowrap">{new Date(log.created_at).toLocaleDateString('en-IN')} {new Date(log.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</TableCell>
+                      <TableCell>
+                        <p className="text-sm font-medium">{log.employee_name}</p>
+                        <code className="text-xs text-slate-400">{log.employee_id}</code>
+                      </TableCell>
+                      <TableCell>
+                        <Badge className={log.action === 'policy_applied' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'}>
+                          {log.action === 'policy_applied' ? 'Policy Applied' : 'Individual Change'}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-sm max-w-[250px]">
+                        <p className="truncate">{log.details}</p>
+                        {log.reason && <p className="text-xs text-slate-400 truncate">Reason: {log.reason}</p>}
+                      </TableCell>
+                      <TableCell className="text-sm text-slate-600">{log.changed_by_name}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ========== MAIN PAGE ==========
+export default function LeavePolicy() {
+  const { selectedEntity } = useOutletContext() || {};
+  const { user } = useAuth();
+  const userRole = user?.role || 'employee';
+  const isSuperAdmin = userRole === 'super_admin';
+  const canManage = ['hr', 'admin', 'super_admin'].includes(userRole);
+
+  if (!canManage) {
+    return (
+      <div className="text-center py-20">
+        <Shield className="w-16 h-16 mx-auto text-slate-300 mb-4" />
+        <h2 className="text-xl font-semibold">Access Restricted</h2>
+        <p className="text-slate-500">Only HR and Super Admin can manage leave policies</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5 animate-fade-in" data-testid="leave-policy-page">
+      <div>
+        <h1 className="text-2xl md:text-3xl font-bold text-slate-900 tracking-tight">Leave Policy Management</h1>
+        <p className="text-sm text-slate-500 mt-1">
+          {isSuperAdmin ? 'Manage and monitor leave policies across all institutes' : 'Configure leave policies for your institute employees'}
+        </p>
+      </div>
+
+      <Tabs defaultValue="templates" className="w-full">
+        <TabsList data-testid="leave-policy-tabs">
+          {canManage && (
+            <>
+              <TabsTrigger value="templates" data-testid="tab-templates">
+                <Shield className="w-3.5 h-3.5 mr-1.5" />Policy Templates
+              </TabsTrigger>
+              <TabsTrigger value="employees" data-testid="tab-employees">
+                <Users className="w-3.5 h-3.5 mr-1.5" />Employee Leaves
+              </TabsTrigger>
+            </>
+          )}
+          <TabsTrigger value="logs" data-testid="tab-logs">
+            <History className="w-3.5 h-3.5 mr-1.5" />Change Log
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="templates">
+          <PolicyTemplatesTab selectedEntity={selectedEntity} />
+        </TabsContent>
+        <TabsContent value="employees">
+          <EmployeeLeaveTab selectedEntity={selectedEntity} />
+        </TabsContent>
+        <TabsContent value="logs">
+          <ChangeLogTab selectedEntity={selectedEntity} isSuperAdmin={isSuperAdmin} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

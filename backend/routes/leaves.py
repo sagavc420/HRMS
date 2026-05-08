@@ -1,0 +1,836 @@
+from fastapi import APIRouter, HTTPException, Depends, Request, Response, UploadFile, File
+from fastapi.security import HTTPBearer
+from fastapi.responses import StreamingResponse
+from typing import List, Optional, Dict, Any
+from datetime import datetime, timezone, timedelta
+import uuid
+import logging
+from helpers.email import send_email_notification, get_leave_email_html, get_approval_pending_email_html
+
+from database import db
+from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from config import *
+from models import *
+from helpers.audit import log_audit
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+# ==================== APPROVAL HIERARCHY MANAGEMENT ====================
+
+async def get_entity_approval_hierarchy(entity_id: str) -> dict:
+    """Get the approval hierarchy for an entity, or return default if none exists"""
+    hierarchy = await db.approval_hierarchies.find_one(
+        {"entity_id": entity_id, "is_default": True, "is_active": True},
+        {"_id": 0}
+    )
+    
+    if hierarchy and hierarchy.get("levels"):
+        # Convert to the format expected by leave approval logic
+        result = {}
+        for level in sorted(hierarchy["levels"], key=lambda x: x.get("order", 0)):
+            result[level["level_id"]] = level.get("roles", [])
+        return result, hierarchy
+    
+    # Return default hierarchy
+    return DEFAULT_LEAVE_APPROVAL_HIERARCHY, None
+
+@router.get("/approval-hierarchies")
+async def get_approval_hierarchies(
+    entity_id: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get approval hierarchies - all users can view, only super_admin can manage"""
+    query = {"is_active": True}
+    
+    if entity_id:
+        query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
+        query["entity_id"] = current_user["entity_id"]
+    
+    hierarchies = await db.approval_hierarchies.find(query, {"_id": 0}).to_list(100)
+    return hierarchies
+
+@router.get("/approval-hierarchies/{hierarchy_id}")
+async def get_approval_hierarchy(hierarchy_id: str, current_user: dict = Depends(get_current_user)):
+    """Get a specific approval hierarchy"""
+    hierarchy = await db.approval_hierarchies.find_one({"hierarchy_id": hierarchy_id}, {"_id": 0})
+    if not hierarchy:
+        raise HTTPException(status_code=404, detail="Approval hierarchy not found")
+    return hierarchy
+
+@router.get("/approval-hierarchies/entity/{entity_id}/active")
+async def get_active_hierarchy_for_entity(entity_id: str, current_user: dict = Depends(get_current_user)):
+    """Get the active (default) approval hierarchy for an entity"""
+    hierarchy = await db.approval_hierarchies.find_one(
+        {"entity_id": entity_id, "is_default": True, "is_active": True},
+        {"_id": 0}
+    )
+    
+    if not hierarchy:
+        # Return default hierarchy structure
+        entity = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0})
+        return {
+            "hierarchy_id": "default",
+            "entity_id": entity_id,
+            "name": "Default Approval Flow",
+            "description": "Standard 3-level approval hierarchy",
+            "is_default": True,
+            "is_active": True,
+            "levels": [
+                {"level_id": "L1", "level_name": "Department Approval", "roles": ["hod"], "order": 1, "is_required": True, "description": "HOD reviews and approves"},
+                {"level_id": "L2", "level_name": "Institution Approval", "roles": ["principal", "dean"], "order": 2, "is_required": True, "description": "Principal/Dean reviews"},
+                {"level_id": "L3", "level_name": "HR Final Approval", "roles": ["hr", "admin"], "order": 3, "is_required": True, "description": "HR gives final approval"}
+            ],
+            "entity_name": entity.get("name") if entity else "Unknown"
+        }
+    
+    return hierarchy
+
+@router.post("/approval-hierarchies")
+async def create_approval_hierarchy(
+    data: ApprovalHierarchyCreate,
+    current_user: dict = Depends(require_permission("settings.system"))
+):
+    """Create a new approval hierarchy - Super Admin only"""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only Super Admin can create approval hierarchies")
+    
+    # If this is set as default, unset other defaults for this entity
+    if data.is_default:
+        await db.approval_hierarchies.update_many(
+            {"entity_id": data.entity_id, "is_default": True},
+            {"$set": {"is_default": False}}
+        )
+    
+    # Create approval levels
+    levels = []
+    for level_data in data.levels:
+        level = ApprovalLevel(
+            level_id=level_data.get("level_id", f"L{level_data.get('order', 1)}"),
+            level_name=level_data.get("level_name", f"Level {level_data.get('order', 1)}"),
+            roles=level_data.get("roles", []),
+            order=level_data.get("order", 1),
+            is_required=level_data.get("is_required", True),
+            description=level_data.get("description")
+        )
+        levels.append(level.model_dump())
+    
+    hierarchy = ApprovalHierarchy(
+        entity_id=data.entity_id,
+        name=data.name,
+        description=data.description,
+        levels=levels,
+        is_default=data.is_default,
+        created_by=current_user.get("user_id")
+    )
+    
+    hierarchy_dict = hierarchy.model_dump()
+    hierarchy_dict["created_at"] = hierarchy_dict["created_at"].isoformat()
+    hierarchy_dict["updated_at"] = hierarchy_dict["updated_at"].isoformat()
+    
+    await db.approval_hierarchies.insert_one(hierarchy_dict)
+    
+    return hierarchy
+
+@router.put("/approval-hierarchies/{hierarchy_id}")
+async def update_approval_hierarchy(
+    hierarchy_id: str,
+    data: ApprovalHierarchyUpdate,
+    current_user: dict = Depends(require_permission("settings.system"))
+):
+    """Update an approval hierarchy - Super Admin only"""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only Super Admin can update approval hierarchies")
+    
+    hierarchy = await db.approval_hierarchies.find_one({"hierarchy_id": hierarchy_id}, {"_id": 0})
+    if not hierarchy:
+        raise HTTPException(status_code=404, detail="Approval hierarchy not found")
+    
+    update_data = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    
+    if data.name is not None:
+        update_data["name"] = data.name
+    if data.description is not None:
+        update_data["description"] = data.description
+    if data.is_active is not None:
+        update_data["is_active"] = data.is_active
+    
+    if data.is_default is not None:
+        if data.is_default:
+            # Unset other defaults for this entity
+            await db.approval_hierarchies.update_many(
+                {"entity_id": hierarchy["entity_id"], "is_default": True},
+                {"$set": {"is_default": False}}
+            )
+        update_data["is_default"] = data.is_default
+    
+    if data.levels is not None:
+        levels = []
+        for level_data in data.levels:
+            level = ApprovalLevel(
+                level_id=level_data.get("level_id", f"L{level_data.get('order', 1)}"),
+                level_name=level_data.get("level_name", f"Level {level_data.get('order', 1)}"),
+                roles=level_data.get("roles", []),
+                order=level_data.get("order", 1),
+                is_required=level_data.get("is_required", True),
+                description=level_data.get("description")
+            )
+            levels.append(level.model_dump())
+        update_data["levels"] = levels
+    
+    await db.approval_hierarchies.update_one(
+        {"hierarchy_id": hierarchy_id},
+        {"$set": update_data}
+    )
+    
+    updated = await db.approval_hierarchies.find_one({"hierarchy_id": hierarchy_id}, {"_id": 0})
+    return updated
+
+@router.delete("/approval-hierarchies/{hierarchy_id}")
+async def delete_approval_hierarchy(
+    hierarchy_id: str,
+    current_user: dict = Depends(require_permission("settings.system"))
+):
+    """Delete (deactivate) an approval hierarchy - Super Admin only"""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only Super Admin can delete approval hierarchies")
+    
+    result = await db.approval_hierarchies.update_one(
+        {"hierarchy_id": hierarchy_id},
+        {"$set": {"is_active": False, "updated_at": datetime.now(timezone.utc).isoformat()}}
+    )
+    
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Approval hierarchy not found")
+    
+    return {"message": "Approval hierarchy deactivated"}
+
+@router.get("/available-roles")
+async def get_available_roles_for_hierarchy(current_user: dict = Depends(get_current_user)):
+    """Get list of roles available for approval hierarchy configuration"""
+    roles = [
+        {"code": "hod", "name": "Head of Department", "description": "Department-level approval"},
+        {"code": "principal", "name": "Principal", "description": "Institution head approval"},
+        {"code": "dean", "name": "Dean", "description": "Academic dean approval"},
+        {"code": "hr", "name": "HR Manager", "description": "Human Resources approval"},
+        {"code": "admin", "name": "Administrator", "description": "Admin approval"},
+        {"code": "finance", "name": "Finance Manager", "description": "Finance approval"},
+    ]
+    return roles
+
+
+# ==================== LEAVE ENDPOINTS WITH DYNAMIC HIERARCHY ====================
+
+@router.post("/leaves")
+async def create_leave_request(leave_data: LeaveRequestCreate, current_user: dict = Depends(require_permission("leaves.apply"))):
+    # Get entity's approval hierarchy
+    entity_id = leave_data.entity_id
+    hierarchy_config, hierarchy = await get_entity_approval_hierarchy(entity_id)
+    
+    # Determine starting approval level — skip levels where the applicant is the approver
+    user_role = current_user.get("role")
+    first_level = "L1"
+    initial_status = "pending"
+    
+    if hierarchy and hierarchy.get("levels"):
+        sorted_levels = sorted(hierarchy["levels"], key=lambda x: x.get("order", 0))
+        # Find the first level where the user is NOT the approver
+        for level in sorted_levels:
+            level_roles = level.get("roles", [])
+            if user_role not in level_roles:
+                first_level = level["level_id"]
+                # Determine status based on level
+                level_num = level["level_id"].replace("L", "")
+                if level_num == "1":
+                    initial_status = "pending"
+                else:
+                    initial_status = f"pending_{level['level_id'].lower()}"
+                break
+        else:
+            # User is approver at all levels (super_admin) — auto approve
+            first_level = None
+            initial_status = "approved"
+    else:
+        # Default hierarchy: L1=hod, L2=hr, L3=principal/super_admin
+        if user_role in ["hod"]:
+            # HOD skips L1 (self), goes to L2 (HR)
+            first_level = "L2"
+            initial_status = "pending_l2"
+        elif user_role in ["hr", "admin"]:
+            # HR skips L2 (self), goes to L3 (Principal)
+            first_level = "L3"
+            initial_status = "pending_l3"
+        elif user_role in ["principal", "dean"]:
+            # Principal skips L3 (self), auto-approved
+            first_level = None
+            initial_status = "approved"
+        elif user_role == "super_admin":
+            first_level = None
+            initial_status = "approved"
+    
+    leave = LeaveRequest(**leave_data.model_dump())
+    leave.current_approval_level = first_level or "L1"
+    leave.status = initial_status
+    leave_dict = leave.model_dump()
+    leave_dict["created_at"] = leave_dict["created_at"].isoformat()
+    leave_dict["updated_at"] = leave_dict["updated_at"].isoformat()
+    leave_dict["hierarchy_id"] = hierarchy["hierarchy_id"] if hierarchy else "default"
+    leave_dict["status"] = initial_status
+    leave_dict["applied_by_role"] = user_role
+    await db.leave_requests.insert_one(leave_dict)
+    
+    skip_msg = ""
+    if user_role in ["hod", "principal", "hr", "admin"]:
+        skip_msg = f" (skipped self-approval, sent to higher authority)"
+    await log_audit(current_user, "apply", "leave", leave.leave_id, f"Applied {leave_data.leave_type} leave ({leave_data.days} days){skip_msg}")
+    
+    # Return with correct status
+    leave_dict.pop("_id", None)
+    return leave_dict
+
+@router.get("/leaves")
+async def get_leave_requests(
+    employee_id: Optional[str] = None,
+    entity_id: Optional[str] = None,
+    status: Optional[str] = None,
+    pending_approval: Optional[bool] = None,
+    current_user: dict = Depends(require_permission("leaves.view"))
+):
+    query = {}
+    user_role = current_user.get("role")
+    
+    # Role-based filtering
+    if user_role == "employee":
+        # Employees only see their own leaves
+        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        if emp:
+            query["employee_id"] = emp["employee_id"]
+        else:
+            return []
+    elif user_role == "hod":
+        # HOD sees own leaves + department employees' leaves
+        user_dept = current_user.get("department")
+        if user_dept:
+            dept_employees = await db.employees.find(
+                {"department": user_dept, "entity_id": current_user.get("entity_id")}, 
+                {"employee_id": 1, "_id": 0}
+            ).to_list(1000)
+            emp_ids = [e["employee_id"] for e in dept_employees]
+            # Also include HOD's own leaves (by email lookup)
+            own_emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+            if own_emp and own_emp["employee_id"] not in emp_ids:
+                emp_ids.append(own_emp["employee_id"])
+            query["employee_id"] = {"$in": emp_ids}
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    elif user_role in ["principal", "dean"]:
+        # Principal sees all leaves in their entity
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    elif user_role not in ["super_admin", "admin", "hr"]:
+        # Other roles see only their entity
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    
+    # Additional filters
+    if employee_id and "employee_id" not in query:
+        query["employee_id"] = employee_id
+    if entity_id and "entity_id" not in query:
+        query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and "entity_id" not in query and user_role != "super_admin":
+        query["entity_id"] = current_user["entity_id"]
+    if status:
+        query["status"] = status
+    
+    # Filter for pending approval based on user's approval level
+    if pending_approval:
+        if user_role in LEAVE_APPROVAL_HIERARCHY.get("L1", []):
+            query["current_approval_level"] = "L1"
+            query["status"] = "pending"
+        elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L2", []):
+            query["current_approval_level"] = "L2"
+            query["status"] = "pending_l2"
+        elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L3", []):
+            query["current_approval_level"] = "L3"
+            query["status"] = "pending_l3"
+    
+    leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(1000)
+    return leaves
+
+@router.get("/leaves/my-approvals")
+async def get_my_pending_approvals(current_user: dict = Depends(get_current_user)):
+    """Get leaves pending current user's approval based on hierarchy"""
+    user_role = current_user.get("role")
+    query = {"entity_id": current_user.get("entity_id")} if current_user.get("entity_id") else {}
+    
+    # Determine which approval level this user handles
+    if user_role in LEAVE_APPROVAL_HIERARCHY.get("L1", []):
+        query["current_approval_level"] = "L1"
+        query["status"] = "pending"
+        # HOD should only see their department's leaves
+        if current_user.get("department"):
+            # Get employees in this department
+            dept_employees = await db.employees.find(
+                {"department": current_user["department"]}, 
+                {"employee_id": 1, "_id": 0}
+            ).to_list(1000)
+            emp_ids = [e["employee_id"] for e in dept_employees]
+            query["employee_id"] = {"$in": emp_ids}
+    elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L2", []):
+        query["current_approval_level"] = "L2"
+        query["status"] = "pending_l2"
+    elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L3", []):
+        query["current_approval_level"] = "L3"
+        query["status"] = "pending_l3"
+    else:
+        return []
+    
+    leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(100)
+    # Exclude own leave requests — no self-approval
+    user_email = current_user.get("email", "")
+    own_emp = await db.employees.find_one({"email": user_email}, {"_id": 0, "employee_id": 1})
+    own_emp_id = own_emp["employee_id"] if own_emp else None
+    if own_emp_id:
+        leaves = [l for l in leaves if l.get("employee_id") != own_emp_id]
+    return leaves
+
+@router.put("/leaves/{leave_id}/action")
+async def process_leave_action(leave_id: str, action: LeaveApprovalAction, current_user: dict = Depends(get_current_user)):
+    """Process leave approval/rejection with dynamic hierarchy"""
+    leave = await db.leave_requests.find_one({"leave_id": leave_id}, {"_id": 0})
+    if not leave:
+        raise HTTPException(status_code=404, detail="Leave request not found")
+    
+    user_role = current_user.get("role")
+    current_level = leave.get("current_approval_level", "L1")
+    entity_id = leave.get("entity_id")
+    
+    # Get the approval hierarchy for this entity
+    hierarchy_config, hierarchy = await get_entity_approval_hierarchy(entity_id)
+    
+    # Build level order and next level mapping from hierarchy
+    level_order = []
+    level_roles = {}
+    
+    if hierarchy and hierarchy.get("levels"):
+        sorted_levels = sorted(hierarchy["levels"], key=lambda x: x.get("order", 0))
+        for level in sorted_levels:
+            level_order.append(level["level_id"])
+            level_roles[level["level_id"]] = level.get("roles", [])
+    else:
+        # Use default hierarchy
+        level_order = ["L1", "L2", "L3"]
+        level_roles = DEFAULT_LEAVE_APPROVAL_HIERARCHY
+    
+    # Determine if user can approve at this level
+    can_approve = False
+    next_level = None
+    next_status = None
+    
+    current_level_roles = level_roles.get(current_level, [])
+    
+    if user_role in current_level_roles:
+        # Check permission based on level
+        level_num = current_level.replace("L", "")
+        permission = f"leaves.approve_l{level_num}" if level_num.isdigit() else "leaves.approve_l1"
+        
+        if await check_permission(current_user, permission) or await check_permission(current_user, "leaves.view_all"):
+            can_approve = True
+            
+            # Find next level
+            try:
+                current_index = level_order.index(current_level)
+                if current_index < len(level_order) - 1:
+                    next_level = level_order[current_index + 1]
+                    next_status = f"pending_{next_level.lower()}"
+                else:
+                    next_level = None
+                    next_status = "approved"
+            except ValueError:
+                next_status = "approved"
+    
+    # Super admin can approve at any level
+    if user_role == "super_admin":
+        can_approve = True
+        next_status = "approved"
+        next_level = None
+    
+    if not can_approve:
+        raise HTTPException(status_code=403, detail=f"Cannot process this leave at {current_level} level. Required roles: {current_level_roles}")
+    
+    # Create approval history entry
+    approval_entry = {
+        "level": current_level,
+        "level_name": next((l["level_name"] for l in (hierarchy.get("levels", []) if hierarchy else []) if l["level_id"] == current_level), current_level),
+        "action": action.action,
+        "user_id": current_user.get("user_id"),
+        "user_name": current_user.get("name"),
+        "role": user_role,
+        "comment": action.comment,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    
+    if action.action == "approve":
+        update_data = {
+            "status": next_status,
+            "current_approval_level": next_level if next_level else current_level,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "$push": {"approval_history": approval_entry}
+        }
+        
+        if next_status == "approved":
+            update_data["approved_by"] = current_user.get("user_id")
+            # Update leave balance
+            await db.leave_balances.update_one(
+                {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
+                {"$inc": {"used": leave["days"], "balance": -leave["days"]}}
+            )
+    else:
+        update_data = {
+            "status": "rejected",
+            "rejection_reason": action.comment,
+            "approved_by": current_user.get("user_id"),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "$push": {"approval_history": approval_entry}
+        }
+    
+    # Handle the $push separately
+    push_data = update_data.pop("$push", None)
+    await db.leave_requests.update_one({"leave_id": leave_id}, {"$set": update_data})
+    if push_data:
+        await db.leave_requests.update_one({"leave_id": leave_id}, {"$push": push_data})
+    
+    # Send email notifications (async, non-blocking)
+    try:
+        # Get employee details
+        employee = await db.employees.find_one({"employee_id": leave["employee_id"]}, {"_id": 0})
+        if employee:
+            emp_name = f"{employee.get('first_name', '')} {employee.get('last_name', '')}"
+            emp_email = employee.get("email", "")
+            
+            # Notify employee about status change
+            if action.action == "approve":
+                if next_status == "approved":
+                    # Final approval - notify employee
+                    html = get_leave_email_html(
+                        emp_name, leave["leave_type"], leave["start_date"], leave["end_date"],
+                        leave["days"], "approved", current_user.get("name")
+                    )
+                    asyncio.create_task(send_email_notification(
+                        emp_email, emp_name, f"Leave Approved - {leave['leave_type']}",
+                        html, "leave_approved", leave_id
+                    ))
+                else:
+                    # Notify next approver
+                    next_approver_role = "principal" if next_level == "L2" else "hr"
+                    next_approvers = await db.users.find(
+                        {"role": next_approver_role, "entity_id": leave.get("entity_id"), "is_active": True},
+                        {"_id": 0, "email": 1, "name": 1}
+                    ).to_list(10)
+                    
+                    for approver in next_approvers:
+                        html = get_approval_pending_email_html(
+                            approver.get("name", "Approver"), emp_name, leave["leave_type"],
+                            leave["start_date"], leave["end_date"], leave["days"],
+                            leave.get("reason", "N/A"), f"L{int(next_level[1])}" if next_level else "Final"
+                        )
+                        asyncio.create_task(send_email_notification(
+                            approver["email"], approver.get("name", "Approver"),
+                            f"Action Required: Leave Approval Pending - {emp_name}",
+                            html, "leave_pending_approval", leave_id
+                        ))
+            else:
+                # Rejection notification
+                html = get_leave_email_html(
+                    emp_name, leave["leave_type"], leave["start_date"], leave["end_date"],
+                    leave["days"], "rejected", current_user.get("name")
+                )
+                asyncio.create_task(send_email_notification(
+                    emp_email, emp_name, f"Leave Rejected - {leave['leave_type']}",
+                    html, "leave_rejected", leave_id
+                ))
+    except Exception as e:
+        logger.error(f"Failed to send email notification: {str(e)}")
+    
+    await log_audit(current_user, f"leave_{action.action}", "leave", leave_id, f"Leave {action.action}d at {current_level} for employee {leave['employee_id']}")
+    return {"message": f"Leave {action.action}d at {current_level} level"}
+
+@router.put("/leaves/{leave_id}/approve")
+async def approve_leave(leave_id: str, current_user: dict = Depends(get_current_user)):
+    """Legacy approve endpoint - redirects to action endpoint"""
+    return await process_leave_action(leave_id, LeaveApprovalAction(action="approve"), current_user)
+
+@router.put("/leaves/{leave_id}/reject")
+async def reject_leave(leave_id: str, reason: str = "", current_user: dict = Depends(get_current_user)):
+    """Legacy reject endpoint"""
+    return await process_leave_action(leave_id, LeaveApprovalAction(action="reject", comment=reason), current_user)
+
+@router.get("/leaves/balance/{employee_id}")
+async def get_leave_balance(employee_id: str, current_user: dict = Depends(require_permission("leaves.view"))):
+    balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(20)
+    return balances
+
+
+
+# ==================== LEAVE POLICY MANAGEMENT ====================
+
+@router.post("/leave-policies")
+async def create_leave_policy(
+    request: Request,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create a leave policy template - HR only"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR can manage leave policies")
+    
+    body = await request.json()
+    name = body.get("name", "Default Policy")
+    entity_id = body.get("entity_id", "")
+    appointment_type = body.get("appointment_type", "Regular")
+    
+    leave_quotas = body.get("leave_quotas", {})
+    if not leave_quotas:
+        leave_quotas = {
+            "Casual Leave": body.get("casual_leave", 12),
+            "Earned Leave": body.get("earned_leave", 15),
+            "Medical Leave": body.get("medical_leave", 10),
+            "Maternity Leave": body.get("maternity_leave", 180),
+            "Paternity Leave": body.get("paternity_leave", 15),
+            "Study Leave": body.get("study_leave", 10),
+            "Academic Leave": body.get("academic_leave", 12),
+            "On-Duty": body.get("on_duty", 12),
+            "Vacation Leave": body.get("vacation_leave", 12)
+        }
+    
+    policy = {
+        "policy_id": f"pol_{uuid.uuid4().hex[:10]}",
+        "name": name,
+        "entity_id": entity_id,
+        "appointment_type": appointment_type,
+        "leave_quotas": leave_quotas,
+        "disabled_categories": body.get("disabled_categories", []),
+        "created_by": current_user.get("user_id"),
+        "created_by_name": current_user.get("name", ""),
+        "is_active": True,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.leave_policies.insert_one(policy)
+    policy.pop("_id", None)
+    return policy
+
+@router.get("/leave-policies")
+async def get_leave_policies(entity_id: Optional[str] = None, include_inactive: bool = False, current_user: dict = Depends(get_current_user)):
+    """Get leave policy templates"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    query = {}
+    if not include_inactive:
+        query["is_active"] = True
+    if entity_id:
+        query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
+        query["entity_id"] = current_user["entity_id"]
+    
+    policies = await db.leave_policies.find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return policies
+
+@router.put("/leave-policies/{policy_id}")
+async def update_leave_policy(
+    policy_id: str, request: Request,
+    current_user: dict = Depends(get_current_user)
+):
+    """Update a leave policy template"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR can manage leave policies")
+    
+    policy = await db.leave_policies.find_one({"policy_id": policy_id}, {"_id": 0})
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    
+    body = await request.json()
+    updates = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    
+    if "name" in body: updates["name"] = body["name"]
+    if "appointment_type" in body: updates["appointment_type"] = body["appointment_type"]
+    if "is_active" in body: updates["is_active"] = body["is_active"]
+    
+    # Update leave quotas
+    if "leave_quotas" in body:
+        for k, v in body["leave_quotas"].items():
+            updates[f"leave_quotas.{k}"] = v
+    
+    # Also support flat leave type keys
+    quota_map = {
+        "casual_leave": "Casual Leave", "earned_leave": "Earned Leave",
+        "medical_leave": "Medical Leave", "maternity_leave": "Maternity Leave",
+        "paternity_leave": "Paternity Leave", "study_leave": "Study Leave",
+        "academic_leave": "Academic Leave", "on_duty": "On-Duty",
+        "vacation_leave": "Vacation Leave"
+    }
+    for key, leave_type in quota_map.items():
+        if key in body and body[key] is not None:
+            updates[f"leave_quotas.{leave_type}"] = body[key]
+    
+    # Enable/disable leave categories
+    if "disabled_categories" in body:
+        updates["disabled_categories"] = body["disabled_categories"]
+    
+    await db.leave_policies.update_one({"policy_id": policy_id}, {"$set": updates})
+    updated = await db.leave_policies.find_one({"policy_id": policy_id}, {"_id": 0})
+    return updated
+
+@router.delete("/leave-policies/{policy_id}")
+async def delete_leave_policy(policy_id: str, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    await db.leave_policies.update_one({"policy_id": policy_id}, {"$set": {"is_active": False}})
+    return {"message": "Policy deleted"}
+
+@router.post("/employees/{employee_id}/apply-leave-policy")
+async def apply_leave_policy_to_employee(
+    employee_id: str, policy_id: str, current_user: dict = Depends(get_current_user)
+):
+    """Apply a leave policy template to an employee"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR can assign leave policies")
+    
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    policy = await db.leave_policies.find_one({"policy_id": policy_id}, {"_id": 0})
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    
+    # Update each leave balance
+    for leave_type, total in policy.get("leave_quotas", {}).items():
+        existing = await db.leave_balances.find_one(
+            {"employee_id": employee_id, "leave_type": leave_type}, {"_id": 0}
+        )
+        used = existing.get("used", 0) if existing else 0
+        new_balance = max(total - used, 0)
+        
+        await db.leave_balances.update_one(
+            {"employee_id": employee_id, "leave_type": leave_type},
+            {"$set": {"total": total, "balance": new_balance}},
+            upsert=True
+        )
+    
+    # Update employee record with policy info
+    await db.employees.update_one(
+        {"employee_id": employee_id},
+        {"$set": {"leave_policy_id": policy_id, "leave_policy_name": policy.get("name")}}
+    )
+    
+    # Log the change
+    log_entry = {
+        "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
+        "action": "policy_applied",
+        "employee_id": employee_id,
+        "employee_name": f"{emp.get('first_name','')} {emp.get('last_name','')}",
+        "entity_id": emp.get("entity_id"),
+        "policy_id": policy_id,
+        "policy_name": policy.get("name"),
+        "changed_by": current_user.get("user_id"),
+        "changed_by_name": current_user.get("name", ""),
+        "details": f"Applied policy '{policy.get('name')}' - {policy.get('appointment_type')}",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.leave_policy_logs.insert_one(log_entry)
+    log_entry.pop("_id", None)
+    
+    return {"message": f"Policy '{policy.get('name')}' applied to employee", "log": log_entry}
+
+@router.put("/employees/{employee_id}/leave-balance")
+async def modify_employee_leave_balance(
+    employee_id: str, leave_type: str, new_total: int,
+    reason: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """Modify individual employee's leave balance - HR only"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR can modify leave balances")
+    
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    existing = await db.leave_balances.find_one(
+        {"employee_id": employee_id, "leave_type": leave_type}, {"_id": 0}
+    )
+    old_total = existing.get("total", 0) if existing else 0
+    used = existing.get("used", 0) if existing else 0
+    new_balance = max(new_total - used, 0)
+    
+    await db.leave_balances.update_one(
+        {"employee_id": employee_id, "leave_type": leave_type},
+        {"$set": {"total": new_total, "balance": new_balance}},
+        upsert=True
+    )
+    
+    # Log the change
+    log_entry = {
+        "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
+        "action": "individual_modification",
+        "employee_id": employee_id,
+        "employee_name": f"{emp.get('first_name','')} {emp.get('last_name','')}",
+        "entity_id": emp.get("entity_id"),
+        "leave_type": leave_type,
+        "old_total": old_total,
+        "new_total": new_total,
+        "changed_by": current_user.get("user_id"),
+        "changed_by_name": current_user.get("name", ""),
+        "reason": reason or "",
+        "details": f"{leave_type}: {old_total} -> {new_total}",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.leave_policy_logs.insert_one(log_entry)
+    log_entry.pop("_id", None)
+    
+    return {"message": f"{leave_type} updated: {old_total} -> {new_total}", "log": log_entry}
+
+@router.get("/leave-policy-logs")
+async def get_leave_policy_logs(
+    entity_id: Optional[str] = None, employee_id: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get leave policy change logs - HR and Super Admin"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    query = {}
+    if employee_id:
+        query["employee_id"] = employee_id
+    if entity_id:
+        query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
+        query["entity_id"] = current_user["entity_id"]
+    
+    logs = await db.leave_policy_logs.find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return logs
+
+
+
+@router.delete("/leaves/{leave_id}")
+async def delete_leave_request(leave_id: str, current_user: dict = Depends(get_current_user)):
+    """Delete a leave request. Employee can delete own pending leaves. HR/Admin can delete any."""
+    leave = await db.leave_requests.find_one({"leave_id": leave_id}, {"_id": 0})
+    if not leave:
+        raise HTTPException(status_code=404, detail="Leave request not found")
+
+    user_role = current_user.get("role")
+    if user_role not in ("super_admin", "admin", "hr"):
+        # Employee can only delete their own pending leaves
+        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0, "employee_id": 1})
+        if not emp or emp["employee_id"] != leave.get("employee_id"):
+            raise HTTPException(status_code=403, detail="You can only delete your own leave requests")
+        if leave.get("status") not in ("pending", "pending_l2", "pending_l3"):
+            raise HTTPException(status_code=400, detail="Cannot delete an already processed leave request")
+
+    await db.leave_requests.delete_one({"leave_id": leave_id})
+    await log_audit(current_user, "delete", "leave", leave_id, f"Deleted leave request {leave_id}")
+    return {"message": "Leave request deleted"}
+
