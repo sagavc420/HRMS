@@ -33,6 +33,7 @@ import AdminPanel from './pages/AdminPanel';
 import UserManual from './pages/UserManual';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
+import { InstallAppPrompt } from './components/InstallAppPrompt';
 
 function RoleGuard({ roles, children }) {
   const { user, token } = useAuth();
@@ -102,6 +103,7 @@ function App() {
       <AuthProvider>
         <BrowserRouter>
           <AppRouter />
+          <InstallAppPrompt />
           <Toaster position="top-right" richColors />
         </BrowserRouter>
       </AuthProvider>
