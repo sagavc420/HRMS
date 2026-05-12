@@ -201,8 +201,8 @@ export default function Login() {
         
         <div className="relative z-10 text-white max-w-lg">
           <div className="flex items-center gap-4 mb-8">
-            <div className="w-16 h-16 bg-[#DC2626] rounded-sm flex items-center justify-center">
-              <Building2 className="w-10 h-10 text-white" />
+            <div className="w-16 h-16 bg-white rounded-md flex items-center justify-center p-1.5 shrink-0">
+              <img src="/sgi-logo.jpg" alt="SGI" className="w-full h-full object-contain" />
             </div>
             <div>
               <h1 className="text-4xl font-black tracking-tight">SGI HRMS</h1>
@@ -232,8 +232,8 @@ export default function Login() {
         <div className="w-full max-w-md">
           {/* Mobile Logo */}
           <div className="lg:hidden flex items-center justify-center gap-3 mb-8">
-            <div className="w-12 h-12 bg-[#DC2626] rounded-sm flex items-center justify-center">
-              <Building2 className="w-7 h-7 text-white" />
+            <div className="w-12 h-12 bg-white rounded-md flex items-center justify-center p-1 shrink-0 border border-slate-200 dark:border-slate-700">
+              <img src="/sgi-logo.jpg" alt="SGI" className="w-full h-full object-contain" />
             </div>
             <div>
               <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">SGI HRMS</h1>

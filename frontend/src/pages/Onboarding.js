@@ -179,8 +179,8 @@ export default function Onboarding() {
       <div className="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-4 py-6">
         <div className="max-w-2xl mx-auto text-center">
           <div className="flex items-center justify-center gap-2 mb-2">
-            <div className="w-10 h-10 bg-[#DC2626] rounded-sm flex items-center justify-center">
-              <Building2 className="w-6 h-6 text-white" />
+            <div className="w-10 h-10 bg-white rounded-md flex items-center justify-center p-1 shrink-0 border border-slate-200 dark:border-slate-700">
+              <img src="/sgi-logo.jpg" alt="SGI" className="w-full h-full object-contain" />
             </div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">SGI HRMS</h1>
           </div>

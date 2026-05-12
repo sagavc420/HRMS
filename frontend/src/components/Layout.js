@@ -218,8 +218,8 @@ export default function Layout() {
           {/* Logo */}
           <div className="flex items-center justify-between p-4 border-b border-slate-800">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-[#DC2626] rounded-sm flex items-center justify-center">
-                <Building2 className="w-6 h-6 text-white" />
+              <div className="w-10 h-10 bg-white rounded-md flex items-center justify-center p-1 shrink-0">
+                <img src="/sgi-logo.jpg" alt="SGI" className="w-full h-full object-contain" />
               </div>
               {sidebarOpen && (
                 <div>
