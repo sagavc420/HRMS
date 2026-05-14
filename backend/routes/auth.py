@@ -12,6 +12,7 @@ from auth import get_current_user, require_permission, check_permission, hash_pa
 from config import *
 from models import *
 from helpers.audit import log_audit
+from helpers.lookup import find_employee_by_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -62,7 +63,15 @@ async def register(user_data: UserCreate):
 @router.post("/auth/login", response_model=TokenResponse)
 async def login(credentials: UserLogin):
     import asyncio
-    user = await db.users.find_one({"email": credentials.email}, {"_id": 0})
+    import re
+    # Case-insensitive email match — users often type their email with different casing
+    # than how HR added it (e.g. 'Arjuna.Patil@...' vs 'arjuna.patil@...').
+    raw_email = (credentials.email or "").strip()
+    normalized = raw_email.lower()
+    user = await db.users.find_one(
+        {"email": {"$regex": f"^{re.escape(normalized)}$", "$options": "i"}},
+        {"_id": 0}
+    )
     if not user:
         raise HTTPException(status_code=401, detail="Email or password is incorrect. Please check and try again.")
     
@@ -212,20 +221,17 @@ async def get_my_leave_balance(current_user: dict = Depends(get_current_user)):
 
 @router.get("/me/employee-profile")
 async def get_my_employee_profile(current_user: dict = Depends(get_current_user)):
-    """Get current user's linked employee profile (no employees.view permission needed)"""
-    email = current_user.get("email")
-    emp = await db.employees.find_one({"email": email}, {"_id": 0})
-    if not emp:
-        return None
-    return emp
+    """Get current user's linked employee profile (no employees.view permission needed).
+    Uses case-insensitive email match so 'Arjuna.Patil@...' and 'arjuna.patil@...' both resolve."""
+    return await find_employee_by_email(current_user.get("email"))
+
 
 @router.get("/me/attendance-status")
 async def get_my_attendance_status(current_user: dict = Depends(get_current_user)):
     """Get current user's attendance status for today"""
     from datetime import timedelta as td
     IST = timezone(td(hours=5, minutes=30))
-    email = current_user.get("email")
-    emp = await db.employees.find_one({"email": email}, {"_id": 0})
+    emp = await find_employee_by_email(current_user.get("email"))
     if not emp:
         return {"has_profile": False}
     today = datetime.now(IST).strftime("%Y-%m-%d")
@@ -259,8 +265,7 @@ async def get_my_attendance(
     current_user: dict = Depends(get_current_user)
 ):
     """Get current user's own attendance history (no extra permission needed)."""
-    email = current_user.get("email")
-    emp = await db.employees.find_one({"email": email}, {"_id": 0})
+    emp = await find_employee_by_email(current_user.get("email"))
     if not emp:
         return []
     query = {"employee_id": emp["employee_id"]}
@@ -304,7 +309,13 @@ async def update_my_profile(data: ProfileUpdate, current_user: dict = Depends(ge
         update_emp["department"] = data.department.strip()
     if update_emp and email:
         update_emp["updated_at"] = datetime.now(timezone.utc).isoformat()
-        await db.employees.update_one({"email": email}, {"$set": update_emp})
+        # Match employee email case-insensitively so we update the right record
+        # even if HR stored it with a different case than the user's login email.
+        import re
+        await db.employees.update_one(
+            {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}},
+            {"$set": update_emp}
+        )
 
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
     user["permissions"] = await get_user_permissions(user)

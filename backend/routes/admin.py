@@ -808,16 +808,43 @@ class AdminCreateUser(BaseModel):
 
 @router.post("/admin/create-user")
 async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(get_current_user)):
-    """Super Admin creates a new pre-approved user with any role."""
+    """Super Admin creates (or updates) a pre-approved user with any role.
+    Idempotent: if email already exists, updates password/role/entity rather than erroring.
+    This is critical now that creating an employee auto-creates a user — HR can re-run
+    this to override the auto-generated password with their own."""
     if current_user.get("role") != "super_admin":
         raise HTTPException(status_code=403, detail="Super Admin only")
-    existing = await db.users.find_one({"email": data.email}, {"_id": 0})
+    import re
+    email = (data.email or "").strip().lower()
+    existing = await db.users.find_one(
+        {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}},
+        {"_id": 0}
+    )
     if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
+        # Idempotent update — preserve user_id but refresh credentials & role
+        await db.users.update_one(
+            {"user_id": existing["user_id"]},
+            {"$set": {
+                "email": email,
+                "name": data.name or existing.get("name"),
+                "role": data.role,
+                "entity_id": data.entity_id or "",
+                "department": data.department or "",
+                "password_hash": hash_password(data.password),
+                "is_active": True,
+                "is_approved": True,
+                "approval_status": "approved",
+                "must_change_password": False,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }}
+        )
+        await log_audit(current_user, "update_user", "user", existing["user_id"], f"Reset credentials for: {email} with role {data.role}")
+        return {"message": f"User {email} updated successfully", "user_id": existing["user_id"], "updated": True}
+
     user_id = f"user_{uuid.uuid4().hex[:12]}"
     new_user = {
         "user_id": user_id,
-        "email": data.email,
+        "email": email,
         "name": data.name,
         "role": data.role,
         "entity_id": data.entity_id or "",
@@ -831,8 +858,8 @@ async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(new_user)
-    await log_audit(current_user, "create_user", "user", user_id, f"Created user: {data.email} with role {data.role}")
-    return {"message": f"User {data.email} created successfully", "user_id": user_id}
+    await log_audit(current_user, "create_user", "user", user_id, f"Created user: {email} with role {data.role}")
+    return {"message": f"User {email} created successfully", "user_id": user_id}
 
 
 @router.post("/admin/bulk-create-employee-accounts")
@@ -844,15 +871,30 @@ async def bulk_create_employee_accounts(current_user: dict = Depends(get_current
     employees = await db.employees.find({"is_active": True}, {"_id": 0}).to_list(5000)
     results = {"created": 0, "skipped": 0, "errors": [], "accounts": []}
 
+    import re
     for emp in employees:
-        email = emp.get("email", "").strip()
-        if not email:
+        raw_email = emp.get("email", "").strip()
+        if not raw_email:
             results["errors"].append(f"{emp['employee_id']}: No email address")
             continue
+        # Always store user email in canonical lowercase to prevent case-mismatch bugs
+        email = raw_email.lower()
+        # Also normalize the employee record if it stored mixed case
+        if raw_email != email:
+            await db.employees.update_one(
+                {"employee_id": emp["employee_id"]},
+                {"$set": {"email": email}}
+            )
 
-        # Check if user account already exists for this email
-        existing_user = await db.users.find_one({"email": email}, {"_id": 0})
+        # Case-insensitive existence check
+        existing_user = await db.users.find_one(
+            {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}},
+            {"_id": 0}
+        )
         if existing_user:
+            # Normalize user email to lowercase too
+            if existing_user.get("email") != email:
+                await db.users.update_one({"user_id": existing_user["user_id"]}, {"$set": {"email": email}})
             # Link user_id to employee if not already linked
             if not emp.get("user_id"):
                 await db.employees.update_one(

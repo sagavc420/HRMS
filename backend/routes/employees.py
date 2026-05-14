@@ -15,6 +15,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from helpers.lookup import find_employee_by_email
 from config import *
 from models import *
 from helpers.audit import log_audit
@@ -30,8 +31,61 @@ async def create_employee(emp_data: EmployeeCreate, current_user: dict = Depends
     emp_dict = emp.model_dump()
     emp_dict["created_at"] = emp_dict["created_at"].isoformat()
     emp_dict["updated_at"] = emp_dict["updated_at"].isoformat()
+    # Normalize email to lowercase so login matching never breaks on case mismatch
+    if emp_dict.get("email"):
+        emp_dict["email"] = emp_dict["email"].strip().lower()
     await db.employees.insert_one(emp_dict)
-    
+
+    # ---- Auto-create linked user account ----
+    # When HR adds a new employee with an email, automatically create a matching
+    # login account so the employee can immediately use the app. Without this,
+    # users see "Your account is not linked to an employee profile" after their
+    # first login because no user record exists at all.
+    default_password = None
+    auto_user_created = False
+    auto_user_skipped_reason = None
+    if emp_dict.get("email"):
+        login_email = emp_dict["email"]
+        existing_user = await db.users.find_one(
+            {"email": {"$regex": f"^{login_email}$", "$options": "i"}},
+            {"_id": 0}
+        )
+        if existing_user:
+            # Link user_id to the new employee record
+            await db.employees.update_one(
+                {"employee_id": emp.employee_id},
+                {"$set": {"user_id": existing_user["user_id"]}}
+            )
+            auto_user_skipped_reason = "user_already_exists"
+        else:
+            # Default password = first 4 chars of first_name (lowercase) + last 4 of employee_id
+            first_name = (emp_dict.get("first_name") or "emp").strip()
+            default_password = (first_name[:4].lower() + emp.employee_id[-4:]).replace(" ", "")
+            if len(default_password) < 4:
+                default_password = "emp" + emp.employee_id[-4:]
+            user_id = f"user_{uuid.uuid4().hex[:12]}"
+            await db.users.insert_one({
+                "user_id": user_id,
+                "email": login_email,
+                "name": f"{emp_dict.get('first_name','')} {emp_dict.get('last_name','')}".strip(),
+                "role": "employee",
+                "entity_id": emp_dict.get("entity_id", ""),
+                "department": emp_dict.get("department", ""),
+                "password_hash": hash_password(default_password),
+                "is_active": True,
+                "is_approved": True,
+                "approval_status": "approved",
+                "must_change_password": True,
+                "custom_permissions": [],
+                "revoked_permissions": [],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+            await db.employees.update_one(
+                {"employee_id": emp.employee_id},
+                {"$set": {"user_id": user_id}}
+            )
+            auto_user_created = True
+
     # Initialize leave balances
     leave_balances = []
     for leave_type in LEAVE_TYPES:
@@ -45,8 +99,21 @@ async def create_employee(emp_data: EmployeeCreate, current_user: dict = Depends
         leave_balances.append(balance)
     await db.leave_balances.insert_many(leave_balances)
     
-    await log_audit(current_user, "create", "employee", emp.employee_id, f"Created employee: {emp.first_name} {emp.last_name} ({emp.email})")
-    return emp
+    await log_audit(current_user, "create", "employee", emp.employee_id,
+                    f"Created employee: {emp.first_name} {emp.last_name} ({emp.email}); auto_user_created={auto_user_created}")
+
+    # Echo back the auto-credentials so HR sees them in the UI without an extra step
+    result = dict(emp_dict)  # use the normalized email-storing dict, not the original Pydantic model
+    # Strip Mongo-internal field if present
+    result.pop("_id", None)
+    if auto_user_created and default_password:
+        result["auto_user_created"] = True
+        result["default_password"] = default_password
+        result["login_email"] = emp_dict["email"]
+    elif auto_user_skipped_reason:
+        result["auto_user_created"] = False
+        result["auto_user_skipped_reason"] = auto_user_skipped_reason
+    return result
 
 @router.get("/employees")
 async def get_employees(
@@ -359,7 +426,7 @@ async def upload_employee_photo(employee_id: str, file: UploadFile = File(...), 
     """Upload employee profile photo - employees can upload their own"""
     user_role = current_user.get("role")
     if user_role == "employee":
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != employee_id:
             raise HTTPException(status_code=403, detail="Can only upload your own photo")
     elif user_role not in ["hr", "admin", "super_admin", "finance", "principal", "hod"]:
@@ -418,7 +485,7 @@ async def upload_user_photo(file: UploadFile = File(...), current_user: dict = D
     await db.users.update_one({"user_id": user_id}, {"$set": {"profile_picture": photo_url}})
     
     # Also update employee record if exists
-    emp = await db.employees.find_one({"email": current_user.get("email")}, {"_id": 0})
+    emp = await find_employee_by_email(current_user.get("email"))
     if emp:
         emp_photo_url = f"/api/employees/{emp['employee_id']}/photo"
         # Copy file for employee path too

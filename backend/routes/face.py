@@ -8,6 +8,7 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission
+from helpers.lookup import find_employee_by_email
 from helpers.audit import log_audit
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ async def register_face(data: FaceRegisterRequest, current_user: dict = Depends(
 
     if not is_hr:
         # Employee self-registration: must match their own profile
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != data.employee_id:
             raise HTTPException(status_code=403, detail="You can only register your own face")
 
@@ -313,7 +314,7 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
     """Combined face + geo-fence check-in/out with timing rules."""
     employee = await db.employees.find_one({"user_id": current_user["user_id"]}, {"_id": 0})
     if not employee:
-        employee = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        employee = await find_employee_by_email(current_user.get("email"))
     if not employee:
         raise HTTPException(status_code=404, detail="Employee profile not found. Please contact HR to link your account.")
 

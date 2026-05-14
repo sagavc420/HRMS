@@ -11,6 +11,7 @@ from helpers.pdf import generate_salary_slip_pdf
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from helpers.lookup import find_employee_by_email
 from config import *
 from models import *
 from helpers.audit import log_audit
@@ -100,14 +101,14 @@ async def get_payroll_records(
     # Role-based filtering for payroll
     if user_role in ["employee", "hod", "principal", "dean"]:
         # These roles can only see their own payroll
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if emp:
             query["employee_id"] = emp["employee_id"]
         else:
             return []
     elif not await check_permission(current_user, "payroll.view_all"):
         # Other roles without view_all permission see only their own
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if emp:
             query["employee_id"] = emp["employee_id"]
     
@@ -247,7 +248,7 @@ async def download_salary_slip(payroll_id: str, current_user: dict = Depends(req
     
     # Check permission - employees can only download their own slips
     if current_user.get("role") == "employee":
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != payroll["employee_id"]:
             raise HTTPException(status_code=403, detail="Cannot access this salary slip")
     
@@ -364,7 +365,7 @@ async def get_salary_history(employee_id: str, current_user: dict = Depends(get_
     
     # Check access
     if user_role == "employee":
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != employee_id:
             raise HTTPException(status_code=403, detail="Access denied")
     elif user_role not in ["hr", "admin", "super_admin", "finance"]:
@@ -404,7 +405,7 @@ async def generate_form16(employee_id: str, financial_year: str, current_user: d
     
     # Check access
     if user_role == "employee":
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != employee_id:
             raise HTTPException(status_code=403, detail="Access denied")
     elif user_role not in ["hr", "admin", "super_admin", "finance"]:
@@ -530,7 +531,7 @@ async def get_pf_statement(employee_id: str, financial_year: Optional[str] = Non
     
     # Check access
     if user_role == "employee":
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != employee_id:
             raise HTTPException(status_code=403, detail="Access denied")
     elif user_role not in ["hr", "admin", "super_admin", "finance"]:
@@ -591,7 +592,7 @@ async def get_esi_statement(employee_id: str, financial_year: Optional[str] = No
     
     # Check access
     if user_role == "employee":
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != employee_id:
             raise HTTPException(status_code=403, detail="Access denied")
     elif user_role not in ["hr", "admin", "super_admin", "finance"]:

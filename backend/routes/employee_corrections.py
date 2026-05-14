@@ -16,6 +16,7 @@ import logging
 
 from database import db
 from auth import get_current_user
+from helpers.lookup import find_employee_by_email
 from helpers.audit import log_audit
 from helpers.email import send_email_notification
 
@@ -50,7 +51,7 @@ async def submit_correction_request(request: Request, current_user: dict = Depen
     if not reason or len(reason) < 5:
         raise HTTPException(status_code=400, detail="Please provide a brief reason (at least 5 characters)")
 
-    emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+    emp = await find_employee_by_email(current_user.get("email"))
     if not emp:
         raise HTTPException(status_code=404, detail="Employee profile not found for current user")
 
@@ -108,7 +109,7 @@ async def list_correction_requests(
         query["entity_id"] = current_user.get("entity_id")
     else:
         # Employee — only own
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp:
             return []
         query["employee_id"] = emp["employee_id"]
@@ -120,7 +121,7 @@ async def list_correction_requests(
 @router.get("/me/corrections")
 async def my_corrections(current_user: dict = Depends(get_current_user)):
     """Employee — list own correction requests."""
-    emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+    emp = await find_employee_by_email(current_user.get("email"))
     if not emp:
         return []
     items = await db.employee_corrections.find(
@@ -278,7 +279,7 @@ async def delete_correction(correction_id: str, current_user: dict = Depends(get
     role = current_user.get("role")
     if role not in ("super_admin", "admin"):
         # Allow employee to withdraw own pending
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != correction["employee_id"]:
             raise HTTPException(status_code=403, detail="You cannot delete this correction request")
         if correction["status"] != "pending":

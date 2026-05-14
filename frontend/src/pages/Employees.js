@@ -143,7 +143,16 @@ export default function Employees() {
       });
       
       if (response.ok) {
-        toast.success('Employee added successfully');
+        const data = await response.json().catch(() => ({}));
+        if (data.auto_user_created && data.default_password) {
+          // Show credentials prominently so HR can share with the employee
+          toast.success(
+            `Employee added! Login: ${data.login_email} · Temp password: ${data.default_password} (must change on first login)`,
+            { duration: 15000 }
+          );
+        } else {
+          toast.success('Employee added successfully');
+        }
         setIsDialogOpen(false);
         setFormData(defaultFormData);
         fetchEmployees();

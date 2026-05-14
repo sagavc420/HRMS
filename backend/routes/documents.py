@@ -8,6 +8,7 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from helpers.lookup import find_employee_by_email
 from config import *
 from models import *
 
@@ -25,7 +26,7 @@ async def get_document_categories():
 async def upload_document(doc_data: DocumentUpload, current_user: dict = Depends(get_current_user)):
     """Upload a document for the current employee"""
     # Find the employee record for the current user
-    employee = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+    employee = await find_employee_by_email(current_user.get("email"))
     if not employee:
         raise HTTPException(status_code=404, detail="Employee record not found. Please contact HR.")
     
@@ -75,7 +76,7 @@ async def get_documents(employee_id: Optional[str] = None, current_user: dict = 
     
     if user_role == "employee":
         # Employees can only see their own documents
-        employee = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        employee = await find_employee_by_email(current_user.get("email"))
         if not employee:
             return []
         query["employee_id"] = employee["employee_id"]
@@ -124,7 +125,7 @@ async def get_document(document_id: str, current_user: dict = Depends(get_curren
     user_department = current_user.get("department")
     
     if user_role == "employee":
-        employee = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        employee = await find_employee_by_email(current_user.get("email"))
         if not employee or document["employee_id"] != employee["employee_id"]:
             raise HTTPException(status_code=403, detail="Access denied")
     elif user_role == "hod":
@@ -151,7 +152,7 @@ async def delete_document(document_id: str, current_user: dict = Depends(get_cur
     
     # Check if user can delete
     if user_role == "employee":
-        employee = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        employee = await find_employee_by_email(current_user.get("email"))
         if not employee or document["employee_id"] != employee["employee_id"]:
             raise HTTPException(status_code=403, detail="Access denied - you can only delete your own documents")
     elif user_role not in ["hr", "admin", "super_admin"]:
@@ -197,7 +198,7 @@ async def get_employee_documents(employee_id: str, current_user: dict = Depends(
     
     # Access check
     if user_role == "employee":
-        my_emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        my_emp = await find_employee_by_email(current_user.get("email"))
         if not my_emp or my_emp["employee_id"] != employee_id:
             raise HTTPException(status_code=403, detail="Access denied")
     elif user_role == "hod":

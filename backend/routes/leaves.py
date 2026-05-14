@@ -9,6 +9,7 @@ from helpers.email import send_email_notification, get_leave_email_html, get_app
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from helpers.lookup import find_employee_by_email
 from config import *
 from models import *
 from helpers.audit import log_audit
@@ -307,7 +308,7 @@ async def get_leave_requests(
     # Role-based filtering
     if user_role == "employee":
         # Employees only see their own leaves
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if emp:
             query["employee_id"] = emp["employee_id"]
         else:
@@ -322,7 +323,7 @@ async def get_leave_requests(
             ).to_list(1000)
             emp_ids = [e["employee_id"] for e in dept_employees]
             # Also include HOD's own leaves (by email lookup)
-            own_emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+            own_emp = await find_employee_by_email(current_user.get("email"))
             if own_emp and own_emp["employee_id"] not in emp_ids:
                 emp_ids.append(own_emp["employee_id"])
             query["employee_id"] = {"$in": emp_ids}
@@ -442,7 +443,7 @@ async def leave_analytics(
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
     elif user_role == "employee":
-        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        emp = await find_employee_by_email(current_user.get("email"))
         if not emp:
             return {"total": 0, "by_status": {}, "by_type": {}, "by_department": [], "by_month": [], "approved_days": 0}
         query["employee_id"] = emp["employee_id"]
