@@ -8,6 +8,7 @@ import { Label } from '../components/ui/label';
 import { Badge } from '../components/ui/badge';
 import { Textarea } from '../components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { CorrectionRequestsAdmin } from '../components/CorrectionRequestsAdmin';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
@@ -1042,12 +1043,15 @@ export default function AdminPanel() {
 
       <Tabs defaultValue="users" className="w-full">
         <div className="overflow-x-auto">
-        <TabsList className="grid w-full min-w-[500px] md:min-w-0 grid-cols-5">
+        <TabsList className="grid w-full min-w-[600px] md:min-w-0 grid-cols-6">
           <TabsTrigger value="users" data-testid="tab-users" className="flex items-center gap-1.5">
             <Users className="w-4 h-4" /> Users
           </TabsTrigger>
           <TabsTrigger value="face" data-testid="tab-face" className="flex items-center gap-1.5">
             <Camera className="w-4 h-4" /> Face ID
+          </TabsTrigger>
+          <TabsTrigger value="corrections" data-testid="tab-corrections" className="flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4" /> Corrections
           </TabsTrigger>
           <TabsTrigger value="institutes" data-testid="tab-institutes" className="flex items-center gap-1.5">
             <Building2 className="w-4 h-4" /> Institutes
@@ -1063,6 +1067,7 @@ export default function AdminPanel() {
 
         <TabsContent value="users" className="mt-6"><UserManagement /></TabsContent>
         <TabsContent value="face" className="mt-6"><FaceRegistrationManagement /></TabsContent>
+        <TabsContent value="corrections" className="mt-6"><CorrectionRequestsAdmin isSuperAdmin={true} /></TabsContent>
         <TabsContent value="institutes" className="mt-6"><InstituteManagement /></TabsContent>
         <TabsContent value="records" className="mt-6"><RecordsBrowser /></TabsContent>
         <TabsContent value="data" className="mt-6"><DataManagement /></TabsContent>

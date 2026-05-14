@@ -97,6 +97,20 @@ DEFAULT_ROLES = {
             "settings.view"
         ]
     },
+    "finance_head": {
+        "name": "Finance Head",
+        "description": "Finance Head - full control over payroll module (CRUD + bulk + delete) across all entities + read-only reports",
+        "is_system_role": True,
+        "permissions": [
+            "employees.view", "employees.view_salary",
+            "attendance.view",
+            "leaves.view",
+            "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
+            "payroll.edit", "payroll.delete", "payroll.bulk",
+            "reports.view",
+            "settings.view"
+        ]
+    },
     "finance": {
         "name": "Finance Manager",
         "description": "Finance department - payroll and financial reports",

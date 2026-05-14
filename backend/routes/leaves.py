@@ -293,6 +293,10 @@ async def create_leave_request(leave_data: LeaveRequestCreate, current_user: dic
 async def get_leave_requests(
     employee_id: Optional[str] = None,
     entity_id: Optional[str] = None,
+    department: Optional[str] = None,
+    leave_type: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     status: Optional[str] = None,
     pending_approval: Optional[bool] = None,
     current_user: dict = Depends(require_permission("leaves.view"))
@@ -324,11 +328,15 @@ async def get_leave_requests(
             query["employee_id"] = {"$in": emp_ids}
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
-    elif user_role in ["principal", "dean"]:
-        # Principal sees all leaves in their entity
+    elif user_role in ["principal", "dean", "director"]:
+        # Principal/Director sees all leaves in their entity
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
-    elif user_role not in ["super_admin", "admin", "hr"]:
+    elif user_role == "hr":
+        # HR sees all leaves in their entity (institute) only
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    elif user_role not in ["super_admin", "admin"]:
         # Other roles see only their entity
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
@@ -340,6 +348,30 @@ async def get_leave_requests(
         query["entity_id"] = entity_id
     elif current_user.get("entity_id") and "entity_id" not in query and user_role != "super_admin":
         query["entity_id"] = current_user["entity_id"]
+
+    # Department filter — translate to employee_ids list (so we can union with existing $in if any)
+    if department and user_role != "hod":  # HOD already scoped by dept
+        dept_emp_query = {"department": department}
+        if query.get("entity_id"):
+            dept_emp_query["entity_id"] = query["entity_id"]
+        dept_emps = await db.employees.find(dept_emp_query, {"employee_id": 1, "_id": 0}).to_list(5000)
+        dept_emp_ids = [e["employee_id"] for e in dept_emps]
+        if "employee_id" in query:
+            existing = query["employee_id"]
+            if isinstance(existing, dict) and "$in" in existing:
+                query["employee_id"] = {"$in": list(set(existing["$in"]) & set(dept_emp_ids))}
+            elif isinstance(existing, str):
+                if existing not in dept_emp_ids:
+                    return []
+        else:
+            query["employee_id"] = {"$in": dept_emp_ids}
+
+    if leave_type:
+        query["leave_type"] = leave_type
+    if start_date and end_date:
+        # Overlap match: leave.start_date <= filter.end_date AND leave.end_date >= filter.start_date
+        query["start_date"] = {"$lte": end_date}
+        query["end_date"] = {"$gte": start_date}
     if status:
         query["status"] = status
     
@@ -357,6 +389,113 @@ async def get_leave_requests(
     
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(1000)
     return leaves
+
+
+@router.put("/leaves/{leave_id}")
+async def update_leave_request(leave_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """HR / Super Admin can edit an existing leave record (correct dates, type, reason, status).
+    Other roles cannot edit."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr"):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can edit existing leave records")
+
+    body = await request.json()
+    allowed_fields = {"start_date", "end_date", "leave_type", "reason", "status",
+                      "total_days", "current_approval_level", "remarks"}
+    updates = {k: v for k, v in body.items() if k in allowed_fields}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No editable fields provided")
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    updates["last_edited_by"] = current_user.get("user_id")
+
+    result = await db.leave_requests.update_one({"leave_id": leave_id}, {"$set": updates})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Leave record not found")
+
+    await log_audit(current_user, "leave_edit", "leave", leave_id,
+                    f"Edited leave record {leave_id}: {', '.join(updates.keys())}")
+    leave = await db.leave_requests.find_one({"leave_id": leave_id}, {"_id": 0})
+    return leave
+
+
+@router.get("/leaves/analytics")
+async def leave_analytics(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    entity_id: Optional[str] = None,
+    department: Optional[str] = None,
+    current_user: dict = Depends(require_permission("leaves.view"))
+):
+    """Leave analytics — counts, breakdowns by department / leave type / month.
+    Respects the same role scoping as /api/leaves."""
+    user_role = current_user.get("role")
+    query: Dict[str, Any] = {}
+
+    # Apply scope per role (same logic as get_leave_requests)
+    if user_role == "hod":
+        dept_emps = await db.employees.find(
+            {"department": current_user.get("department"), "entity_id": current_user.get("entity_id")},
+            {"employee_id": 1, "_id": 0}
+        ).to_list(5000)
+        query["employee_id"] = {"$in": [e["employee_id"] for e in dept_emps]}
+        query["entity_id"] = current_user.get("entity_id")
+    elif user_role in ("hr", "principal", "dean", "director"):
+        if current_user.get("entity_id"):
+            query["entity_id"] = current_user["entity_id"]
+    elif user_role == "employee":
+        emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0})
+        if not emp:
+            return {"total": 0, "by_status": {}, "by_type": {}, "by_department": [], "by_month": [], "approved_days": 0}
+        query["employee_id"] = emp["employee_id"]
+
+    if entity_id and user_role == "super_admin":
+        query["entity_id"] = entity_id
+    if department and user_role != "hod":
+        dept_emps = await db.employees.find({"department": department}, {"employee_id": 1, "_id": 0}).to_list(5000)
+        dept_ids = [e["employee_id"] for e in dept_emps]
+        if "employee_id" in query and isinstance(query["employee_id"], dict):
+            query["employee_id"]["$in"] = list(set(query["employee_id"]["$in"]) & set(dept_ids))
+        else:
+            query["employee_id"] = {"$in": dept_ids}
+    if start_date and end_date:
+        query["start_date"] = {"$lte": end_date}
+        query["end_date"] = {"$gte": start_date}
+
+    leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(10000)
+
+    by_status: Dict[str, int] = {}
+    by_type: Dict[str, int] = {}
+    dept_counts: Dict[str, int] = {}
+    month_counts: Dict[str, int] = {}
+    approved_days = 0.0
+    for lv in leaves:
+        st = lv.get("status", "unknown")
+        by_status[st] = by_status.get(st, 0) + 1
+        lt = lv.get("leave_type", "unknown")
+        by_type[lt] = by_type.get(lt, 0) + 1
+        if lv.get("status") == "approved":
+            approved_days += float(lv.get("total_days") or 0)
+        # Month bucket from start_date "YYYY-MM-DD"
+        sd = lv.get("start_date") or ""
+        if len(sd) >= 7:
+            month_counts[sd[:7]] = month_counts.get(sd[:7], 0) + 1
+
+    # Resolve departments by joining employees
+    emp_ids = list({lv.get("employee_id") for lv in leaves if lv.get("employee_id")})
+    if emp_ids:
+        emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0, "employee_id": 1, "department": 1}).to_list(10000)
+        dept_map = {e["employee_id"]: (e.get("department") or "Unknown") for e in emps}
+        for lv in leaves:
+            d = dept_map.get(lv.get("employee_id"), "Unknown")
+            dept_counts[d] = dept_counts.get(d, 0) + 1
+
+    return {
+        "total": len(leaves),
+        "approved_days": round(approved_days, 1),
+        "by_status": by_status,
+        "by_type": by_type,
+        "by_department": [{"department": k, "count": v} for k, v in sorted(dept_counts.items(), key=lambda x: -x[1])],
+        "by_month": [{"month": k, "count": v} for k, v in sorted(month_counts.items())]
+    }
 
 @router.get("/leaves/my-approvals")
 async def get_my_pending_approvals(current_user: dict = Depends(get_current_user)):

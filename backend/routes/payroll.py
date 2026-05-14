@@ -134,7 +134,7 @@ async def approve_payroll(payroll_id: str, current_user: dict = Depends(require_
 @router.put("/payroll/{payroll_id}")
 async def update_payroll_record(payroll_id: str, request: Request, current_user: dict = Depends(get_current_user)):
     """Update/modify a payroll record (HR/Admin/Finance only)."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr", "finance"):
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "finance", "finance_head"):
         raise HTTPException(status_code=403, detail="Only HR/Admin/Finance can modify payroll records")
     
     body = await request.json()
@@ -1027,7 +1027,7 @@ async def download_custom_report(
 @router.delete("/payroll/{payroll_id}")
 async def delete_payroll_record(payroll_id: str, current_user: dict = Depends(get_current_user)):
     """Delete a payroll/salary slip record (HR/Admin/Finance only)."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr", "finance"):
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "finance", "finance_head"):
         raise HTTPException(status_code=403, detail="Only HR/Admin/Finance can delete payroll records")
     # Primary collection used by generate/get/update is db.payroll
     result = await db.payroll.delete_one({"payroll_id": payroll_id})

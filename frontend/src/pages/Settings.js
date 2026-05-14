@@ -9,6 +9,7 @@ import { Switch } from '../components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { FaceRegistrationPanel } from '../components/FaceAttendance';
+import { ProfileCorrections } from '../components/ProfileCorrections';
 import { Badge } from '../components/ui/badge';
 import {
   User, Lock, Bell, Palette, Shield, Database, Save, Upload
@@ -259,6 +260,11 @@ export default function Settings() {
                 </form>
               </CardContent>
             </Card>
+          </div>
+
+          {/* Profile correction request panel (employee self-service) */}
+          <div className="mt-6">
+            <ProfileCorrections />
           </div>
         </TabsContent>
 

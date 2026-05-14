@@ -28,6 +28,7 @@ from routes.salary_revision import router as salary_revision_router
 from routes.essl import router as essl_router
 from routes.user_manual import router as user_manual_router
 from routes.face import router as face_router
+from routes.employee_corrections import router as employee_corrections_router
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -60,6 +61,7 @@ api_router.include_router(salary_revision_router)
 api_router.include_router(essl_router)
 api_router.include_router(user_manual_router)
 api_router.include_router(face_router)
+api_router.include_router(employee_corrections_router)
 
 app.include_router(api_router)
 

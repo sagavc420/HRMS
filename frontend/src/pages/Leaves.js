@@ -59,6 +59,11 @@ export default function Leaves() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [departmentFilter, setDepartmentFilter] = useState('all');
+  const [leaveTypeFilter, setLeaveTypeFilter] = useState('all');
+  const [dateRange, setDateRange] = useState({ start: '', end: '' });
+  const [analytics, setAnalytics] = useState(null);
+  const [editingLeave, setEditingLeave] = useState(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('all');
   const [formData, setFormData] = useState({
@@ -72,6 +77,19 @@ export default function Leaves() {
   const [myProfile, setMyProfile] = useState(null);
 
   const isEmployee = user?.role === 'employee';
+  const canEdit = ['super_admin', 'admin', 'hr'].includes(user?.role);
+
+  // Compute department list from loaded employee data
+  const departmentOptions = React.useMemo(() => {
+    const set = new Set();
+    employees.forEach((e) => { if (e.department) set.add(e.department); });
+    return Array.from(set).sort();
+  }, [employees]);
+
+  const getEmployeeDept = (empId) => {
+    const e = employees.find((x) => x.employee_id === empId);
+    return e?.department || '';
+  };
 
   useEffect(() => {
     fetchData();
@@ -242,8 +260,63 @@ export default function Leaves() {
     const matchesSearch = empName.includes(searchTerm.toLowerCase()) || 
                           leave.employee_id.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesStatus = statusFilter === 'all' || leave.status === statusFilter;
-    return matchesSearch && matchesStatus;
+    const matchesDept = departmentFilter === 'all' || getEmployeeDept(leave.employee_id) === departmentFilter;
+    const matchesType = leaveTypeFilter === 'all' || leave.leave_type === leaveTypeFilter;
+    let matchesDate = true;
+    if (dateRange.start && dateRange.end) {
+      // overlap: leave.start_date <= filter.end AND leave.end_date >= filter.start
+      matchesDate = (leave.start_date <= dateRange.end) && (leave.end_date >= dateRange.start);
+    }
+    return matchesSearch && matchesStatus && matchesDept && matchesType && matchesDate;
   });
+
+  const fetchAnalytics = async () => {
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const params = new URLSearchParams();
+      if (dateRange.start && dateRange.end) {
+        params.set('start_date', dateRange.start);
+        params.set('end_date', dateRange.end);
+      }
+      if (departmentFilter !== 'all') params.set('department', departmentFilter);
+      if (selectedEntity?.entity_id) params.set('entity_id', selectedEntity.entity_id);
+      const res = await fetch(`${API_URL}/api/leaves/analytics?${params.toString()}`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (res.ok) setAnalytics(await res.json());
+    } catch (e) { /* ignore */ }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'analytics') fetchAnalytics();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, dateRange, departmentFilter, selectedEntity]);
+
+  const handleEditLeave = async (e) => {
+    e.preventDefault();
+    if (!editingLeave) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/leaves/${editingLeave.leave_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        credentials: 'include',
+        body: JSON.stringify({
+          start_date: editingLeave.start_date,
+          end_date: editingLeave.end_date,
+          leave_type: editingLeave.leave_type,
+          reason: editingLeave.reason,
+          status: editingLeave.status,
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Update failed');
+      toast.success('Leave record updated');
+      setEditingLeave(null);
+      fetchData();
+    } catch (err) { toast.error(err.message); }
+  };
 
   const pendingCount = leaveRequests.filter(l => ['pending', 'pending_l2', 'pending_l3'].includes(l.status)).length;
   const approvedCount = leaveRequests.filter(l => l.status === 'approved').length;
@@ -486,13 +559,18 @@ export default function Leaves() {
 
       {/* Tabs for different views */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className={`grid w-full ${isEmployee ? 'grid-cols-1' : 'grid-cols-2'} mb-4`}>
+        <TabsList className={`grid w-full ${isEmployee ? 'grid-cols-1' : 'grid-cols-3'} mb-4`}>
           <TabsTrigger value="all" data-testid="tab-all-leaves">
             {isEmployee ? 'My Leave Requests' : 'All Leave Requests'}
           </TabsTrigger>
           {!isEmployee && (
             <TabsTrigger value="pending" data-testid="tab-pending-approvals">
               Pending My Approval ({myApprovals.length})
+            </TabsTrigger>
+          )}
+          {!isEmployee && (
+            <TabsTrigger value="analytics" data-testid="tab-leave-analytics">
+              Reports & Analytics
             </TabsTrigger>
           )}
         </TabsList>
@@ -572,19 +650,19 @@ export default function Leaves() {
                   <FileText className="w-5 h-5 text-[#DC2626]" />
                   All Leave Requests
                 </CardTitle>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                     <Input
                       placeholder="Search..."
-                      className="pl-10 w-[200px]"
+                      className="pl-10 w-[180px]"
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
                       data-testid="leave-search"
                     />
                   </div>
                   <Select value={statusFilter} onValueChange={setStatusFilter}>
-                    <SelectTrigger className="w-[180px]" data-testid="leave-status-filter">
+                    <SelectTrigger className="w-[150px]" data-testid="leave-status-filter">
                       <Filter className="w-4 h-4 mr-2" />
                       <SelectValue />
                     </SelectTrigger>
@@ -597,6 +675,28 @@ export default function Leaves() {
                       <SelectItem value="rejected">Rejected</SelectItem>
                     </SelectContent>
                   </Select>
+                  {!isEmployee && departmentOptions.length > 0 && (
+                    <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+                      <SelectTrigger className="w-[160px]" data-testid="leave-department-filter">
+                        <SelectValue placeholder="All Departments" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Departments</SelectItem>
+                        {departmentOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  <Select value={leaveTypeFilter} onValueChange={setLeaveTypeFilter}>
+                    <SelectTrigger className="w-[150px]" data-testid="leave-type-filter">
+                      <SelectValue placeholder="All Types" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Types</SelectItem>
+                      {LEAVE_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <Input type="date" value={dateRange.start} onChange={(e) => setDateRange({ ...dateRange, start: e.target.value })} className="w-[150px]" data-testid="leave-date-start" />
+                  <Input type="date" value={dateRange.end} onChange={(e) => setDateRange({ ...dateRange, end: e.target.value })} className="w-[150px]" data-testid="leave-date-end" />
                 </div>
               </div>
             </CardHeader>
@@ -693,6 +793,18 @@ export default function Leaves() {
                                     </Button>
                                   </>
                                 )}
+                                {canEdit && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="text-blue-600 hover:bg-blue-50"
+                                    onClick={() => setEditingLeave({ ...leave })}
+                                    data-testid={`edit-leave-${leave.leave_id}`}
+                                    title="Edit leave record"
+                                  >
+                                    <FileText className="w-4 h-4" />
+                                  </Button>
+                                )}
                                 <Button
                                   size="sm"
                                   variant="ghost"
@@ -714,7 +826,185 @@ export default function Leaves() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {/* Reports & Analytics Tab */}
+        {!isEmployee && (
+        <TabsContent value="analytics">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <CardTitle className="flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-[#DC2626]" />
+                  Leave Reports & Analytics
+                </CardTitle>
+                <div className="flex flex-wrap gap-2">
+                  <Input type="date" value={dateRange.start} onChange={(e) => setDateRange({ ...dateRange, start: e.target.value })} className="w-[150px]" data-testid="analytics-date-start" />
+                  <Input type="date" value={dateRange.end} onChange={(e) => setDateRange({ ...dateRange, end: e.target.value })} className="w-[150px]" data-testid="analytics-date-end" />
+                  {departmentOptions.length > 0 && (
+                    <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+                      <SelectTrigger className="w-[160px]" data-testid="analytics-dept-filter"><SelectValue placeholder="All Departments" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Departments</SelectItem>
+                        {departmentOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  <div className="flex gap-1">
+                    <Button size="sm" variant="outline" onClick={() => {
+                      const today = new Date();
+                      const start = new Date(today.getFullYear(), today.getMonth(), 1);
+                      setDateRange({ start: start.toISOString().slice(0,10), end: today.toISOString().slice(0,10) });
+                    }} data-testid="preset-this-month">This Month</Button>
+                    <Button size="sm" variant="outline" onClick={() => {
+                      const today = new Date();
+                      const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+                      const end = new Date(today.getFullYear(), today.getMonth(), 0);
+                      setDateRange({ start: start.toISOString().slice(0,10), end: end.toISOString().slice(0,10) });
+                    }} data-testid="preset-last-month">Last Month</Button>
+                    <Button size="sm" variant="outline" onClick={() => {
+                      const today = new Date();
+                      const start = new Date(today.getFullYear(), 0, 1);
+                      setDateRange({ start: start.toISOString().slice(0,10), end: today.toISOString().slice(0,10) });
+                    }} data-testid="preset-this-year">This Year</Button>
+                  </div>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {!analytics ? (
+                <p className="text-sm text-slate-400 py-6 text-center">Loading analytics…</p>
+              ) : analytics.total === 0 ? (
+                <p className="text-sm text-slate-400 py-6 text-center">No leave records match the selected filters.</p>
+              ) : (
+                <div className="space-y-6">
+                  {/* KPI cards */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <Card><CardContent className="p-4"><p className="text-xs text-slate-500">Total Requests</p><p className="text-2xl font-bold text-slate-900 dark:text-white">{analytics.total}</p></CardContent></Card>
+                    <Card><CardContent className="p-4"><p className="text-xs text-slate-500">Approved Days</p><p className="text-2xl font-bold text-green-600">{analytics.approved_days}</p></CardContent></Card>
+                    <Card><CardContent className="p-4"><p className="text-xs text-slate-500">Pending</p><p className="text-2xl font-bold text-amber-600">{(analytics.by_status.pending || 0) + (analytics.by_status.pending_l2 || 0) + (analytics.by_status.pending_l3 || 0)}</p></CardContent></Card>
+                    <Card><CardContent className="p-4"><p className="text-xs text-slate-500">Rejected</p><p className="text-2xl font-bold text-red-600">{analytics.by_status.rejected || 0}</p></CardContent></Card>
+                  </div>
+
+                  {/* By Department */}
+                  {analytics.by_department.length > 0 && (
+                    <Card>
+                      <CardHeader className="pb-2"><CardTitle className="text-sm">By Department</CardTitle></CardHeader>
+                      <CardContent>
+                        <div className="space-y-2">
+                          {analytics.by_department.map((row) => {
+                            const pct = analytics.total ? Math.round((row.count / analytics.total) * 100) : 0;
+                            return (
+                              <div key={row.department} className="flex items-center gap-3">
+                                <span className="text-sm w-32 truncate">{row.department}</span>
+                                <div className="flex-1 bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                                  <div className="h-2 bg-[#DC2626]" style={{ width: `${pct}%` }} />
+                                </div>
+                                <span className="text-sm font-semibold w-12 text-right">{row.count}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+
+                  {/* By Leave Type */}
+                  {Object.keys(analytics.by_type).length > 0 && (
+                    <Card>
+                      <CardHeader className="pb-2"><CardTitle className="text-sm">By Leave Type</CardTitle></CardHeader>
+                      <CardContent>
+                        <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                          {Object.entries(analytics.by_type).map(([k, v]) => (
+                            <div key={k} className="flex justify-between p-2 rounded bg-slate-50 dark:bg-slate-800">
+                              <span className="text-sm">{k}</span>
+                              <span className="text-sm font-semibold">{v}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+
+                  {/* By Month */}
+                  {analytics.by_month.length > 0 && (
+                    <Card>
+                      <CardHeader className="pb-2"><CardTitle className="text-sm">Monthly Trend</CardTitle></CardHeader>
+                      <CardContent>
+                        <div className="flex items-end gap-2 h-32 overflow-x-auto">
+                          {analytics.by_month.map((row) => {
+                            const max = Math.max(...analytics.by_month.map(m => m.count));
+                            const h = max ? Math.round((row.count / max) * 100) : 0;
+                            return (
+                              <div key={row.month} className="flex flex-col items-center gap-1 min-w-[40px]">
+                                <div className="w-8 bg-[#DC2626] rounded-t" style={{ height: `${h}%` }} title={`${row.count}`} />
+                                <span className="text-[10px] text-slate-500">{row.month}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+        )}
       </Tabs>
+
+      {/* Edit Leave Dialog (HR / Super Admin) */}
+      <Dialog open={!!editingLeave} onOpenChange={(o) => !o && setEditingLeave(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit Leave Record</DialogTitle>
+          </DialogHeader>
+          {editingLeave && (
+            <form onSubmit={handleEditLeave} className="space-y-3">
+              <p className="text-sm text-slate-500">{getEmployeeName(editingLeave.employee_id)} ({editingLeave.employee_id})</p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label>Leave Type</Label>
+                  <Select value={editingLeave.leave_type} onValueChange={(v) => setEditingLeave({ ...editingLeave, leave_type: v })}>
+                    <SelectTrigger data-testid="edit-leave-type"><SelectValue /></SelectTrigger>
+                    <SelectContent>{LEAVE_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label>Status</Label>
+                  <Select value={editingLeave.status} onValueChange={(v) => setEditingLeave({ ...editingLeave, status: v })}>
+                    <SelectTrigger data-testid="edit-leave-status"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="pending">Pending HOD</SelectItem>
+                      <SelectItem value="pending_l2">Pending Principal</SelectItem>
+                      <SelectItem value="pending_l3">Pending HR</SelectItem>
+                      <SelectItem value="approved">Approved</SelectItem>
+                      <SelectItem value="rejected">Rejected</SelectItem>
+                      <SelectItem value="cancelled">Cancelled</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label>Start Date</Label>
+                  <Input type="date" value={editingLeave.start_date} onChange={(e) => setEditingLeave({ ...editingLeave, start_date: e.target.value })} data-testid="edit-leave-start" />
+                </div>
+                <div>
+                  <Label>End Date</Label>
+                  <Input type="date" value={editingLeave.end_date} onChange={(e) => setEditingLeave({ ...editingLeave, end_date: e.target.value })} data-testid="edit-leave-end" />
+                </div>
+              </div>
+              <div>
+                <Label>Reason</Label>
+                <Textarea value={editingLeave.reason} onChange={(e) => setEditingLeave({ ...editingLeave, reason: e.target.value })} rows={3} data-testid="edit-leave-reason" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setEditingLeave(null)}>Cancel</Button>
+                <Button type="submit" className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" data-testid="edit-leave-save">Save Changes</Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Approval Flow Info Card */}
       <Card className="bg-slate-50 dark:bg-slate-800/50">
