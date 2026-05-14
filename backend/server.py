@@ -65,13 +65,25 @@ api_router.include_router(employee_corrections_router)
 
 app.include_router(api_router)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+import re as _cors_re
+
+# CORS configuration
+# Per spec, `allow_credentials=True` is INCOMPATIBLE with `allow_origins=["*"]` — browsers
+# reject such responses. Use an explicit origin list OR a regex so credentials work properly.
+_cors_origins_env = os.environ.get('CORS_ORIGINS', '*')
+_cors_kwargs = {
+    "allow_credentials": True,
+    "allow_methods": ["*"],
+    "allow_headers": ["*"],
+}
+if _cors_origins_env.strip() == '*' or _cors_origins_env.strip() == '':
+    # Permissive regex: any HTTPS origin + localhost for development.
+    # Specifically covers sginstitute.in (and any subdomain), emergent preview / hosting domains.
+    _cors_kwargs["allow_origin_regex"] = r"^(https://([a-zA-Z0-9-]+\.)*(sginstitute\.in|emergentagent\.com|emergent\.host)|http://localhost(:[0-9]+)?)$"
+else:
+    _cors_kwargs["allow_origins"] = [o.strip() for o in _cors_origins_env.split(',') if o.strip()]
+
+app.add_middleware(CORSMiddleware, **_cors_kwargs)
 
 @app.on_event("startup")
 async def startup_db():
