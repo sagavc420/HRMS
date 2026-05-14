@@ -103,8 +103,6 @@ DEFAULT_ROLES = {
         "is_system_role": True,
         "permissions": [
             "employees.view", "employees.view_salary",
-            "attendance.view",
-            "leaves.view",
             "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
             "payroll.edit", "payroll.delete", "payroll.bulk",
             "reports.view",
