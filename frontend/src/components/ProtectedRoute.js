@@ -3,8 +3,7 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Loader2 } from 'lucide-react';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 export default function ProtectedRoute() {
   const { user, setUser, token, setToken, isAuthenticated: authContextAuthenticated } = useAuth();
   const location = useLocation();

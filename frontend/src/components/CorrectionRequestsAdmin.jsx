@@ -8,8 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { CheckCircle, XCircle, Clock, AlertCircle, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const h = () => ({
   'Content-Type': 'application/json',
   'Authorization': `Bearer ${localStorage.getItem('hrms-token')}`,

@@ -10,8 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { AlertCircle, Clock, CheckCircle, XCircle, Trash2, Send } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const FIELD_OPTIONS = [
   { value: 'first_name', label: 'First Name' },
   { value: 'middle_name', label: 'Middle Name' },

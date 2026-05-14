@@ -23,8 +23,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const AVAILABLE_ROLES = [
   { code: 'hod', name: 'Head of Department', color: 'bg-blue-500' },
   { code: 'principal', name: 'Principal', color: 'bg-purple-500' },

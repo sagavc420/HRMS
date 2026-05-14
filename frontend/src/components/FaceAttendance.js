@@ -6,7 +6,7 @@ import { Badge } from '../components/ui/badge';
 import { toast } from 'sonner';
 import { Camera, Check, Loader2, RefreshCw, X, ShieldCheck, AlertTriangle, CheckCircle } from 'lucide-react';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
+import { API_BASE as API_URL } from '../lib/apiBase';
 const h = () => {
   const t = localStorage.getItem('hrms-token');
   return t ? { 'Authorization': `Bearer ${t}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };

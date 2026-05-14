@@ -8,8 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Building2, Mail, Lock, Loader2, Eye, EyeOff, ArrowLeft, KeyRound, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 export default function Login() {
   const navigate = useNavigate();
   const { login, checkAuth } = useAuth();

@@ -20,8 +20,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const ACTION_ICONS = {
   login: LogIn, create: UserPlus, update: Edit, delete: Trash2,
   deactivate: UserMinus, exit: UserMinus, apply: FileText,

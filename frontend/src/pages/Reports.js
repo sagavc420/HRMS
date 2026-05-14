@@ -18,8 +18,7 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const CHART_COLORS = ['#DC2626', '#2563EB', '#16A34A', '#CA8A04', '#7C3AED', '#EC4899', '#06B6D4', '#84CC16'];
 
 export default function Reports() {

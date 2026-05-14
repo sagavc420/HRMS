@@ -22,8 +22,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 export default function RoleManagement() {
   const { user } = useAuth();
   const [roles, setRoles] = useState({ system_roles: [], custom_roles: [] });

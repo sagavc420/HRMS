@@ -7,8 +7,7 @@ import { Button } from './ui/button';
 import { Card, CardContent } from './ui/card';
 import { Cake, PartyPopper, X, Gift } from 'lucide-react';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 export default function BirthdayNotification() {
   const { user } = useAuth();
   const [birthdays, setBirthdays] = useState([]);

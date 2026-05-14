@@ -18,8 +18,7 @@ import {
   PieChart, Pie, Cell, Legend
 } from 'recharts';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const ROLE_DASHBOARD_CONFIG = {
   super_admin: {
     showEntityStats: true,

@@ -16,8 +16,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 export default function Settings() {
   const { user, refreshUser } = useAuth();
   const { theme, setTheme } = useTheme();

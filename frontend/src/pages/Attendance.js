@@ -31,8 +31,7 @@ import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { FaceGeoCheckIn, FaceRegistrationPanel } from '../components/FaceAttendance';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 /* ====================================================================
    GEO-FENCE SETTINGS TAB
    ==================================================================== */

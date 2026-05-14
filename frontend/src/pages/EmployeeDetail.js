@@ -27,7 +27,7 @@ import {
 } from '../components/ui/table';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
+import { API_BASE as API_URL } from '../lib/apiBase';
 const getHeaders = () => {
   const token = localStorage.getItem('hrms-token');
   return token ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } : {};

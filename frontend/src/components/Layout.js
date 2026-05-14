@@ -22,8 +22,7 @@ import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import BirthdayNotification from './BirthdayNotification';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const getNavItems = (userRole) => {
   const baseItems = [
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },

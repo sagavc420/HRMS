@@ -12,8 +12,7 @@ import {
   Building2, User, GraduationCap, Landmark, CheckCircle, Loader2, AlertTriangle, ArrowLeft, ArrowRight
 } from 'lucide-react';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const STEPS = ['Personal Details', 'Qualifications', 'Banking & ID', 'Review & Submit'];
 
 const GENDERS = ['Male', 'Female', 'Other'];

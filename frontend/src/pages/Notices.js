@@ -22,8 +22,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
+import { API_BASE as API_URL } from '../lib/apiBase';
 const PRIORITY_CONFIG = {
   low: { label: 'Low', color: 'bg-slate-100 text-slate-800', icon: Clock },
   normal: { label: 'Normal', color: 'bg-blue-100 text-blue-800', icon: Bell },
