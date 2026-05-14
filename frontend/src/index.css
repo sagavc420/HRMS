@@ -353,6 +353,41 @@
     @media (min-width: 768px) {
         .pb-bottom-nav { padding-bottom: 1rem; }
     }
+
+    /* ===== GLOBAL MOBILE FIXES ===== */
+    @media (max-width: 767px) {
+        /* Make all cards take full width on mobile, no min-width that forces overflow */
+        .card-grid > * { min-width: 0; }
+
+        /* Charts / recharts containers — prevent overflow */
+        .recharts-responsive-container,
+        .recharts-wrapper {
+            max-width: 100% !important;
+            min-width: 0 !important;
+        }
+
+        /* Long URLs / emails / IDs — break instead of overflow */
+        td, .text-xs, .text-sm { word-break: break-word; overflow-wrap: anywhere; }
+
+        /* Tabs strip becomes horizontally scrollable rather than crammed */
+        [role="tablist"] {
+            overflow-x: auto;
+            scrollbar-width: none;
+        }
+        [role="tablist"]::-webkit-scrollbar { display: none; }
+
+        /* Dialog footer buttons stack vertically on tiny phones */
+        .dialog-footer-mobile-stack {
+            flex-direction: column-reverse;
+        }
+        .dialog-footer-mobile-stack > * { width: 100%; }
+
+        /* Stat card text sizes — keep big numbers readable but contained */
+        .stat-card .text-3xl, .stat-card .text-4xl { font-size: 1.5rem !important; }
+
+        /* Avoid horizontal scroll across the whole page */
+        body { overflow-x: hidden; }
+    }
 }
 
 /* Debug wrapper support */

@@ -29,7 +29,7 @@ def _load_backend_url():
 BASE = _load_backend_url()
 API = f"{BASE}/api"
 
-ADMIN_EMAIL = "admin@sgi.edu"
+ADMIN_EMAIL = "sagar.chavan@sginstitute.in"
 ADMIN_PASS = "admin123"
 
 TEST_PREFIX = f"iter31{uuid.uuid4().hex[:6]}"

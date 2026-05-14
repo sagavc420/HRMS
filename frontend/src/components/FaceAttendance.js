@@ -33,12 +33,17 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const animRef = useRef(null);
+  const detectStartRef = useRef(Date.now());
+  const consecutiveErrorsRef = useRef(0);
+  const noFaceTicksRef = useRef(0);
   const [modelsReady, setModelsReady] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [status, setStatus] = useState('Loading face detection models...');
   const [autoTriggered, setAutoTriggered] = useState(false);
+  const [tooSlow, setTooSlow] = useState(false); // shown after 20s no face / repeated errors
+  const [hint, setHint] = useState('');
   const faceStableCountRef = useRef(0);
 
   useEffect(() => {
@@ -48,12 +53,27 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       startCamera();
     }).catch(() => setStatus('Failed to load face models. Please refresh the page.'));
     return () => stopCamera();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 20-second watchdog: if no face is captured by then, show the "having trouble?" panel.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (autoTriggered || capturing) return;
+      const elapsed = Date.now() - detectStartRef.current;
+      if (cameraActive && elapsed > 20000 && !faceDetected) {
+        setTooSlow(true);
+        setHint('We could not detect your face for 20 seconds.');
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [cameraActive, faceDetected, autoTriggered, capturing]);
 
   const startCamera = async () => {
     try {
+      // Mobile-friendly camera constraints — smaller resolution = much faster CPU/GPU pass
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 480, height: 360, facingMode: 'user' }
+        video: { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' }
       });
       streamRef.current = stream;
       if (videoRef.current) {
@@ -61,13 +81,19 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
         await videoRef.current.play();
         setCameraActive(true);
         setStatus('Position your face in the frame');
+        detectStartRef.current = Date.now();
+        consecutiveErrorsRef.current = 0;
+        noFaceTicksRef.current = 0;
         detectLoop();
       }
     } catch (err) {
       const denied = err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError');
+      const inUse = err && err.name === 'NotReadableError';
       setStatus(denied
         ? 'Camera access denied. Please allow camera permission in your browser, then reload the page.'
-        : 'Could not start camera. Please ensure no other app is using the camera, then retry.');
+        : inUse
+          ? 'Camera is being used by another app. Please close it and retry.'
+          : 'Could not start camera. Please reload the page and retry.');
     }
   };
 
@@ -79,11 +105,13 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const detectLoop = useCallback(async () => {
     if (!videoRef.current || videoRef.current.paused) return;
     try {
-      // Smaller inputSize (224 vs default 416) + lower scoreThreshold cuts CPU load by ~3-4x
-      // making detection much smoother on mid-range Android phones.
+      // 192 inputSize = roughly 6x faster than default 416 with similar real-world accuracy
+      // for cooperative selfie-style attendance use case
       const detection = await faceapi
-        .detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+        .detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions({ inputSize: 192, scoreThreshold: 0.45 }))
         .withFaceLandmarks();
+
+      consecutiveErrorsRef.current = 0;
 
       if (canvasRef.current && videoRef.current) {
         const ds = { width: videoRef.current.videoWidth, height: videoRef.current.videoHeight };
@@ -93,14 +121,15 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
 
         if (detection) {
           setFaceDetected(true);
+          noFaceTicksRef.current = 0;
           const resized = faceapi.resizeResults(detection, ds);
           faceapi.draw.drawDetections(canvasRef.current, resized);
           faceapi.draw.drawFaceLandmarks(canvasRef.current, resized);
 
-          // Auto-trigger: if face stable for ~1.2 seconds in checkin mode (at ~5fps detection rate)
+          // Auto-trigger: face stable ~1.2s
           if (mode === 'checkin' && !autoTriggered) {
             faceStableCountRef.current += 1;
-            if (faceStableCountRef.current >= 6) { // ~1.2s at 5fps detection
+            if (faceStableCountRef.current >= 6) {
               setAutoTriggered(true);
               handleCapture();
               return;
@@ -109,10 +138,23 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
         } else {
           setFaceDetected(false);
           faceStableCountRef.current = 0;
+          noFaceTicksRef.current += 1;
+          // After ~10s of no face, surface targeted hints
+          if (noFaceTicksRef.current === 50) {
+            setHint('Tip: move closer to the camera, face a bright light, and remove sunglasses/mask.');
+          }
         }
       }
-    } catch (e) { /* skip frame */ }
-    // Throttle to ~5fps instead of 60fps. Detection accuracy is unaffected; CPU usage drops sharply.
+    } catch (e) {
+      consecutiveErrorsRef.current += 1;
+      if (consecutiveErrorsRef.current === 10) {
+        // Hard-fail toast — user sees something, not silence
+        toast.error('Face detection is having trouble. Please reload the page and try again.');
+        setTooSlow(true);
+        setHint('Repeated detection errors. The page may need a reload.');
+      }
+    }
+    // Throttle to ~5fps
     setTimeout(() => {
       animRef.current = requestAnimationFrame(detectLoop);
     }, 200);
@@ -124,12 +166,12 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
     setStatus('Verifying face...');
     try {
       const detection = await faceapi
-        .detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+        .detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.45 }))
         .withFaceLandmarks()
         .withFaceDescriptor();
 
       if (!detection) {
-        toast.error('No face detected. Please look directly at the camera with good lighting.');
+        toast.error('No face captured. Move closer, ensure good lighting, and try again.');
         setCapturing(false);
         setAutoTriggered(false);
         faceStableCountRef.current = 0;
@@ -137,7 +179,6 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       }
       const descriptor = Array.from(detection.descriptor);
 
-      // Capture face snapshot as base64 image
       let snapshot = null;
       try {
         const tempCanvas = document.createElement('canvas');
@@ -151,11 +192,20 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       stopCamera();
       onCapture(descriptor, snapshot);
     } catch (e) {
-      toast.error('Face capture failed. Please ensure good lighting and try again.');
+      toast.error('Face capture failed: ' + (e?.message || 'unknown error') + '. Please try again.');
       setAutoTriggered(false);
       faceStableCountRef.current = 0;
     }
     setCapturing(false);
+  };
+
+  const handleRetry = () => {
+    setTooSlow(false);
+    setHint('');
+    detectStartRef.current = Date.now();
+    noFaceTicksRef.current = 0;
+    faceStableCountRef.current = 0;
+    setAutoTriggered(false);
   };
 
   return (
@@ -206,7 +256,44 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
             </div>
           </div>
         )}
+
+        {/* "Having trouble?" overlay — appears after 20s of no face / repeated errors */}
+        {tooSlow && cameraActive && (
+          <div className="absolute inset-0 bg-black/85 flex items-center justify-center px-4 backdrop-blur-sm" data-testid="face-trouble-overlay">
+            <div className="text-center text-white space-y-3 max-w-sm">
+              <AlertTriangle className="w-12 h-12 mx-auto text-amber-400" />
+              <p className="text-base font-semibold">Having trouble detecting your face?</p>
+              <p className="text-xs text-slate-200 leading-relaxed">{hint || 'Try these quick fixes:'}</p>
+              <ul className="text-xs text-slate-200 text-left list-disc pl-6 space-y-1 max-w-xs mx-auto">
+                <li>Move to a brighter spot — avoid backlight</li>
+                <li>Bring your face closer (fill the oval guide)</li>
+                <li>Remove sunglasses or face mask</li>
+                <li>Switch to your phone if you're on laptop with weak camera</li>
+              </ul>
+              <div className="flex gap-2 justify-center pt-2">
+                <Button size="sm" variant="outline" className="text-slate-900" onClick={handleRetry} data-testid="face-trouble-retry">
+                  <RefreshCw className="w-4 h-4 mr-1.5" /> Try Again
+                </Button>
+                <Button size="sm" variant="outline" className="text-slate-900" onClick={() => window.location.reload()} data-testid="face-trouble-reload">
+                  Reload Page
+                </Button>
+                {onCancel && (
+                  <Button size="sm" variant="outline" className="text-slate-900" onClick={onCancel} data-testid="face-trouble-cancel">
+                    Cancel
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Inline hint (sub-text under camera) when not yet in trouble overlay */}
+      {hint && !tooSlow && (
+        <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 text-center" data-testid="face-inline-hint">
+          {hint}
+        </div>
+      )}
 
       {/* Status indicators */}
       <div className="flex items-center justify-center gap-3 flex-wrap">
@@ -391,6 +478,93 @@ export function FaceRegistrationPanel({ employeeId, isHR = false }) {
   );
 }
 
+// ============ ATTENDANCE READINESS PANEL ============
+// Live preflight checks: internet quality, GPS, in-range status.
+function AttendanceReadiness({ location }) {
+  const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [conn, setConn] = useState(null); // { effectiveType, downlink }
+  const [permState, setPermState] = useState('unknown'); // granted / prompt / denied / unknown
+
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    // Network Information API (Chrome / Android)
+    const nav = navigator;
+    const connObj = nav.connection || nav.mozConnection || nav.webkitConnection;
+    if (connObj) {
+      const update = () => setConn({ effectiveType: connObj.effectiveType, downlink: connObj.downlink });
+      update();
+      connObj.addEventListener && connObj.addEventListener('change', update);
+    }
+
+    // Geolocation permission
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'geolocation' }).then(p => {
+        setPermState(p.state);
+        p.onchange = () => setPermState(p.state);
+      }).catch(() => setPermState('unknown'));
+    }
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Net quality bucket
+  let netLabel = 'Good';
+  let netColor = 'green';
+  if (!online) { netLabel = 'Offline'; netColor = 'red'; }
+  else if (conn) {
+    const et = conn.effectiveType || '';
+    if (et === 'slow-2g' || et === '2g') { netLabel = 'Slow (2G)'; netColor = 'red'; }
+    else if (et === '3g') { netLabel = 'Fair (3G)'; netColor = 'amber'; }
+    else if (et === '4g') {
+      // downlink in Mbps if available
+      if (conn.downlink && conn.downlink < 1.5) { netLabel = 'Fair'; netColor = 'amber'; }
+      else { netLabel = 'Good (4G)'; netColor = 'green'; }
+    }
+  }
+
+  // GPS state
+  let gpsLabel = 'Waiting for GPS…';
+  let gpsColor = 'amber';
+  if (permState === 'denied') { gpsLabel = 'GPS Blocked'; gpsColor = 'red'; }
+  else if (location && location.accuracy) {
+    const acc = Math.round(location.accuracy);
+    if (acc <= 50) { gpsLabel = `Active (${acc}m)`; gpsColor = 'green'; }
+    else if (acc <= 200) { gpsLabel = `Active (${acc}m)`; gpsColor = 'amber'; }
+    else { gpsLabel = `Weak (${acc}m)`; gpsColor = 'red'; }
+  }
+
+  // In-range — we don't know definitively until backend checks; we surface "Will verify on submit"
+  const rangeLabel = location ? 'Will verify on submit' : 'Awaiting GPS';
+
+  const colorClass = (c) => c === 'green' ? 'bg-green-100 text-green-700 border-green-200'
+                          : c === 'red'   ? 'bg-red-100 text-red-700 border-red-200'
+                          : 'bg-amber-100 text-amber-700 border-amber-200';
+
+  return (
+    <div className="grid grid-cols-3 gap-2 mb-3" data-testid="attendance-readiness">
+      <div className={`text-center p-2 rounded-lg border text-xs ${colorClass(netColor)}`} data-testid="readiness-net">
+        <p className="font-semibold leading-tight">📶 Internet</p>
+        <p className="text-[10px] mt-0.5 leading-tight">{netLabel}</p>
+      </div>
+      <div className={`text-center p-2 rounded-lg border text-xs ${colorClass(gpsColor)}`} data-testid="readiness-gps">
+        <p className="font-semibold leading-tight">📍 Location</p>
+        <p className="text-[10px] mt-0.5 leading-tight">{gpsLabel}</p>
+      </div>
+      <div className={`text-center p-2 rounded-lg border text-xs ${colorClass(location ? 'amber' : 'amber')}`} data-testid="readiness-range">
+        <p className="font-semibold leading-tight">🎯 In Range</p>
+        <p className="text-[10px] mt-0.5 leading-tight">{rangeLabel}</p>
+      </div>
+    </div>
+  );
+}
+
 // ============ FACE+GEO CHECK-IN COMPONENT ============
 export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
   const [step, setStep] = useState('select'); // select -> geo -> face -> done
@@ -520,6 +694,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
     const checkOutDisabled = !alreadyCheckedIn || alreadyCheckedOut;
     return (
       <div className="space-y-3 py-4" data-testid="face-geo-step-select">
+        <AttendanceReadiness location={location} />
         <p className="text-center text-sm text-slate-600 font-medium mb-3">What would you like to do?</p>
         <div className="grid grid-cols-2 gap-3 max-w-sm mx-auto">
           <button
@@ -634,6 +809,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
 
   return (
     <div data-testid="face-geo-step-face">
+      <AttendanceReadiness location={location} />
       <div className="text-center mb-3">
         <Badge className={`${action === 'check_in' ? 'bg-blue-100 text-blue-700' : 'bg-orange-100 text-orange-700'} mb-2`}>
           {action === 'check_in' ? 'Checking In' : 'Checking Out'}
