@@ -60,6 +60,7 @@ export default function Leaves() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [departmentFilter, setDepartmentFilter] = useState('all');
   const [leaveTypeFilter, setLeaveTypeFilter] = useState('all');
+  const [employeeFilter, setEmployeeFilter] = useState('all');
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
   const [analytics, setAnalytics] = useState(null);
   const [editingLeave, setEditingLeave] = useState(null);
@@ -261,12 +262,12 @@ export default function Leaves() {
     const matchesStatus = statusFilter === 'all' || leave.status === statusFilter;
     const matchesDept = departmentFilter === 'all' || getEmployeeDept(leave.employee_id) === departmentFilter;
     const matchesType = leaveTypeFilter === 'all' || leave.leave_type === leaveTypeFilter;
+    const matchesEmployee = employeeFilter === 'all' || leave.employee_id === employeeFilter;
     let matchesDate = true;
     if (dateRange.start && dateRange.end) {
-      // overlap: leave.start_date <= filter.end AND leave.end_date >= filter.start
       matchesDate = (leave.start_date <= dateRange.end) && (leave.end_date >= dateRange.start);
     }
-    return matchesSearch && matchesStatus && matchesDept && matchesType && matchesDate;
+    return matchesSearch && matchesStatus && matchesDept && matchesType && matchesEmployee && matchesDate;
   });
 
   const fetchAnalytics = async () => {
@@ -278,6 +279,7 @@ export default function Leaves() {
         params.set('end_date', dateRange.end);
       }
       if (departmentFilter !== 'all') params.set('department', departmentFilter);
+      if (employeeFilter !== 'all') params.set('employee_id', employeeFilter);
       if (selectedEntity?.entity_id) params.set('entity_id', selectedEntity.entity_id);
       const res = await fetch(`${API_URL}/api/leaves/analytics?${params.toString()}`, {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {},
@@ -290,7 +292,7 @@ export default function Leaves() {
   useEffect(() => {
     if (activeTab === 'analytics') fetchAnalytics();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, dateRange, departmentFilter, selectedEntity]);
+  }, [activeTab, dateRange, departmentFilter, employeeFilter, selectedEntity]);
 
   const handleEditLeave = async (e) => {
     e.preventDefault();
