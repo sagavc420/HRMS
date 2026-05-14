@@ -15,7 +15,11 @@ export default function Login() {
   const { login, checkAuth } = useAuth();
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [loginForm, setLoginForm] = useState({ email: '', password: '' });
+  const [loginForm, setLoginForm] = useState(() => {
+    // Pre-fill email if user previously checked "remember me"
+    const savedEmail = localStorage.getItem('hrms-remembered-email') || '';
+    return { email: savedEmail, password: '', remember: !!savedEmail };
+  });
 
   // Forgot password state
   const [forgotStep, setForgotStep] = useState(null); // null, 'email', 'otp', 'done'
@@ -37,6 +41,12 @@ export default function Login() {
     setLoading(true);
     try {
       await login(loginForm.email, loginForm.password);
+      // Persist email if "remember me" is checked (password is handled by the browser's password manager via autoComplete attrs)
+      if (loginForm.remember) {
+        localStorage.setItem('hrms-remembered-email', loginForm.email);
+      } else {
+        localStorage.removeItem('hrms-remembered-email');
+      }
       toast.success('Login successful!');
       navigate('/dashboard', { replace: true });
     } catch (error) {
@@ -247,12 +257,13 @@ export default function Login() {
                 <CardDescription>Sign in to access your HR dashboard</CardDescription>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleLogin} className="space-y-4">
+                <form onSubmit={handleLogin} className="space-y-4" autoComplete="on" name="loginForm" method="POST" action="#">
                   <div className="space-y-2">
                     <Label htmlFor="login-email">Email</Label>
                     <div className="relative">
                       <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                      <Input id="login-email" type="email" placeholder="Enter your email" className="pl-10"
+                      <Input id="login-email" type="email" name="email" placeholder="Enter your email" className="pl-10"
+                        autoComplete="username" autoCapitalize="off" autoCorrect="off" spellCheck="false" inputMode="email"
                         value={loginForm.email} onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
                         required data-testid="login-email-input" />
                     </div>
@@ -267,15 +278,28 @@ export default function Login() {
                     </div>
                     <div className="relative">
                       <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                      <Input id="login-password" type={showPassword ? 'text' : 'password'} placeholder="Enter your password" className="pl-10 pr-10"
+                      <Input id="login-password" type={showPassword ? 'text' : 'password'} name="password" placeholder="Enter your password" className="pl-10 pr-10"
+                        autoComplete="current-password"
                         value={loginForm.password} onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
                         required data-testid="login-password-input" />
                       <button type="button" className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                        onClick={() => setShowPassword(!showPassword)}>
+                        onClick={() => setShowPassword(!showPassword)} tabIndex={-1} aria-label="Toggle password visibility">
                         {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
                   </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 select-none cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={loginForm.remember}
+                      onChange={(e) => setLoginForm({ ...loginForm, remember: e.target.checked })}
+                      className="rounded border-slate-300 text-[#DC2626] focus:ring-[#DC2626]"
+                      data-testid="remember-me-checkbox"
+                    />
+                    <span>Keep me signed in on this device for 30 days</span>
+                  </label>
+
                   <Button type="submit" className="w-full btn-primary h-11 text-base" disabled={loading} data-testid="login-submit-btn">
                     {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
                     Sign In

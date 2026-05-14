@@ -8,7 +8,7 @@ load_dotenv(ROOT_DIR / '.env')
 # JWT Configuration
 JWT_SECRET = os.environ.get('JWT_SECRET', 'hrms-secret-key-change-in-production')
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRATION_HOURS = 24
+JWT_EXPIRATION_HOURS = int(os.environ.get('JWT_EXPIRATION_HOURS', '720'))  # default 30 days
 
 # Email Configuration (Resend)
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')

@@ -160,7 +160,7 @@ async def create_session(request: Request, response: Response):
         raise HTTPException(status_code=403, detail="Account created. Pending HR approval.")
     
     session_token = auth_data.get("session_token", f"sess_{uuid.uuid4().hex}")
-    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS)
     
     await db.user_sessions.insert_one({
         "user_id": user_id,
