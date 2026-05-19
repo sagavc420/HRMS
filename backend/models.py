@@ -204,6 +204,9 @@ class Employee(BaseModel):
     date_of_joining: str
     appointment_type: str
     pay_scale: Optional[str] = None
+    # Salary type: "breakdown" (default - basic/da/hra...) or "consolidated" (single flat amount)
+    salary_type: str = "breakdown"
+    consolidated_salary: float = 0
     # Salary components
     basic_salary: float = 0
     gross_salary: float = 0
@@ -257,6 +260,8 @@ class EmployeeCreate(BaseModel):
     date_of_joining: str
     appointment_type: str
     pay_scale: Optional[str] = None
+    salary_type: str = "breakdown"
+    consolidated_salary: float = 0
     basic_salary: float = 0
     gross_salary: float = 0
     agp: float = 0
@@ -427,6 +432,8 @@ class PayrollRecord(BaseModel):
     employee_id: str
     entity_id: str
     month: str
+    salary_type: str = "breakdown"
+    consolidated_salary: float = 0
     basic_salary: float = 0
     grade_pay: float = 0
     da: float = 0

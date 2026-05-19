@@ -1,0 +1,52 @@
+{
+  "summary": "Iteration-33 testing of 4 NEW capabilities: editable payroll attributes (RBAC + recalc), consolidated salary, leave bulk-update, and DD-MM-YYYY DOB ingestion + bulk-correct-dates. Backend pytest 17/17 PASS. Frontend data-testids verified by source-code inspection and live UI probe (Employees Add dialog, Bulk Upload dialog). Leaves list was empty in the test DB, so the bulk toolbar (only renders when leaves are selected) could not be exercised end-to-end via UI, but underlying API was fully covered by backend tests.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "PUT /api/payroll/{payroll_id}",
+        "issue": "Recalc logic uses `merged.get('pf') if 'pf' in merged else basic*0.12`. Because the existing record always contains a stored pf, supplying basic_salary alone will NOT recompute PF (it sticks at the old value). If product intent is 'recompute pf from new basic by default unless caller explicitly sends pf', the body presence check should be on `body` rather than `merged`. Same applies to esi and professional_tax. Today the test passes by asserting the gross/net invariant only."
+      },
+      {
+        "endpoint": "POST /api/payroll/generate",
+        "issue": "Endpoint requires JSON body {employee_id, entity_id, month} (PayrollCreate). Frontend wiring is fine but worth documenting — query-string callers will receive 422."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter33_payroll_leaves_dob.py",
+    "/app/test_reports/pytest/iter33_results.xml"
+  ],
+  "action_items": [
+    "(Optional) Decide whether PUT /api/payroll/{id} should recompute PF/ESI/Professional-Tax when only basic_salary changes (today they stick at the previously persisted value because the recalc reads from `merged`, not `body`).",
+    "Seed at least one payroll record + one leave record per entity in the preview environment so future E2E UI runs can exercise edit-payroll dialog and the bulk-leave toolbar without setup overhead."
+  ],
+  "critical_code_review_comments": [
+    "routes/payroll.py PUT handler correctly gates on super_admin/finance/finance_head and re-derives gross/net atomically — verified.",
+    "routes/payroll.py generate_payroll & generate_bulk_payroll correctly branch on salary_type=='consolidated' to set basic=0, gross=consolidated, deductions=0, net=consolidated.",
+    "routes/leaves.py: PUT /leaves/bulk-update is registered BEFORE PUT /leaves/{leave_id} so FastAPI matches the literal path first — confirmed by collision test (empty list returns 400, not 404).",
+    "routes/leaves.py bulk_update whitelists only safe fields (start_date,end_date,leave_type,reason,status,total_days,days,current_approval_level,remarks) which is correct.",
+    "routes/employees.py parse_excel_date prefers Indian DD-MM-YYYY (dayfirst=True) and falls back to ISO/pandas — DOB '15-08-1988' correctly parsed to '1988-08-15'. Verified both for bulk-correct-dates AND bulk-upload.",
+    "Frontend Payroll.js correctly uses data-testid `edit-payroll-{id}`, `edit-payroll-salary-type`, `edit-payroll-consolidated`, `edit-payroll-{key}`, `edit-payroll-status` (note: NOT `payroll-{key}` as stated in review_request — minor docs drift).",
+    "Frontend Leaves.js uses `bulk-leave-toolbar`, `bulk-leave-select-all`, `bulk-status-select`, `bulk-type-select`, `bulk-apply-btn`, `leave-row-{id}` (review_request mentioned `leave-bulk-toolbar` etc — docs drift, code is fine).",
+    "Frontend Employees.js Bulk Upload dialog has `bulk-date-correct-input` + `bulk-date-correct-btn`; Add Employee form has `salary-type-select` + `consolidated-salary-input` (conditional). Verified via live probe."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter33_payroll_leaves_dob.py"
+  ],
+  "success_rate": {
+    "backend": "100% (17/17)",
+    "frontend": "Code-verified; live UI probe limited to Employees module due to empty leaves/payroll lists in preview DB"
+  },
+  "test_credentials": "Super Admin: sagar.chavan@sginstitute.in / admin123 (from /app/memory/test_credentials.md). Ephemeral test users (hr/finance/employee) created at module setup with Pass@123 and cleaned up on teardown.",
+  "seed_data_creation": "Per-run ephemeral inside fixture: 3 users (hr, finance, employee), 2 employees (1 breakdown, 1 consolidated@60000) under the first available entity, 2 leave records, 2 payroll records (Jan-2026). All cleaned up on teardown via DELETE calls.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: REACT_APP_BACKEND_URL=$(grep ^REACT_APP_BACKEND_URL /app/frontend/.env | cut -d= -f2) pytest /app/backend/tests/test_iter33_payroll_leaves_dob.py -v . Test creates users via POST /api/admin/create-user. Payroll generate requires JSON body {employee_id, entity_id, month}. To do full UI E2E for leave-bulk-toolbar/edit-payroll-dialog, first seed a leave record and a payroll record under the SA's entity.",
+  "rca of the issue": "No critical bugs. The pf/esi recalc-on-merged behavior in PUT /payroll/{id} is a minor design question (action_item #1), not a bug — formula invariant net = gross - total_deductions still holds. All 4 new capabilities are functioning per the review_request acceptance criteria."
+}

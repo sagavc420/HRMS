@@ -43,7 +43,7 @@ const getHeaders = () => {
 };
 
 // ========== PAYROLL RECORDS TAB ==========
-function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId, canGeneratePayroll, canApprovePayroll, isFinance, monthFilter, setMonthFilter }) {
+function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId, canGeneratePayroll, canApprovePayroll, isFinance, canEditPayroll, monthFilter, setMonthFilter }) {
   const [payrollRecords, setPayrollRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -53,6 +53,8 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [selectedPayroll, setSelectedPayroll] = useState(null);
   const [rejectComment, setRejectComment] = useState('');
   const [showRejectDialog, setShowRejectDialog] = useState(null);
+  const [editingPayroll, setEditingPayroll] = useState(null);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [formData, setFormData] = useState({ employee_id: '', month: monthFilter });
 
   const fetchPayroll = useCallback(async () => {
@@ -318,6 +320,12 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                           {pay.status === 'finalized' && isFinance && (
                             <Button size="sm" variant="outline" className="text-green-600" onClick={() => handleMarkPaid(pay.payroll_id)} title="Mark as Paid" data-testid={`mark-paid-${pay.payroll_id}`}><Banknote className="w-3.5 h-3.5" /></Button>
                           )}
+                          {canEditPayroll && (
+                            <Button size="sm" variant="ghost" className="text-indigo-600 hover:bg-indigo-50" title="Edit payroll attributes"
+                              onClick={() => setEditingPayroll({ ...pay })}
+                              data-testid={`edit-payroll-${pay.payroll_id}`}
+                            ><Calculator className="w-3.5 h-3.5" /></Button>
+                          )}
                           {canApprovePayroll && (
                             <Button size="sm" variant="ghost" className="text-slate-400 hover:text-red-600 hover:bg-red-50" title="Delete"
                               onClick={async () => {
@@ -381,6 +389,123 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Button className="btn-primary" onClick={() => downloadSlip(selectedPayroll)}><Download className="w-4 h-4 mr-1.5" />Download PDF</Button>
               </div>
             </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Payroll Dialog - Super Admin / Finance only */}
+      <Dialog open={!!editingPayroll} onOpenChange={(o) => !o && setEditingPayroll(null)}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Edit Payroll – {editingPayroll && getEmployeeName(editingPayroll.employee_id)}</DialogTitle>
+            <p className="text-xs text-slate-500">{editingPayroll && formatMonth(editingPayroll.month)} · Only Super Admin / Finance Manager can modify attributes</p>
+          </DialogHeader>
+          {editingPayroll && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingEdit(true);
+                try {
+                  const numericFields = ['consolidated_salary', 'basic_salary', 'da', 'hra', 'ta', 'other_allowances', 'pf', 'esi', 'professional_tax', 'tds', 'late_penalty', 'other_deductions'];
+                  const payload = { salary_type: editingPayroll.salary_type || 'breakdown' };
+                  for (const f of numericFields) {
+                    if (editingPayroll[f] !== undefined && editingPayroll[f] !== '') payload[f] = Number(editingPayroll[f]) || 0;
+                  }
+                  if (editingPayroll.status) payload.status = editingPayroll.status;
+                  const res = await fetch(`${API_URL}/api/payroll/${editingPayroll.payroll_id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json', ...getHeaders() },
+                    body: JSON.stringify(payload),
+                    credentials: 'include'
+                  });
+                  if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Update failed'); }
+                  toast.success('Payroll updated');
+                  setEditingPayroll(null);
+                  fetchPayroll();
+                } catch (err) { toast.error(err.message); }
+                finally { setSavingEdit(false); }
+              }}
+              className="space-y-4 mt-3"
+            >
+              <div className="space-y-1.5">
+                <Label>Salary Type</Label>
+                <Select value={editingPayroll.salary_type || 'breakdown'} onValueChange={(v) => setEditingPayroll({ ...editingPayroll, salary_type: v })}>
+                  <SelectTrigger data-testid="edit-payroll-salary-type"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="breakdown">Breakdown (Basic + Allowances)</SelectItem>
+                    <SelectItem value="consolidated">Consolidated (flat monthly)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {(editingPayroll.salary_type || 'breakdown') === 'consolidated' ? (
+                <div className="space-y-1.5">
+                  <Label>Consolidated Salary (₹)</Label>
+                  <Input type="number" step="any" value={editingPayroll.consolidated_salary ?? 0}
+                    onChange={(e) => setEditingPayroll({ ...editingPayroll, consolidated_salary: e.target.value })}
+                    data-testid="edit-payroll-consolidated" />
+                  <p className="text-xs text-slate-500">No statutory deductions applied for consolidated staff.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  {[
+                    ['Basic Salary', 'basic_salary'],
+                    ['DA', 'da'],
+                    ['HRA', 'hra'],
+                    ['TA', 'ta'],
+                    ['Other Allowances', 'other_allowances'],
+                  ].map(([label, key]) => (
+                    <div key={key} className="space-y-1.5">
+                      <Label>{label} (₹)</Label>
+                      <Input type="number" step="any" value={editingPayroll[key] ?? 0}
+                        onChange={(e) => setEditingPayroll({ ...editingPayroll, [key]: e.target.value })}
+                        data-testid={`edit-payroll-${key}`} />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 border-t pt-3">
+                <p className="col-span-2 text-xs font-semibold uppercase text-slate-500">Deductions</p>
+                {[
+                  ['PF', 'pf'],
+                  ['ESI', 'esi'],
+                  ['Professional Tax', 'professional_tax'],
+                  ['TDS', 'tds'],
+                  ['Late Penalty', 'late_penalty'],
+                  ['Other Deductions', 'other_deductions'],
+                ].map(([label, key]) => (
+                  <div key={key} className="space-y-1.5">
+                    <Label>{label} (₹)</Label>
+                    <Input type="number" step="any" value={editingPayroll[key] ?? 0}
+                      onChange={(e) => setEditingPayroll({ ...editingPayroll, [key]: e.target.value })}
+                      data-testid={`edit-payroll-${key}`} />
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-1.5 border-t pt-3">
+                <Label>Status</Label>
+                <Select value={editingPayroll.status || 'processed'} onValueChange={(v) => setEditingPayroll({ ...editingPayroll, status: v })}>
+                  <SelectTrigger data-testid="edit-payroll-status"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="processed">Processed</SelectItem>
+                    <SelectItem value="approved">Approved</SelectItem>
+                    <SelectItem value="finalized">Finalized</SelectItem>
+                    <SelectItem value="paid">Paid</SelectItem>
+                    <SelectItem value="corrections_needed">Corrections Needed</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setEditingPayroll(null)}>Cancel</Button>
+                <Button type="submit" className="btn-primary" disabled={savingEdit} data-testid="save-payroll-edit-btn">
+                  {savingEdit ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <CheckCircle className="w-4 h-4 mr-1.5" />}
+                  Save Changes
+                </Button>
+              </div>
+            </form>
           )}
         </DialogContent>
       </Dialog>
@@ -941,6 +1066,8 @@ export default function Payroll() {
   const isFinance = ['finance', 'super_admin'].includes(userRole);
   const canGeneratePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);
   const canApprovePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);
+  // Only Super Admin and Finance Manager can edit individual payroll attributes
+  const canEditPayroll = ['super_admin', 'finance', 'finance_head'].includes(userRole);
 
   useEffect(() => {
     const fetchEmployees = async () => {
@@ -1004,6 +1131,7 @@ export default function Payroll() {
             canGeneratePayroll={canGeneratePayroll}
             canApprovePayroll={canApprovePayroll}
             isFinance={isFinance}
+            canEditPayroll={canEditPayroll}
             monthFilter={monthFilter}
             setMonthFilter={setMonthFilter}
           />

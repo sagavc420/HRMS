@@ -392,6 +392,47 @@ async def get_leave_requests(
     return leaves
 
 
+@router.put("/leaves/bulk-update")
+async def bulk_update_leave_requests(request: Request, current_user: dict = Depends(get_current_user)):
+    """Bulk update multiple leave records. HR / Super Admin only.
+    Body: { "leave_ids": [...], "updates": { "status": "approved", "leave_type": "...", ... } }"""
+    if current_user.get("role") not in ("super_admin", "admin", "hr"):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can perform bulk leave updates")
+
+    body = await request.json()
+    leave_ids = body.get("leave_ids") or []
+    raw_updates = body.get("updates") or {}
+    if not leave_ids or not isinstance(leave_ids, list):
+        raise HTTPException(status_code=400, detail="Provide leave_ids as a non-empty list")
+    if not raw_updates or not isinstance(raw_updates, dict):
+        raise HTTPException(status_code=400, detail="Provide updates as an object")
+
+    allowed_fields = {"start_date", "end_date", "leave_type", "reason", "status",
+                      "total_days", "days", "current_approval_level", "remarks"}
+    updates = {k: v for k, v in raw_updates.items() if k in allowed_fields and v is not None and v != ""}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No allowed editable fields provided")
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    updates["last_edited_by"] = current_user.get("user_id")
+
+    result = await db.leave_requests.update_many({"leave_id": {"$in": leave_ids}}, {"$set": updates})
+
+    if updates.get("status") == "approved":
+        leaves = await db.leave_requests.find({"leave_id": {"$in": leave_ids}}, {"_id": 0}).to_list(1000)
+        for lv in leaves:
+            try:
+                await db.leave_balances.update_one(
+                    {"employee_id": lv["employee_id"], "leave_type": lv["leave_type"]},
+                    {"$inc": {"used": lv.get("days", 0), "balance": -lv.get("days", 0)}}
+                )
+            except Exception:
+                pass
+
+    await log_audit(current_user, "leave_bulk_edit", "leave", None,
+                    f"Bulk-updated {result.modified_count}/{len(leave_ids)} leave records: {list(updates.keys())}")
+    return {"matched": result.matched_count, "modified": result.modified_count, "leave_ids": leave_ids}
+
+
 @router.put("/leaves/{leave_id}")
 async def update_leave_request(leave_id: str, request: Request, current_user: dict = Depends(get_current_user)):
     """HR / Super Admin can edit an existing leave record (correct dates, type, reason, status).
@@ -401,7 +442,7 @@ async def update_leave_request(leave_id: str, request: Request, current_user: di
 
     body = await request.json()
     allowed_fields = {"start_date", "end_date", "leave_type", "reason", "status",
-                      "total_days", "current_approval_level", "remarks"}
+                      "total_days", "days", "current_approval_level", "remarks"}
     updates = {k: v for k, v in body.items() if k in allowed_fields}
     if not updates:
         raise HTTPException(status_code=400, detail="No editable fields provided")

@@ -38,29 +38,42 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
     present_days = sum(1 for a in attendance_records if a.get("status") == "present")
     working_days = len(attendance_records) if attendance_records else 26
     attendance_percentage = (present_days / working_days * 100) if working_days > 0 else 100
-    
-    basic = emp.get("basic_salary", 0)
-    da = basic * 0.17
-    hra = basic * 0.27
-    ta = 3000
-    gross = basic + da + hra + ta
-    
-    pf = basic * 0.12
-    esi_employee = gross * 0.0075 if gross <= 21000 else 0
-    esi_employer = gross * 0.0325 if gross <= 21000 else 0
-    professional_tax = 200 if gross > 15000 else 0
-    tds = gross * 0.10 if gross > 50000 else 0
-    
-    late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
-    late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
-    
-    total_deductions = pf + esi_employee + professional_tax + tds + late_penalty
-    net_salary = gross - total_deductions
-    
+
+    salary_type = (emp.get("salary_type") or "breakdown").lower()
+    if salary_type == "consolidated":
+        # Flat consolidated salary: no statutory breakdown
+        consolidated = float(emp.get("consolidated_salary") or 0)
+        basic = 0
+        da = hra = ta = 0
+        gross = consolidated
+        pf = esi_employee = professional_tax = tds = late_penalty = 0
+        total_deductions = 0
+        net_salary = consolidated
+    else:
+        basic = emp.get("basic_salary", 0)
+        da = basic * 0.17
+        hra = basic * 0.27
+        ta = 3000
+        gross = basic + da + hra + ta
+        
+        pf = basic * 0.12
+        esi_employee = gross * 0.0075 if gross <= 21000 else 0
+        esi_employer = gross * 0.0325 if gross <= 21000 else 0
+        professional_tax = 200 if gross > 15000 else 0
+        tds = gross * 0.10 if gross > 50000 else 0
+        
+        late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
+        late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
+        
+        total_deductions = pf + esi_employee + professional_tax + tds + late_penalty
+        net_salary = gross - total_deductions
+
     payroll = PayrollRecord(
         employee_id=payroll_data.employee_id,
         entity_id=payroll_data.entity_id,
         month=payroll_data.month,
+        salary_type=salary_type,
+        consolidated_salary=float(emp.get("consolidated_salary") or 0) if salary_type == "consolidated" else 0,
         basic_salary=basic,
         da=round(da, 2),
         hra=round(hra, 2),
@@ -134,42 +147,71 @@ async def approve_payroll(payroll_id: str, current_user: dict = Depends(require_
 
 @router.put("/payroll/{payroll_id}")
 async def update_payroll_record(payroll_id: str, request: Request, current_user: dict = Depends(get_current_user)):
-    """Update/modify a payroll record (HR/Admin/Finance only)."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr", "finance", "finance_head"):
-        raise HTTPException(status_code=403, detail="Only HR/Admin/Finance can modify payroll records")
-    
+    """Update/modify a payroll record. Only Super Admin and Finance can edit payroll attributes."""
+    if current_user.get("role") not in ("super_admin", "finance", "finance_head"):
+        raise HTTPException(status_code=403, detail="Only Super Admin or Finance Manager can modify payroll records")
+
     body = await request.json()
     body.pop("_id", None)
     body.pop("payroll_id", None)
     body["updated_at"] = datetime.now(timezone.utc).isoformat()
     body["updated_by"] = current_user.get("user_id")
-    
-    # Recalculate net salary if components changed
-    if "basic_salary" in body or "hra" in body or "da" in body:
-        basic = body.get("basic_salary", 0)
-        hra = body.get("hra", 0)
-        da = body.get("da", 0)
-        ta = body.get("transport_allowance", body.get("ta", 0))
-        other_allowances = body.get("other_allowances", 0)
-        gross = basic + hra + da + ta + other_allowances
-        body["gross_salary"] = gross
-        
-        pf = body.get("pf", round(basic * 0.12))
-        esi = body.get("esi", round(gross * 0.0075) if gross <= 21000 else 0)
-        tds = body.get("tds", 0)
-        other_deductions = body.get("other_deductions", 0)
-        total_deductions = pf + esi + tds + other_deductions
-        body["total_deductions"] = total_deductions
-        body["net_salary"] = gross - total_deductions
-    
+
+    # Fetch existing record to compute merged values
+    existing = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0}) or {}
+
+    # Recalculate gross / net based on merged values whenever salary components change.
+    salary_keys = {"basic_salary", "da", "hra", "ta", "other_allowances",
+                   "pf", "esi", "professional_tax", "tds", "late_penalty",
+                   "other_deductions", "consolidated_salary", "salary_type"}
+    if any(k in body for k in salary_keys):
+        merged = {**existing, **body}
+        salary_type = (merged.get("salary_type") or "breakdown").lower()
+        if salary_type == "consolidated":
+            cs = float(merged.get("consolidated_salary") or 0)
+            other_deductions = float(merged.get("other_deductions") or 0)
+            tds = float(merged.get("tds") or 0)
+            body["gross_salary"] = cs
+            body["basic_salary"] = 0
+            body["da"] = 0
+            body["hra"] = 0
+            body["ta"] = 0
+            body["pf"] = 0
+            body["esi"] = 0
+            body["professional_tax"] = 0
+            body["late_penalty"] = 0
+            body["total_deductions"] = round(tds + other_deductions, 2)
+            body["net_salary"] = round(cs - body["total_deductions"], 2)
+        else:
+            basic = float(merged.get("basic_salary") or 0)
+            da = float(merged.get("da") or 0)
+            hra = float(merged.get("hra") or 0)
+            ta = float(merged.get("ta") or 0)
+            other_allowances = float(merged.get("other_allowances") or 0)
+            gross = basic + da + hra + ta + other_allowances
+            pf = float(merged.get("pf") if "pf" in merged else basic * 0.12)
+            esi = float(merged.get("esi") if "esi" in merged else (gross * 0.0075 if gross <= 21000 else 0))
+            prof_tax = float(merged.get("professional_tax") or (200 if gross > 15000 else 0))
+            tds = float(merged.get("tds") or 0)
+            late_penalty = float(merged.get("late_penalty") or 0)
+            other_deductions = float(merged.get("other_deductions") or 0)
+            total_deductions = pf + esi + prof_tax + tds + late_penalty + other_deductions
+            body["gross_salary"] = round(gross, 2)
+            body["pf"] = round(pf, 2)
+            body["esi"] = round(esi, 2)
+            body["professional_tax"] = round(prof_tax, 2)
+            body["total_deductions"] = round(total_deductions, 2)
+            body["net_salary"] = round(gross - total_deductions, 2)
+
     result = await db.payroll.update_one({"payroll_id": payroll_id}, {"$set": body})
     if result.matched_count == 0:
         result = await db.salary_slips.update_one({"payroll_id": payroll_id}, {"$set": body})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Payroll record not found")
-    
-    await log_audit(current_user, "update", "payroll", payroll_id, f"Modified payroll record {payroll_id}")
-    return {"message": "Payroll record updated"}
+
+    await log_audit(current_user, "update", "payroll", payroll_id, f"Modified payroll record {payroll_id}: {list(body.keys())}")
+    updated = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0})
+    return updated or {"message": "Payroll record updated"}
 
 
 
@@ -202,25 +244,40 @@ async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict =
             working_days = len(attendance_records) if attendance_records else 26
             attendance_percentage = (present_days / working_days * 100) if working_days > 0 else 100
             
-            basic = emp.get("basic_salary", 0)
-            if basic <= 0:
-                skipped += 1
-                continue
-            da = basic * 0.17
-            hra = basic * 0.27
-            ta = 3000
-            gross = basic + da + hra + ta
-            pf = basic * 0.12
-            esi_employee = gross * 0.0075 if gross <= 21000 else 0
-            professional_tax = 200 if gross > 15000 else 0
-            tds = gross * 0.10 if gross > 50000 else 0
-            late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
-            late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
-            total_deductions = pf + esi_employee + professional_tax + tds + late_penalty
-            net_salary = gross - total_deductions
+            salary_type = (emp.get("salary_type") or "breakdown").lower()
+            if salary_type == "consolidated":
+                consolidated = float(emp.get("consolidated_salary") or 0)
+                if consolidated <= 0:
+                    skipped += 1
+                    continue
+                basic = 0
+                da = hra = ta = 0
+                gross = consolidated
+                pf = esi_employee = professional_tax = tds = late_penalty = 0
+                total_deductions = 0
+                net_salary = consolidated
+            else:
+                basic = emp.get("basic_salary", 0)
+                if basic <= 0:
+                    skipped += 1
+                    continue
+                da = basic * 0.17
+                hra = basic * 0.27
+                ta = 3000
+                gross = basic + da + hra + ta
+                pf = basic * 0.12
+                esi_employee = gross * 0.0075 if gross <= 21000 else 0
+                professional_tax = 200 if gross > 15000 else 0
+                tds = gross * 0.10 if gross > 50000 else 0
+                late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
+                late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
+                total_deductions = pf + esi_employee + professional_tax + tds + late_penalty
+                net_salary = gross - total_deductions
             
             payroll = PayrollRecord(
                 employee_id=emp["employee_id"], entity_id=entity_id, month=month,
+                salary_type=salary_type,
+                consolidated_salary=float(emp.get("consolidated_salary") or 0) if salary_type == "consolidated" else 0,
                 basic_salary=basic, da=round(da, 2), hra=round(hra, 2), ta=ta,
                 gross_salary=round(gross, 2), pf=round(pf, 2), esi=round(esi_employee, 2),
                 professional_tax=professional_tax, tds=round(tds, 2),

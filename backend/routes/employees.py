@@ -23,6 +23,66 @@ from helpers.audit import log_audit
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+
+def parse_excel_date(value) -> Optional[str]:
+    """Robustly parse a date from an Excel/CSV cell into ISO YYYY-MM-DD.
+    Handles: pandas Timestamp / datetime, ISO strings, Indian DD-MM-YYYY,
+    DD/MM/YYYY, DD.MM.YYYY, and serial numbers. Returns None for blanks/NaT."""
+    import re
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except Exception:
+        pass
+
+    # pandas Timestamp / datetime
+    if hasattr(value, "strftime"):
+        try:
+            return value.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+
+    s = str(value).strip()
+    if not s or s.lower() in ("nan", "nat", "none", "null"):
+        return None
+
+    # Already ISO?  "2024-01-15" or "2024-01-15 00:00:00"
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            return datetime(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            return None
+
+    # Indian format DD-MM-YYYY / DD/MM/YYYY / DD.MM.YYYY (preferred for HRMS data)
+    m = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})", s)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if y < 100:
+            y += 2000 if y < 50 else 1900
+        try:
+            # If day > 12 we know it's DD-MM, otherwise prefer Indian DD-MM as default
+            return datetime(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            # Fallback: maybe MM-DD-YYYY
+            try:
+                return datetime(y, d, mo).strftime("%Y-%m-%d")
+            except ValueError:
+                return None
+
+    # Try pandas parser as last resort with dayfirst=True (Indian convention)
+    try:
+        ts = pd.to_datetime(s, dayfirst=True, errors="coerce")
+        if pd.notna(ts):
+            return ts.strftime("%Y-%m-%d")
+    except Exception:
+        pass
+    return None
+
+
 # ==================== EMPLOYEE ENDPOINTS ====================
 
 @router.post("/employees")
@@ -226,6 +286,8 @@ async def get_bulk_upload_template(current_user: dict = Depends(require_permissi
         'designation': ['Assistant Professor', 'Senior Lecturer'],
         'date_of_joining': ['2023-01-01', '2023-06-15'],
         'appointment_type': ['Permanent', 'Contract'],
+        'salary_type': ['breakdown', 'consolidated'],
+        'consolidated_salary': [0, 75000],
         'gross_salary': [120000, 90000],
         'basic_salary': [80000, 60000],
         'agp': [7000, 6000],
@@ -257,14 +319,15 @@ async def get_bulk_upload_template(current_user: dict = Depends(require_permissi
         instructions = pd.DataFrame({
             'Field': list(template_data.keys()),
             'Required': ['Yes', 'No', 'Yes', 'Yes', 'No', 'No', 'No', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes',
-                         'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No',
+                         'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No',
                          'No', 'No', 'No', 'No', 'No', 'No'],
             'Description': [
                 'Employee first name', 'Middle name', 'Employee last name',
                 'Valid email address (must be unique)', '10-digit phone number', 'Male/Female/Other',
-                'Format: YYYY-MM-DD', 'Professor/Associate Professor/Assistant Professor/Lecturer/etc.',
-                'Department name (e.g., Computer Science)', 'Job designation', 'Format: YYYY-MM-DD',
+                'Format: YYYY-MM-DD or DD-MM-YYYY', 'Professor/Associate Professor/Assistant Professor/Lecturer/etc.',
+                'Department name (e.g., Computer Science)', 'Job designation', 'Format: YYYY-MM-DD or DD-MM-YYYY',
                 'Permanent/Contract/Adhoc/Guest',
+                'breakdown OR consolidated', 'For consolidated salary staff: flat monthly amount in INR',
                 'Monthly gross salary in INR', 'Monthly basic salary in INR',
                 'Academic Grade Pay', 'Dearness Allowance', 'House Rent Allowance',
                 'City Living Allowance', 'Other allowances',
@@ -348,12 +411,14 @@ async def bulk_upload_employees(
                     "email": str(row['email']).strip().lower(),
                     "phone": str(row.get('phone', '')).strip() if pd.notna(row.get('phone')) else None,
                     "gender": str(row.get('gender', '')).strip() if pd.notna(row.get('gender')) else None,
-                    "date_of_birth": str(row.get('date_of_birth', '')).split()[0] if pd.notna(row.get('date_of_birth')) else None,
+                    "date_of_birth": parse_excel_date(row.get('date_of_birth')),
                     "category": str(row['category']).strip(),
                     "department": str(row['department']).strip(),
                     "designation": str(row['designation']).strip(),
-                    "date_of_joining": str(row['date_of_joining']).split()[0],
+                    "date_of_joining": parse_excel_date(row['date_of_joining']) or str(row['date_of_joining']).split()[0],
                     "appointment_type": str(row['appointment_type']).strip(),
+                    "salary_type": str(row.get('salary_type', 'breakdown')).strip().lower() if pd.notna(row.get('salary_type')) else "breakdown",
+                    "consolidated_salary": float(row.get('consolidated_salary', 0)) if pd.notna(row.get('consolidated_salary')) else 0,
                     "basic_salary": float(row.get('basic_salary', 0)) if pd.notna(row.get('basic_salary')) else 0,
                     "gross_salary": float(row.get('gross_salary', 0)) if pd.notna(row.get('gross_salary')) else 0,
                     "agp": float(row.get('agp', 0)) if pd.notna(row.get('agp')) else 0,
@@ -417,6 +482,74 @@ async def bulk_upload_employees(
         
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to process file: {str(e)}")
+
+
+@router.post("/employees/bulk-correct-dates")
+async def bulk_correct_employee_dates(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(require_permission("employees.edit"))
+):
+    """Bulk correct date_of_birth / date_of_joining for existing employees.
+    Excel must contain a unique key column ('email' or 'employee_id') and one or
+    both of: date_of_birth, date_of_joining. Indian DD-MM-YYYY format supported."""
+    if not file.filename.endswith(('.xlsx', '.xls', '.csv')):
+        raise HTTPException(status_code=400, detail="Upload .xlsx / .xls / .csv file")
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can run bulk correction")
+
+    contents = await file.read()
+    try:
+        if file.filename.endswith('.csv'):
+            df = pd.read_csv(io.BytesIO(contents))
+        else:
+            df = pd.read_excel(io.BytesIO(contents))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse file: {e}")
+
+    cols = [c.strip().lower() for c in df.columns]
+    df.columns = cols
+    key_col = "employee_id" if "employee_id" in cols else ("email" if "email" in cols else None)
+    if not key_col:
+        raise HTTPException(status_code=400, detail="File must contain 'email' or 'employee_id' column")
+    if not any(c in cols for c in ["date_of_birth", "dob", "date_of_joining", "doj"]):
+        raise HTTPException(status_code=400, detail="File must contain date_of_birth and/or date_of_joining column")
+
+    updated, skipped, errors = 0, 0, []
+    for idx, row in df.iterrows():
+        try:
+            key_value = row.get(key_col)
+            if pd.isna(key_value):
+                continue
+            query = {key_col: str(key_value).strip().lower() if key_col == "email" else str(key_value).strip()}
+            existing = await db.employees.find_one(query, {"_id": 0, "employee_id": 1})
+            if not existing:
+                errors.append({"row": idx + 2, "key": str(key_value), "error": "Employee not found"})
+                continue
+
+            updates = {}
+            dob_val = row.get("date_of_birth", row.get("dob"))
+            if pd.notna(dob_val):
+                parsed = parse_excel_date(dob_val)
+                if parsed:
+                    updates["date_of_birth"] = parsed
+            doj_val = row.get("date_of_joining", row.get("doj"))
+            if pd.notna(doj_val):
+                parsed = parse_excel_date(doj_val)
+                if parsed:
+                    updates["date_of_joining"] = parsed
+            if not updates:
+                skipped += 1
+                continue
+            updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+            await db.employees.update_one({"employee_id": existing["employee_id"]}, {"$set": updates})
+            updated += 1
+        except Exception as e:
+            errors.append({"row": idx + 2, "key": str(row.get(key_col, "")), "error": str(e)})
+
+    await log_audit(current_user, "bulk_correct_dates", "employee", None,
+                    f"Corrected dates for {updated} employees, {len(errors)} errors")
+    return {"message": f"Updated {updated} records, skipped {skipped}, errors {len(errors)}",
+            "updated": updated, "skipped": skipped, "errors": errors}
 
 
 # ==================== EMPLOYEE PHOTO UPLOAD ====================

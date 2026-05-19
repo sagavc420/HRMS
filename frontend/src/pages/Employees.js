@@ -66,6 +66,7 @@ export default function Employees() {
     entity_id: '', first_name: '', middle_name: '', last_name: '', email: '', phone: '',
     gender: '', date_of_birth: '', category: '', department: '', designation: '',
     date_of_joining: '', appointment_type: 'Permanent',
+    salary_type: 'breakdown', consolidated_salary: '',
     gross_salary: '', basic_salary: '', agp: '', da: '', hra: '', cla: '', other_allowance: '',
     provident_fund: '', profession_tax: '', bus: '', accommodation: '', tds: '', localmart: '', other_deduction: '',
     highest_qualification: '', specialization: '', experience_years: 0, address: '',
@@ -306,6 +307,36 @@ export default function Employees() {
     }
   };
 
+  const handleBulkDateCorrection = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(`${API_URL}/api/employees/bulk-correct-dates`, {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        body: fd,
+        credentials: 'include'
+      });
+      const result = await res.json();
+      if (res.ok) {
+        toast.success(result.message || 'Dates corrected');
+        if (result.errors?.length) {
+          console.warn('Bulk date correction errors:', result.errors);
+          toast.warning(`${result.errors.length} row(s) had errors - check console`);
+        }
+        fetchEmployees();
+      } else {
+        toast.error(result.detail || 'Correction failed');
+      }
+    } catch (err) {
+      toast.error('Failed to correct dates');
+    }
+    e.target.value = '';
+  };
+
   const filteredEmployees = employees.filter(emp => {
     const searchLower = searchTerm.toLowerCase();
     const matchSearch = !searchTerm || (
@@ -445,6 +476,30 @@ export default function Employees() {
                     <Button variant="outline" onClick={handleDownloadTemplate} data-testid="download-template-btn">
                       <Download className="w-4 h-4 mr-2" />
                       Download Template
+                    </Button>
+                  </div>
+
+                  {/* Date Correction tool */}
+                  <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg">
+                    <h4 className="font-medium mb-1 text-amber-900">Correct DOB / DOJ in bulk</h4>
+                    <p className="text-xs text-amber-700 mb-3">
+                      Upload an Excel/CSV with columns <code>email</code> (or <code>employee_id</code>) and <code>date_of_birth</code> / <code>date_of_joining</code>.
+                      Indian DD-MM-YYYY format is fully supported.
+                    </p>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      onChange={handleBulkDateCorrection}
+                      className="hidden"
+                      id="bulk-date-correct-input"
+                      data-testid="bulk-date-correct-input"
+                    />
+                    <Button variant="outline" className="border-amber-500 text-amber-700 hover:bg-amber-100"
+                      onClick={() => document.getElementById('bulk-date-correct-input')?.click()}
+                      data-testid="bulk-date-correct-btn"
+                    >
+                      <Upload className="w-4 h-4 mr-2" />
+                      Upload Date Correction File
                     </Button>
                   </div>
                   
@@ -661,6 +716,26 @@ export default function Employees() {
 
                   {/* Salary & Allowances */}
                   <p className="text-xs font-semibold text-amber-600 pt-2 border-t">Salary & Allowances (Monthly in INR)</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Salary Type</Label>
+                      <Select value={formData.salary_type} onValueChange={(v) => setFormData({ ...formData, salary_type: v })}>
+                        <SelectTrigger data-testid="salary-type-select"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="breakdown">Breakdown (Basic + DA + HRA + ...)</SelectItem>
+                          <SelectItem value="consolidated">Consolidated (Single flat amount)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {formData.salary_type === 'consolidated' && (
+                      <div className="space-y-1">
+                        <Label>Consolidated Salary *</Label>
+                        <Input type="number" value={formData.consolidated_salary} onChange={(e) => setFormData({ ...formData, consolidated_salary: e.target.value })} placeholder="Flat monthly amount" data-testid="consolidated-salary-input" />
+                      </div>
+                    )}
+                  </div>
+                  {formData.salary_type !== 'consolidated' && (
+                  <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
                     <div className="space-y-1">
                       <Label>Gross Salary</Label>
@@ -728,6 +803,8 @@ export default function Employees() {
                       <Input type="number" value={formData.other_deduction} onChange={(e) => setFormData({ ...formData, other_deduction: e.target.value })} data-testid="other-ded-input" />
                     </div>
                   </div>
+                  </>
+                  )}
 
                   {/* Qualifications & Bank */}
                   <p className="text-xs font-semibold text-purple-600 pt-2 border-t">Qualifications & Bank Details</p>

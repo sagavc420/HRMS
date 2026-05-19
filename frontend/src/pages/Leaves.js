@@ -64,6 +64,9 @@ export default function Leaves() {
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
   const [analytics, setAnalytics] = useState(null);
   const [editingLeave, setEditingLeave] = useState(null);
+  const [selectedLeaveIds, setSelectedLeaveIds] = useState([]);
+  const [bulkUpdates, setBulkUpdates] = useState({ status: '', leave_type: '' });
+  const [bulkSaving, setBulkSaving] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('all');
   const [formData, setFormData] = useState({
@@ -317,6 +320,50 @@ export default function Leaves() {
       setEditingLeave(null);
       fetchData();
     } catch (err) { toast.error(err.message); }
+  };
+
+  const handleBulkLeaveUpdate = async (e) => {
+    e?.preventDefault();
+    if (selectedLeaveIds.length === 0) {
+      toast.error('Select at least one leave record');
+      return;
+    }
+    const updates = {};
+    if (bulkUpdates.status) updates.status = bulkUpdates.status;
+    if (bulkUpdates.leave_type) updates.leave_type = bulkUpdates.leave_type;
+    if (Object.keys(updates).length === 0) {
+      toast.error('Choose at least one field to update');
+      return;
+    }
+    setBulkSaving(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/leaves/bulk-update`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+        credentials: 'include',
+        body: JSON.stringify({ leave_ids: selectedLeaveIds, updates })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Bulk update failed');
+      toast.success(`Updated ${data.modified} of ${selectedLeaveIds.length} records`);
+      setSelectedLeaveIds([]);
+      setBulkUpdates({ status: '', leave_type: '' });
+      fetchData();
+    } catch (err) { toast.error(err.message); }
+    finally { setBulkSaving(false); }
+  };
+
+  const toggleLeaveSelection = (leaveId) => {
+    setSelectedLeaveIds(prev => prev.includes(leaveId) ? prev.filter(id => id !== leaveId) : [...prev, leaveId]);
+  };
+  const toggleAllVisible = () => {
+    const visibleIds = filteredRequests.map(l => l.leave_id);
+    if (visibleIds.every(id => selectedLeaveIds.includes(id))) {
+      setSelectedLeaveIds(prev => prev.filter(id => !visibleIds.includes(id)));
+    } else {
+      setSelectedLeaveIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+    }
   };
 
   const pendingCount = leaveRequests.filter(l => ['pending', 'pending_l2', 'pending_l3'].includes(l.status)).length;
@@ -702,6 +749,31 @@ export default function Leaves() {
               </div>
             </CardHeader>
             <CardContent>
+              {/* Bulk Update Toolbar - HR / Super Admin only */}
+              {canEdit && selectedLeaveIds.length > 0 && (
+                <div className="mb-4 p-3 rounded-lg border-2 border-[#DC2626] bg-red-50 dark:bg-red-950/20 flex flex-col md:flex-row items-stretch md:items-center gap-3" data-testid="bulk-leave-toolbar">
+                  <span className="text-sm font-semibold text-[#DC2626]">{selectedLeaveIds.length} selected</span>
+                  <Select value={bulkUpdates.status} onValueChange={(v) => setBulkUpdates({ ...bulkUpdates, status: v })}>
+                    <SelectTrigger className="w-[180px]" data-testid="bulk-status-select"><SelectValue placeholder="Set Status…" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="pending">Pending HOD</SelectItem>
+                      <SelectItem value="pending_l2">Pending Principal</SelectItem>
+                      <SelectItem value="pending_l3">Pending HR</SelectItem>
+                      <SelectItem value="approved">Approved</SelectItem>
+                      <SelectItem value="rejected">Rejected</SelectItem>
+                      <SelectItem value="cancelled">Cancelled</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select value={bulkUpdates.leave_type} onValueChange={(v) => setBulkUpdates({ ...bulkUpdates, leave_type: v })}>
+                    <SelectTrigger className="w-[180px]" data-testid="bulk-type-select"><SelectValue placeholder="Set Leave Type…" /></SelectTrigger>
+                    <SelectContent>{LEAVE_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <Button onClick={handleBulkLeaveUpdate} disabled={bulkSaving} className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" data-testid="bulk-apply-btn">
+                    {bulkSaving ? 'Applying…' : 'Apply to Selected'}
+                  </Button>
+                  <Button variant="outline" onClick={() => setSelectedLeaveIds([])} data-testid="bulk-clear-btn">Clear</Button>
+                </div>
+              )}
               {loading ? (
                 <div className="space-y-4">
                   {[...Array(5)].map((_, i) => (
@@ -719,6 +791,17 @@ export default function Leaves() {
                   <Table>
                     <TableHeader>
                       <TableRow>
+                        {canEdit && (
+                          <TableHead className="w-10">
+                            <input
+                              type="checkbox"
+                              checked={filteredRequests.length > 0 && filteredRequests.every(l => selectedLeaveIds.includes(l.leave_id))}
+                              onChange={toggleAllVisible}
+                              data-testid="bulk-leave-select-all"
+                              className="w-4 h-4 accent-[#DC2626]"
+                            />
+                          </TableHead>
+                        )}
                         <TableHead>Employee</TableHead>
                         <TableHead>Leave Type</TableHead>
                         <TableHead>Duration</TableHead>
@@ -735,6 +818,17 @@ export default function Leaves() {
                         
                         return (
                           <TableRow key={leave.leave_id} data-testid={`leave-row-${leave.leave_id}`}>
+                            {canEdit && (
+                              <TableCell>
+                                <input
+                                  type="checkbox"
+                                  checked={selectedLeaveIds.includes(leave.leave_id)}
+                                  onChange={() => toggleLeaveSelection(leave.leave_id)}
+                                  data-testid={`select-leave-${leave.leave_id}`}
+                                  className="w-4 h-4 accent-[#DC2626]"
+                                />
+                              </TableCell>
+                            )}
                             <TableCell>
                               <div>
                                 <p className="font-medium">{getEmployeeName(leave.employee_id)}</p>
