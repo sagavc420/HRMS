@@ -189,9 +189,11 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
             ta = float(merged.get("ta") or 0)
             other_allowances = float(merged.get("other_allowances") or 0)
             gross = basic + da + hra + ta + other_allowances
-            pf = float(merged.get("pf") if "pf" in merged else basic * 0.12)
-            esi = float(merged.get("esi") if "esi" in merged else (gross * 0.0075 if gross <= 21000 else 0))
-            prof_tax = float(merged.get("professional_tax") or (200 if gross > 15000 else 0))
+            # Recompute PF / ESI / Prof.Tax from new gross/basic UNLESS the caller
+            # explicitly provided them in the request body (manual override).
+            pf = float(body["pf"]) if "pf" in body else round(basic * 0.12, 2)
+            esi = float(body["esi"]) if "esi" in body else round(gross * 0.0075, 2) if gross <= 21000 else 0
+            prof_tax = float(body["professional_tax"]) if "professional_tax" in body else (200 if gross > 15000 else 0)
             tds = float(merged.get("tds") or 0)
             late_penalty = float(merged.get("late_penalty") or 0)
             other_deductions = float(merged.get("other_deductions") or 0)

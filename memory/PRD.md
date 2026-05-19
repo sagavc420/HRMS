@@ -63,6 +63,12 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **My Attendance scoped to self**: New `GET /api/me/attendance` (no permission required, scoped to email→employee_id). MyAttendance UI switched from `/api/attendance` (which leaked everyone's records to managers/HR) to this endpoint.
 - **Payroll delete fix**: Root cause was collection mismatch — `delete_payroll_record` was querying `db.salary_slips` but generate/get/update use `db.payroll`. Fixed; also fixed the same inconsistency in update endpoint. Employee role correctly returns 403. All 13/13 regression tests pass.
 
+### Iteration 33 (Feb 2026) — Payroll edit, Consolidated salary, Bulk leave update, DOB parser
+- **Payroll per-attribute edit**: `PUT /api/payroll/{payroll_id}` now restricted to `super_admin`, `finance`, `finance_head` only (HR/admin denied). All components editable (basic/da/hra/ta/pf/esi/professional_tax/tds/late_penalty/other_deductions/other_allowances/status). Gross & net auto-recalculate; PF/ESI/PT recompute from new basic UNLESS body explicitly overrides them.
+- **Consolidated salary**: `Employee.salary_type` ∈ {breakdown, consolidated} + `consolidated_salary`. When consolidated, payroll generation/edit sets gross=net=consolidated with zero statutory deductions. Toggle exposed in Add-Employee form, Payroll Edit dialog, and bulk-upload template.
+- **HR bulk leave update**: New `PUT /api/leaves/bulk-update` (registered BEFORE `/leaves/{leave_id}` to avoid path collision). Frontend Leaves table now has checkbox column for HR/Super Admin; selecting rows reveals a toolbar with Set Status / Set Leave Type / Apply.
+- **DOB ingestion fix**: New `parse_excel_date()` helper supports Indian DD-MM-YYYY, DD/MM/YYYY, ISO, pandas Timestamp, and serials (dayfirst=True). Applied to `bulk-upload`. New `POST /api/employees/bulk-correct-dates` endpoint accepts Excel/CSV with `email`/`employee_id` + `date_of_birth`/`date_of_joining` to retroactively fix existing records. HR-accessible from Bulk Upload dialog. **17/17 backend pytest pass.**
+
 ## Upcoming Tasks
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
@@ -71,3 +77,4 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
+
