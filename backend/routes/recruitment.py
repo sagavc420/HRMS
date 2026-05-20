@@ -933,3 +933,350 @@ async def rc_set_application_status(application_id: str, request: Request, curre
         raise HTTPException(status_code=404, detail="Application not found")
     await log_audit(current_user, "update", "recruitment_application", application_id, f"Status -> {new_status}: {note}")
     return await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+
+
+# ==================== RECRUITMENT PHASE 2 — HOD / Director / Hire ====================
+
+def _is_hod(user: dict) -> bool:
+    return user.get("role") in ("hod", "super_admin", "admin")
+
+
+def _is_director(user: dict) -> bool:
+    # Trustee / Director equivalence: principal or super_admin perform the final interview.
+    return user.get("role") in ("director", "principal", "super_admin")
+
+
+def _has_role(user: dict, *roles) -> bool:
+    return user.get("role") in roles
+
+
+@router.get("/recruitment/queue/hod")
+async def rc_hod_queue(current_user: dict = Depends(get_current_user)):
+    """Applications waiting for HOD review. HOD sees only their assigned-dept applications
+    unless they're super_admin."""
+    if not _is_hod(current_user):
+        raise HTTPException(status_code=403, detail="Only HOD / Super Admin can view this queue")
+    q: Dict[str, Any] = {"status": {"$in": ["shortlisted", "hod_review"]}}
+    # Scope by HOD's employee_id (link via assigned_hod_employee_id on jobs)
+    if current_user.get("role") == "hod":
+        # Find jobs this HOD owns OR jobs in the HOD's department
+        hod_email = (current_user.get("email") or "").lower()
+        hod_emp = await db.employees.find_one({"email": hod_email}, {"_id": 0, "employee_id": 1, "department": 1})
+        if hod_emp:
+            jobs = await db.recruitment_jobs.find(
+                {"$or": [{"assigned_hod_employee_id": hod_emp["employee_id"]}, {"department": hod_emp.get("department", "")}]},
+                {"_id": 0, "job_code": 1}
+            ).to_list(500)
+            allowed = [j["job_code"] for j in jobs]
+            q["job_code"] = {"$in": allowed} if allowed else {"$in": ["__none__"]}
+    apps = await db.recruitment_applications.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return apps
+
+
+@router.put("/recruitment/applications/{application_id}/hod-score")
+async def rc_hod_score(application_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """HOD records demo+interview scoring per the Performa Sheet (Teaching) or
+    rating sheet (Non-Teaching)."""
+    if not _is_hod(current_user):
+        raise HTTPException(status_code=403, detail="Only HOD / Super Admin can score applications")
+    body = await request.json()
+    app_doc = await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if app_doc.get("status") in ("hired", "rejected"):
+        raise HTTPException(status_code=400, detail="Cannot score an application that is already hired or rejected")
+
+    is_teaching = app_doc.get("schema") == "teaching"
+    score: Dict[str, Any] = {
+        "demo_topic": (body.get("demo_topic") or "").strip(),
+        "demo_date": (body.get("demo_date") or "").strip(),
+        "remark": (body.get("remark") or "").strip(),
+        "by_user_id": current_user.get("user_id"),
+        "by_name": current_user.get("name", ""),
+        "scored_at": _now_iso(),
+    }
+    if is_teaching:
+        # Each 0..10 per Teaching.docx Performa Sheet
+        keys = ["subject_knowledge", "communication", "board_work", "handling_queries", "body_language", "presentation"]
+        for k in keys:
+            v = body.get(k)
+            if v is None: continue
+            try:
+                v = float(v)
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"{k} must be a number")
+            if v < 0 or v > 10:
+                raise HTTPException(status_code=400, detail=f"{k} must be between 0 and 10")
+            score[k] = v
+        score["total"] = round(sum(float(score.get(k, 0)) for k in keys), 2)
+        score["max_total"] = 60
+    else:
+        # Non-Teaching: 0..5 per rating per docx
+        keys = ["personality", "communication", "knowledge", "body_language"]
+        for k in keys:
+            v = body.get(k)
+            if v is None: continue
+            try:
+                v = float(v)
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"{k} must be a number")
+            if v < 0 or v > 5:
+                raise HTTPException(status_code=400, detail=f"{k} must be between 0 and 5")
+            score[k] = v
+        score["total"] = round(sum(float(score.get(k, 0)) for k in keys), 2)
+        score["max_total"] = 20
+        suit = (body.get("suitability") or "").strip()
+        if suit:
+            if suit not in ("Suitable", "Not Suitable", "Other"):
+                raise HTTPException(status_code=400, detail="suitability must be Suitable, Not Suitable, or Other")
+            score["suitability"] = suit
+
+    new_status = "hod_review"
+    await db.recruitment_applications.update_one(
+        {"application_id": application_id},
+        {"$set": {"hod_score": score, "status": new_status, "updated_at": _now_iso()},
+         "$push": {"stage_history": {
+             "stage": "hod_review", "at": _now_iso(),
+             "by": current_user.get("user_id"), "by_name": current_user.get("name", ""),
+             "note": f"HOD score recorded: {score['total']}/{score['max_total']}"
+         }}}
+    )
+    await log_audit(current_user, "score", "recruitment_application", application_id,
+                    f"HOD scoring: total={score['total']}/{score['max_total']}")
+    return await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+
+
+@router.put("/recruitment/applications/{application_id}/forward-to-director")
+async def rc_forward_to_director(application_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """HOD forwards a scored candidate to the Director for the final interview."""
+    if not _is_hod(current_user):
+        raise HTTPException(status_code=403, detail="Only HOD / Super Admin can forward to Director")
+    body = await request.json() if request.headers.get("content-length") and int(request.headers.get("content-length", "0") or 0) > 0 else {}
+    note = (body.get("note") or "").strip() if isinstance(body, dict) else ""
+    app_doc = await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0, "hod_score": 1, "status": 1})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if not app_doc.get("hod_score"):
+        raise HTTPException(status_code=400, detail="HOD must score the candidate before forwarding")
+    await db.recruitment_applications.update_one(
+        {"application_id": application_id},
+        {"$set": {"status": "forwarded_to_director", "updated_at": _now_iso()},
+         "$push": {"stage_history": {
+             "stage": "forwarded_to_director", "at": _now_iso(),
+             "by": current_user.get("user_id"), "by_name": current_user.get("name", ""),
+             "note": note or "Forwarded for Director interview"
+         }}}
+    )
+    await log_audit(current_user, "forward", "recruitment_application", application_id, "HOD -> Director")
+    return await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+
+
+@router.get("/recruitment/queue/director")
+async def rc_director_queue(current_user: dict = Depends(get_current_user)):
+    """Director's queue: applications awaiting final interview."""
+    if not _is_director(current_user):
+        raise HTTPException(status_code=403, detail="Only Director (Principal/Super Admin) can view this queue")
+    apps = await db.recruitment_applications.find(
+        {"status": {"$in": ["forwarded_to_director", "director_review"]}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
+    return apps
+
+
+@router.put("/recruitment/applications/{application_id}/director-review")
+async def rc_director_review(application_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """Director records final interview decision."""
+    if not _is_director(current_user):
+        raise HTTPException(status_code=403, detail="Only Director can submit final review")
+    body = await request.json()
+    recommendation = (body.get("recommendation") or "").strip()
+    if recommendation not in ("recommend", "reject"):
+        raise HTTPException(status_code=400, detail="recommendation must be 'recommend' or 'reject'")
+    review = {
+        "recommendation": recommendation,
+        "remark": (body.get("remark") or "").strip(),
+        "score": body.get("score"),
+        "by_user_id": current_user.get("user_id"),
+        "by_name": current_user.get("name", ""),
+        "reviewed_at": _now_iso(),
+    }
+    new_status = "recommended" if recommendation == "recommend" else "rejected"
+    await db.recruitment_applications.update_one(
+        {"application_id": application_id},
+        {"$set": {"director_review": review, "status": new_status, "updated_at": _now_iso()},
+         "$push": {"stage_history": {
+             "stage": new_status, "at": _now_iso(),
+             "by": current_user.get("user_id"), "by_name": current_user.get("name", ""),
+             "note": f"Director: {recommendation} — {review['remark']}"
+         }}}
+    )
+    await log_audit(current_user, "review", "recruitment_application", application_id, f"Director {recommendation}")
+    return await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+
+
+@router.put("/recruitment/applications/{application_id}/offer")
+async def rc_set_offer(application_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """HR fills the offer details (salary / joining date / entity / appointment_type)."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can set offer details")
+    body = await request.json()
+    app_doc = await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0, "status": 1})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if app_doc.get("status") not in ("recommended", "approved"):
+        raise HTTPException(status_code=400, detail="Offer can only be set after Director recommendation")
+    offer = {
+        "gross_salary": float(body.get("gross_salary") or 0) or None,
+        "basic_salary": float(body.get("basic_salary") or 0) or None,
+        "joining_date": (body.get("joining_date") or "").strip(),
+        "entity_id": (body.get("entity_id") or "").strip(),
+        "appointment_type": (body.get("appointment_type") or "Permanent").strip(),
+        "department": (body.get("department") or "").strip(),
+        "designation": (body.get("designation") or "").strip(),
+        "salary_type": (body.get("salary_type") or "breakdown").strip(),
+        "consolidated_salary": float(body.get("consolidated_salary") or 0) or 0,
+        "set_by_user_id": current_user.get("user_id"),
+        "set_by_name": current_user.get("name", ""),
+        "set_at": _now_iso(),
+    }
+    await db.recruitment_applications.update_one(
+        {"application_id": application_id},
+        {"$set": {"offer": offer, "updated_at": _now_iso()},
+         "$push": {"stage_history": {
+             "stage": "offer_set", "at": _now_iso(),
+             "by": current_user.get("user_id"), "by_name": current_user.get("name", ""),
+             "note": f"Offer: ₹{offer.get('gross_salary') or offer.get('consolidated_salary')}/mo, joining {offer['joining_date']}"
+         }}}
+    )
+    await log_audit(current_user, "offer", "recruitment_application", application_id, "Offer details captured")
+    return await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+
+
+@router.put("/recruitment/applications/{application_id}/hire-approve")
+async def rc_hire_approve(application_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """Super Admin final approval. Auto-creates an Employee record + User account using
+    biodata + offer details, then marks the application as 'hired'."""
+    if not _has_role(current_user, "super_admin"):
+        raise HTTPException(status_code=403, detail="Only Super Admin can finalize hiring")
+    app_doc = await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if app_doc.get("status") not in ("recommended", "approved"):
+        raise HTTPException(status_code=400, detail="Only Director-recommended candidates can be hired")
+    offer = app_doc.get("offer") or {}
+    if not offer or not offer.get("joining_date"):
+        raise HTTPException(status_code=400, detail="HR must set offer details (joining_date / salary) before hiring")
+
+    bio = app_doc.get("biodata") or {}
+    # Parse name into first/last
+    full_name = (app_doc.get("candidate_name") or bio.get("name") or "").strip()
+    parts = full_name.split()
+    first_name = parts[0] if parts else "Candidate"
+    last_name = " ".join(parts[1:]) if len(parts) > 1 else "—"
+
+    # Resolve entity_id
+    entity_id = offer.get("entity_id") or app_doc.get("entity_id") or ""
+    if not entity_id:
+        # Fallback to first active entity
+        first_entity = await db.entities.find_one({}, {"_id": 0, "entity_id": 1})
+        entity_id = first_entity.get("entity_id") if first_entity else ""
+
+    # Duplicate guard
+    email = (app_doc.get("email") or "").lower()
+    existing_emp = await db.employees.find_one({"email": email}, {"_id": 0, "employee_id": 1})
+    if existing_emp:
+        raise HTTPException(status_code=409, detail=f"Employee with this email already exists ({existing_emp['employee_id']})")
+
+    salary_type = offer.get("salary_type") or "breakdown"
+    employee = {
+        "employee_id": f"EMP{uuid.uuid4().hex[:8].upper()}",
+        "entity_id": entity_id,
+        "first_name": first_name,
+        "last_name": last_name,
+        "email": email,
+        "phone": app_doc.get("phone") or bio.get("phone1") or "",
+        "address": bio.get("address") or "",
+        "date_of_birth": bio.get("date_of_birth") or None,
+        "gender": bio.get("gender") or None,
+        "category": offer.get("appointment_type") or "Permanent",
+        "department": offer.get("department") or app_doc.get("department") or "",
+        "designation": offer.get("designation") or app_doc.get("designation") or app_doc.get("job_title") or "",
+        "date_of_joining": offer["joining_date"],
+        "appointment_type": offer.get("appointment_type") or "Permanent",
+        "salary_type": salary_type,
+        "consolidated_salary": float(offer.get("consolidated_salary") or 0) if salary_type == "consolidated" else 0,
+        "basic_salary": float(offer.get("basic_salary") or 0) if salary_type == "breakdown" else 0,
+        "gross_salary": float(offer.get("gross_salary") or 0) if salary_type == "breakdown" else 0,
+        "is_active": True,
+        "hired_from_application_id": application_id,
+        "created_by": current_user.get("user_id"),
+        "created_at": _now_iso(),
+    }
+    await db.employees.insert_one(employee)
+    employee.pop("_id", None)
+
+    # Create login User (with auto-generated temp password)
+    temp_password = uuid.uuid4().hex[:10]
+    user_doc = {
+        "user_id": f"user_{uuid.uuid4().hex[:12]}",
+        "email": email,
+        "name": full_name,
+        "role": "employee",
+        "entity_id": entity_id,
+        "employee_id": employee["employee_id"],
+        "password_hash": hash_password(temp_password),
+        "is_active": True,
+        "must_change_password": True,
+        "created_at": _now_iso(),
+        "created_by": current_user.get("user_id"),
+    }
+    await db.users.insert_one(user_doc)
+
+    # Seed leave balances using LEAVE_TYPES
+    bals = []
+    for lt in LEAVE_TYPES:
+        bals.append({"employee_id": employee["employee_id"], "leave_type": lt, "total": 0, "used": 0, "balance": 0})
+    if bals:
+        await db.leave_balances.insert_many(bals)
+
+    # Update application
+    await db.recruitment_applications.update_one(
+        {"application_id": application_id},
+        {"$set": {
+            "status": "hired",
+            "updated_at": _now_iso(),
+            "hire_result": {
+                "employee_id": employee["employee_id"],
+                "user_id": user_doc["user_id"],
+                "temp_password": temp_password,
+                "approved_by": current_user.get("user_id"),
+                "approved_at": _now_iso(),
+            }
+        },
+         "$push": {"stage_history": {
+             "stage": "hired", "at": _now_iso(),
+             "by": current_user.get("user_id"), "by_name": current_user.get("name", ""),
+             "note": f"Hired — employee_id={employee['employee_id']}"
+         }}}
+    )
+    await log_audit(current_user, "hire", "recruitment_application", application_id,
+                    f"Hired -> employee_id={employee['employee_id']}")
+    return {
+        "message": "Candidate hired and Employee record created",
+        "application_id": application_id,
+        "employee_id": employee["employee_id"],
+        "user_id": user_doc["user_id"],
+        "login_email": email,
+        "temp_password": temp_password,
+    }
+
+
+@router.get("/recruitment/queue/hr-approval")
+async def rc_hr_approval_queue(current_user: dict = Depends(get_current_user)):
+    """Director-recommended candidates awaiting HR offer / Super Admin approval."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    apps = await db.recruitment_applications.find(
+        {"status": {"$in": ["recommended", "approved"]}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
+    return apps
+

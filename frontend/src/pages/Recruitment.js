@@ -68,8 +68,16 @@ export default function Recruitment() {
   const [appDetail, setAppDetail] = useState(null);
   const [filters, setFilters] = useState({ job_code: '', department: '', category: '', status: '' });
   const [searchTerm, setSearchTerm] = useState('');
+  // Phase 2 queues
+  const [hodQueue, setHodQueue] = useState([]);
+  const [directorQueue, setDirectorQueue] = useState([]);
+  const [hireQueue, setHireQueue] = useState([]);
 
   const isHRorAdmin = ['hr', 'admin', 'super_admin'].includes(user?.role);
+  const isHOD = ['hod', 'super_admin', 'admin'].includes(user?.role);
+  const isDirector = ['director', 'principal', 'super_admin'].includes(user?.role);
+  const isSuperAdmin = user?.role === 'super_admin';
+  const canAccess = isHRorAdmin || isHOD || isDirector;
 
   const fetchJobs = useCallback(async () => {
     try {
@@ -100,14 +108,45 @@ export default function Recruitment() {
     } catch (e) { console.error(e); }
   }, []);
 
+  const fetchHodQueue = useCallback(async () => {
+    if (!isHOD) return;
+    try {
+      const res = await fetch(`${API}/api/recruitment/queue/hod`, { headers: headers(), credentials: 'include' });
+      if (res.ok) setHodQueue(await res.json());
+    } catch (e) { console.error(e); }
+  }, [isHOD]);
+
+  const fetchDirectorQueue = useCallback(async () => {
+    if (!isDirector) return;
+    try {
+      const res = await fetch(`${API}/api/recruitment/queue/director`, { headers: headers(), credentials: 'include' });
+      if (res.ok) setDirectorQueue(await res.json());
+    } catch (e) { console.error(e); }
+  }, [isDirector]);
+
+  const fetchHireQueue = useCallback(async () => {
+    if (!isHRorAdmin) return;
+    try {
+      const res = await fetch(`${API}/api/recruitment/queue/hr-approval`, { headers: headers(), credentials: 'include' });
+      if (res.ok) setHireQueue(await res.json());
+    } catch (e) { console.error(e); }
+  }, [isHRorAdmin]);
+
+  const refreshAllQueues = useCallback(() => {
+    fetchApplications();
+    fetchHodQueue();
+    fetchDirectorQueue();
+    fetchHireQueue();
+  }, [fetchApplications, fetchHodQueue, fetchDirectorQueue, fetchHireQueue]);
+
   useEffect(() => {
     const run = async () => {
       setLoading(true);
-      await Promise.all([fetchJobs(), fetchApplications(), fetchEmployees()]);
+      await Promise.all([fetchJobs(), fetchApplications(), fetchEmployees(), fetchHodQueue(), fetchDirectorQueue(), fetchHireQueue()]);
       setLoading(false);
     };
     run();
-  }, [fetchJobs, fetchApplications, fetchEmployees]);
+  }, [fetchJobs, fetchApplications, fetchEmployees, fetchHodQueue, fetchDirectorQueue, fetchHireQueue]);
 
   useEffect(() => { fetchApplications(); }, [filters, fetchApplications]);
 
@@ -198,9 +237,77 @@ export default function Recruitment() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Update failed');
-      toast.success(`Status -> ${status}`); fetchApplications();
+      toast.success(`Status -> ${status}`); refreshAllQueues();
       if (appDetail?.application_id === application_id) setAppDetail(data);
     } catch (err) { toast.error(err.message); }
+  };
+
+  // ---- Phase 2 action helpers ----
+  const submitHodScore = async (application_id, payload) => {
+    try {
+      const res = await fetch(`${API}/api/recruitment/applications/${application_id}/hod-score`, {
+        method: 'PUT', headers: jheaders(), credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Score failed');
+      toast.success(`Score saved (${data.hod_score?.total}/${data.hod_score?.max_total})`);
+      setAppDetail(data); refreshAllQueues();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const forwardToDirector = async (application_id, note = '') => {
+    try {
+      const res = await fetch(`${API}/api/recruitment/applications/${application_id}/forward-to-director`, {
+        method: 'PUT', headers: jheaders(), credentials: 'include',
+        body: JSON.stringify({ note })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Forward failed');
+      toast.success('Forwarded to Director');
+      setAppDetail(data); refreshAllQueues();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const submitDirectorReview = async (application_id, payload) => {
+    try {
+      const res = await fetch(`${API}/api/recruitment/applications/${application_id}/director-review`, {
+        method: 'PUT', headers: jheaders(), credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Review failed');
+      toast.success(`Director ${payload.recommendation === 'recommend' ? 'recommended' : 'rejected'} the candidate`);
+      setAppDetail(data); refreshAllQueues();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const submitOffer = async (application_id, payload) => {
+    try {
+      const res = await fetch(`${API}/api/recruitment/applications/${application_id}/offer`, {
+        method: 'PUT', headers: jheaders(), credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Offer failed');
+      toast.success('Offer saved'); setAppDetail(data); refreshAllQueues();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const submitHireApprove = async (application_id) => {
+    if (!window.confirm('Approve and hire this candidate? This will create an Employee record and a login User account.')) return;
+    try {
+      const res = await fetch(`${API}/api/recruitment/applications/${application_id}/hire-approve`, {
+        method: 'PUT', headers: jheaders(), credentials: 'include', body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Hire failed');
+      toast.success(`Hired! Employee ID: ${data.employee_id} · temp password: ${data.temp_password}`);
+      // refetch detail
+      const detailRes = await fetch(`${API}/api/recruitment/applications/${application_id}`, { headers: headers(), credentials: 'include' });
+      if (detailRes.ok) setAppDetail(await detailRes.json());
+      refreshAllQueues();
+    } catch (e) { toast.error(e.message); }
   };
 
   const visibleApps = applications.filter(a => {
@@ -212,12 +319,12 @@ export default function Recruitment() {
       || (a.job_title || '').toLowerCase().includes(s);
   });
 
-  if (!isHRorAdmin) {
+  if (!canAccess) {
     return (
       <div className="p-6">
         <Card><CardContent className="py-10 text-center text-slate-500">
           <Briefcase className="w-10 h-10 mx-auto mb-2 text-slate-300" />
-          Only HR / Super Admin can access the Recruitment module.
+          You don't have access to the Recruitment module.
         </CardContent></Card>
       </div>
     );
@@ -238,9 +345,24 @@ export default function Recruitment() {
       </div>
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="jobs" data-testid="tab-jobs"><Briefcase className="w-4 h-4 mr-1.5" /> Job Postings ({jobs.length})</TabsTrigger>
           <TabsTrigger value="applications" data-testid="tab-applications"><FileText className="w-4 h-4 mr-1.5" /> Applications ({applications.length})</TabsTrigger>
+          {isHOD && (
+            <TabsTrigger value="hod" data-testid="tab-hod-queue">
+              HOD Queue ({hodQueue.length})
+            </TabsTrigger>
+          )}
+          {isDirector && (
+            <TabsTrigger value="director" data-testid="tab-director-queue">
+              Director Queue ({directorQueue.length})
+            </TabsTrigger>
+          )}
+          {isHRorAdmin && (
+            <TabsTrigger value="hire" data-testid="tab-hire-queue">
+              Hire Approval ({hireQueue.length})
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="jobs" className="space-y-3">
@@ -354,6 +476,22 @@ export default function Recruitment() {
             )}
           </CardContent></Card>
         </TabsContent>
+        {/* Phase 2 queues */}
+        {isHOD && (
+          <TabsContent value="hod" className="space-y-2">
+            <QueueList list={hodQueue} setAppDetail={setAppDetail} emptyText="No applications waiting for HOD review." testidPrefix="hod" />
+          </TabsContent>
+        )}
+        {isDirector && (
+          <TabsContent value="director" className="space-y-2">
+            <QueueList list={directorQueue} setAppDetail={setAppDetail} emptyText="No candidates awaiting Director interview." testidPrefix="director" />
+          </TabsContent>
+        )}
+        {isHRorAdmin && (
+          <TabsContent value="hire" className="space-y-2">
+            <QueueList list={hireQueue} setAppDetail={setAppDetail} emptyText="No recommended candidates pending offer / approval." testidPrefix="hire" />
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Create Job Dialog */}
@@ -452,10 +590,16 @@ export default function Recruitment() {
                 <div><span className="text-slate-500">Submitted:</span> {appDetail.created_at?.slice(0, 10)}</div>
               </div>
               {appDetail.biodata && (<div className="border rounded p-3 space-y-2 bg-slate-50"><p className="font-semibold text-slate-700">Biodata</p><BiodataView bio={appDetail.biodata} schema={appDetail.schema} /></div>)}
+
+              {/* Phase 2 panels */}
+              <HodScoringPanel app={appDetail} canScore={isHOD} onSubmit={(payload) => submitHodScore(appDetail.application_id, payload)} onForward={(note) => forwardToDirector(appDetail.application_id, note)} />
+              <DirectorReviewPanel app={appDetail} canReview={isDirector} onSubmit={(payload) => submitDirectorReview(appDetail.application_id, payload)} />
+              <OfferPanel app={appDetail} canSet={isHRorAdmin} onSubmit={(payload) => submitOffer(appDetail.application_id, payload)} />
+              <HirePanel app={appDetail} canApprove={isSuperAdmin} onApprove={() => submitHireApprove(appDetail.application_id)} />
+
               <div className="flex flex-wrap gap-2 pt-3 border-t">
-                {appDetail.status !== 'shortlisted' && (<Button size="sm" className="bg-amber-500 hover:bg-amber-600 text-white" onClick={() => setApplicationStatus(appDetail.application_id, 'shortlisted')}>Shortlist</Button>)}
-                {appDetail.status !== 'rejected' && (<Button size="sm" variant="outline" className="text-red-600 border-red-300" onClick={() => setApplicationStatus(appDetail.application_id, 'rejected')}>Reject</Button>)}
-                {appDetail.status !== 'hired' && (<Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white ml-auto" onClick={() => setApplicationStatus(appDetail.application_id, 'hired')}>Mark Hired</Button>)}
+                {appDetail.status === 'submitted' && (<Button size="sm" className="bg-amber-500 hover:bg-amber-600 text-white" onClick={() => setApplicationStatus(appDetail.application_id, 'shortlisted')}>Shortlist</Button>)}
+                {!['rejected', 'hired'].includes(appDetail.status) && (<Button size="sm" variant="outline" className="text-red-600 border-red-300" onClick={() => setApplicationStatus(appDetail.application_id, 'rejected')}>Reject</Button>)}
               </div>
               {appDetail.stage_history?.length > 0 && (
                 <div className="border-t pt-2">
@@ -522,3 +666,311 @@ function BiodataView({ bio, schema }) {
     </div>
   );
 }
+
+// ============ Phase 2 helper components ============
+
+function QueueList({ list, setAppDetail, emptyText, testidPrefix }) {
+  if (!list || list.length === 0) {
+    return <Card><CardContent className="py-12 text-center text-slate-400">{emptyText}</CardContent></Card>;
+  }
+  return (
+    <Card><CardContent className="p-0 overflow-x-auto">
+      <Table>
+        <TableHeader><TableRow>
+          <TableHead>Candidate</TableHead><TableHead>Post</TableHead><TableHead>Department</TableHead>
+          <TableHead>Status</TableHead><TableHead>Submitted</TableHead><TableHead className="text-right">Open</TableHead>
+        </TableRow></TableHeader>
+        <TableBody>
+          {list.map(a => {
+            const sb = STATUS_BADGES[a.status] || { label: a.status, cls: 'bg-slate-100' };
+            return (
+              <TableRow key={a.application_id} data-testid={`${testidPrefix}-row-${a.application_id}`}>
+                <TableCell><p className="font-medium">{a.candidate_name}</p><p className="text-[11px] text-slate-500">{a.email}</p></TableCell>
+                <TableCell>{a.job_title} <Badge variant="outline" className="ml-1 text-[10px]">{a.category}</Badge></TableCell>
+                <TableCell>{a.department || '—'}</TableCell>
+                <TableCell><Badge className={sb.cls}>{sb.label}</Badge></TableCell>
+                <TableCell>{a.created_at?.slice(0, 10)}</TableCell>
+                <TableCell className="text-right">
+                  <Button size="sm" variant="ghost" onClick={() => setAppDetail(a)} data-testid={`${testidPrefix}-open-${a.application_id}`}>
+                    <Eye className="w-4 h-4" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </CardContent></Card>
+  );
+}
+
+function HodScoringPanel({ app, canScore, onSubmit, onForward }) {
+  const isTeaching = app.schema === 'teaching';
+  const initial = app.hod_score || {};
+  const [form, setForm] = useState({
+    subject_knowledge: initial.subject_knowledge ?? '',
+    communication: initial.communication ?? '',
+    board_work: initial.board_work ?? '',
+    handling_queries: initial.handling_queries ?? '',
+    body_language: initial.body_language ?? '',
+    presentation: initial.presentation ?? '',
+    personality: initial.personality ?? '',
+    knowledge: initial.knowledge ?? '',
+    suitability: initial.suitability ?? '',
+    demo_topic: initial.demo_topic ?? '',
+    demo_date: initial.demo_date ?? '',
+    remark: initial.remark ?? '',
+  });
+  useEffect(() => {
+    setForm({
+      subject_knowledge: initial.subject_knowledge ?? '',
+      communication: initial.communication ?? '',
+      board_work: initial.board_work ?? '',
+      handling_queries: initial.handling_queries ?? '',
+      body_language: initial.body_language ?? '',
+      presentation: initial.presentation ?? '',
+      personality: initial.personality ?? '',
+      knowledge: initial.knowledge ?? '',
+      suitability: initial.suitability ?? '',
+      demo_topic: initial.demo_topic ?? '',
+      demo_date: initial.demo_date ?? '',
+      remark: initial.remark ?? '',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app.application_id]);
+
+  if (!['shortlisted', 'hod_review', 'forwarded_to_director', 'recommended', 'approved', 'hired'].includes(app.status)) {
+    return null;
+  }
+
+  const Fld = ({ label, k, max }) => (
+    <div className="space-y-1">
+      <Label className="text-xs">{label} <span className="text-slate-400">(/{max})</span></Label>
+      <Input type="number" min="0" max={max} step="0.5" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} data-testid={`hod-${k}`} />
+    </div>
+  );
+
+  return (
+    <div className="border rounded p-3 space-y-2 bg-violet-50" data-testid="hod-scoring-panel">
+      <div className="flex items-center justify-between">
+        <p className="font-semibold text-violet-800">HOD — Demo & Interview Scoring</p>
+        {initial.total !== undefined && <Badge className="bg-violet-200 text-violet-900">{initial.total} / {initial.max_total}</Badge>}
+      </div>
+      {canScore ? (
+        <div className="space-y-2">
+          {isTeaching ? (
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+              <Fld label="Subject Knowledge" k="subject_knowledge" max={10} />
+              <Fld label="Communication" k="communication" max={10} />
+              <Fld label="Board Work" k="board_work" max={10} />
+              <Fld label="Handling Queries" k="handling_queries" max={10} />
+              <Fld label="Body Language" k="body_language" max={10} />
+              <Fld label="Overall Presentation" k="presentation" max={10} />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              <Fld label="Personality" k="personality" max={5} />
+              <Fld label="Communication" k="communication" max={5} />
+              <Fld label="Knowledge" k="knowledge" max={5} />
+              <Fld label="Body Language" k="body_language" max={5} />
+              <div className="space-y-1 col-span-2 md:col-span-4">
+                <Label className="text-xs">Suitability</Label>
+                <Select value={form.suitability || 'unset'} onValueChange={(v) => setForm({ ...form, suitability: v === 'unset' ? '' : v })}>
+                  <SelectTrigger data-testid="hod-suitability"><SelectValue placeholder="Select" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="unset">—</SelectItem>
+                    <SelectItem value="Suitable">Suitable</SelectItem>
+                    <SelectItem value="Not Suitable">Not Suitable</SelectItem>
+                    <SelectItem value="Other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="space-y-1"><Label className="text-xs">Demo Topic</Label><Input value={form.demo_topic} onChange={(e) => setForm({ ...form, demo_topic: e.target.value })} data-testid="hod-demo-topic" /></div>
+            <div className="space-y-1"><Label className="text-xs">Demo Date</Label><Input type="date" value={form.demo_date} onChange={(e) => setForm({ ...form, demo_date: e.target.value })} data-testid="hod-demo-date" /></div>
+          </div>
+          <div className="space-y-1"><Label className="text-xs">Remark</Label><Textarea rows={2} value={form.remark} onChange={(e) => setForm({ ...form, remark: e.target.value })} data-testid="hod-remark" /></div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" className="bg-violet-600 hover:bg-violet-700 text-white" onClick={() => onSubmit(form)} data-testid="hod-save-score-btn">
+              <CheckCircle className="w-4 h-4 mr-1.5" /> Save Score
+            </Button>
+            {(app.hod_score && ['shortlisted', 'hod_review'].includes(app.status)) && (
+              <Button size="sm" className="bg-fuchsia-600 hover:bg-fuchsia-700 text-white" onClick={() => onForward(form.remark)} data-testid="hod-forward-btn">
+                Forward to Director
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : (
+        initial.total !== undefined ? (
+          <div className="text-xs text-slate-600">Scored {initial.total}/{initial.max_total} by {initial.by_name || 'HOD'}. Remark: {initial.remark || '—'}</div>
+        ) : <p className="text-xs text-slate-500">No HOD score yet.</p>
+      )}
+    </div>
+  );
+}
+
+function DirectorReviewPanel({ app, canReview, onSubmit }) {
+  const initial = app.director_review || {};
+  const [form, setForm] = useState({ recommendation: initial.recommendation || '', remark: initial.remark || '', score: initial.score ?? '' });
+  useEffect(() => {
+    setForm({ recommendation: initial.recommendation || '', remark: initial.remark || '', score: initial.score ?? '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app.application_id]);
+  if (!['forwarded_to_director', 'recommended', 'approved', 'hired', 'rejected'].includes(app.status)) return null;
+  if (!app.hod_score) return null;
+
+  return (
+    <div className="border rounded p-3 space-y-2 bg-fuchsia-50" data-testid="director-panel">
+      <div className="flex items-center justify-between">
+        <p className="font-semibold text-fuchsia-800">Director (Trustee) — Final Interview</p>
+        {initial.recommendation && <Badge className="bg-fuchsia-200 text-fuchsia-900">{initial.recommendation}</Badge>}
+      </div>
+      {canReview && !['hired', 'rejected'].includes(app.status) ? (
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Recommendation</Label>
+              <Select value={form.recommendation || 'unset'} onValueChange={(v) => setForm({ ...form, recommendation: v === 'unset' ? '' : v })}>
+                <SelectTrigger data-testid="director-recommendation"><SelectValue placeholder="Choose" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unset">—</SelectItem>
+                  <SelectItem value="recommend">Recommend for Hire</SelectItem>
+                  <SelectItem value="reject">Reject</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1"><Label className="text-xs">Overall Score (optional)</Label><Input type="number" min="0" max="100" value={form.score} onChange={(e) => setForm({ ...form, score: e.target.value })} data-testid="director-score" /></div>
+          </div>
+          <div className="space-y-1"><Label className="text-xs">Remark</Label><Textarea rows={2} value={form.remark} onChange={(e) => setForm({ ...form, remark: e.target.value })} data-testid="director-remark" /></div>
+          <Button size="sm" className="bg-fuchsia-600 hover:bg-fuchsia-700 text-white" disabled={!form.recommendation} onClick={() => onSubmit(form)} data-testid="director-submit-btn">
+            Submit Final Review
+          </Button>
+        </div>
+      ) : (
+        initial.recommendation ? (
+          <div className="text-xs text-slate-600">Reviewed by {initial.by_name || 'Director'} — <span className="font-semibold">{initial.recommendation}</span>. {initial.remark}</div>
+        ) : <p className="text-xs text-slate-500">Awaiting Director review.</p>
+      )}
+    </div>
+  );
+}
+
+function OfferPanel({ app, canSet, onSubmit }) {
+  const initial = app.offer || {};
+  const [form, setForm] = useState({
+    salary_type: initial.salary_type || 'breakdown',
+    gross_salary: initial.gross_salary ?? '',
+    basic_salary: initial.basic_salary ?? '',
+    consolidated_salary: initial.consolidated_salary ?? '',
+    joining_date: initial.joining_date || '',
+    appointment_type: initial.appointment_type || 'Permanent',
+    department: initial.department || app.department || '',
+    designation: initial.designation || app.designation || ''
+  });
+  useEffect(() => {
+    setForm({
+      salary_type: initial.salary_type || 'breakdown',
+      gross_salary: initial.gross_salary ?? '',
+      basic_salary: initial.basic_salary ?? '',
+      consolidated_salary: initial.consolidated_salary ?? '',
+      joining_date: initial.joining_date || '',
+      appointment_type: initial.appointment_type || 'Permanent',
+      department: initial.department || app.department || '',
+      designation: initial.designation || app.designation || ''
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app.application_id]);
+
+  if (!['recommended', 'approved', 'hired'].includes(app.status)) return null;
+
+  return (
+    <div className="border rounded p-3 space-y-2 bg-teal-50" data-testid="offer-panel">
+      <div className="flex items-center justify-between">
+        <p className="font-semibold text-teal-800">HR — Offer Details</p>
+        {initial.joining_date && <Badge className="bg-teal-200 text-teal-900">Offer set</Badge>}
+      </div>
+      {canSet && app.status !== 'hired' ? (
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Salary Type</Label>
+              <Select value={form.salary_type} onValueChange={(v) => setForm({ ...form, salary_type: v })}>
+                <SelectTrigger data-testid="offer-salary-type"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="breakdown">Breakdown</SelectItem>
+                  <SelectItem value="consolidated">Consolidated</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {form.salary_type === 'consolidated' ? (
+              <div className="space-y-1"><Label className="text-xs">Consolidated Salary</Label><Input type="number" min="0" value={form.consolidated_salary} onChange={(e) => setForm({ ...form, consolidated_salary: e.target.value })} data-testid="offer-consolidated" /></div>
+            ) : (<>
+              <div className="space-y-1"><Label className="text-xs">Gross Salary</Label><Input type="number" min="0" value={form.gross_salary} onChange={(e) => setForm({ ...form, gross_salary: e.target.value })} data-testid="offer-gross" /></div>
+              <div className="space-y-1"><Label className="text-xs">Basic Salary</Label><Input type="number" min="0" value={form.basic_salary} onChange={(e) => setForm({ ...form, basic_salary: e.target.value })} data-testid="offer-basic" /></div>
+            </>)}
+            <div className="space-y-1"><Label className="text-xs">Joining Date *</Label><Input type="date" value={form.joining_date} onChange={(e) => setForm({ ...form, joining_date: e.target.value })} data-testid="offer-joining" /></div>
+            <div className="space-y-1">
+              <Label className="text-xs">Appointment Type</Label>
+              <Select value={form.appointment_type} onValueChange={(v) => setForm({ ...form, appointment_type: v })}>
+                <SelectTrigger data-testid="offer-appt-type"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Permanent">Permanent</SelectItem>
+                  <SelectItem value="Contract">Contract</SelectItem>
+                  <SelectItem value="Adhoc">Adhoc</SelectItem>
+                  <SelectItem value="Guest">Guest</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1"><Label className="text-xs">Department</Label><Input value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} data-testid="offer-dept" /></div>
+            <div className="space-y-1"><Label className="text-xs">Designation</Label><Input value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} data-testid="offer-desig" /></div>
+          </div>
+          <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white" disabled={!form.joining_date} onClick={() => onSubmit(form)} data-testid="offer-save-btn">
+            Save Offer
+          </Button>
+        </div>
+      ) : (
+        initial.joining_date ? (
+          <div className="text-xs text-slate-600">
+            ₹{initial.consolidated_salary || initial.gross_salary}/mo · joining {initial.joining_date} · {initial.appointment_type} · set by {initial.set_by_name}
+          </div>
+        ) : <p className="text-xs text-slate-500">HR has not set offer details yet.</p>
+      )}
+    </div>
+  );
+}
+
+function HirePanel({ app, canApprove, onApprove }) {
+  if (!['recommended', 'approved', 'hired'].includes(app.status)) return null;
+  return (
+    <div className="border rounded p-3 space-y-2 bg-emerald-50" data-testid="hire-panel">
+      <div className="flex items-center justify-between">
+        <p className="font-semibold text-emerald-800">Super Admin — Final Approval & Hire</p>
+        {app.status === 'hired' && <Badge className="bg-emerald-200 text-emerald-900">Hired</Badge>}
+      </div>
+      {app.status === 'hired' && app.hire_result && (
+        <div className="text-xs text-slate-700 space-y-1">
+          <p><span className="text-slate-500">Employee ID:</span> <span className="font-mono">{app.hire_result.employee_id}</span></p>
+          <p><span className="text-slate-500">Login Email:</span> {app.email}</p>
+          {app.hire_result.temp_password && (
+            <p><span className="text-slate-500">Temp Password:</span> <span className="font-mono bg-yellow-100 px-1 rounded">{app.hire_result.temp_password}</span> (candidate must change on first login)</p>
+          )}
+        </div>
+      )}
+      {canApprove && app.status !== 'hired' && (
+        <div>
+          {!app.offer?.joining_date ? (
+            <p className="text-xs text-amber-700">⚠️ HR must set the offer details (joining date / salary) first.</p>
+          ) : (
+            <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={onApprove} data-testid="hire-approve-btn">
+              Approve & Hire — Create Employee Account
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+

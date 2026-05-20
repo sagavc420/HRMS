@@ -1,0 +1,56 @@
+{
+  "summary": "Phase-2 Recruitment tested end-to-end. Pytest: 16/17 PASS, 1 FAIL — the failure is a real backend bug. All 7 new endpoints (queue/hod, hod-score, forward-to-director, queue/director, director-review, offer, hire-approve, queue/hr-approval) work for teaching+non-teaching schemas, score validation correctly rejects out-of-range values, forward-without-score returns 400, director invalid recommendation returns 400, offer requires (recommended,approved), hire-approve requires offer.joining_date (400), duplicate email returns 409, full E2E pipeline (job->apply->shortlist->hod-score(49/60)->forward->recommend->offer(75k,2026-04-01)->approve&hire) creates Employee EMP* with the right joining_date and seeded leave_balances; application status transitions to 'hired'. **HOWEVER** the newly-created candidate User cannot login with the returned temp_password — /api/auth/login returns 403 'Your account is pending approval. Please contact HR for access.' because rc_hire_approve creates the user without `is_approved=True`. Frontend: HOD Queue / Director Queue / Hire Approval tabs all render with live counts; opening an application opens detail dialog with HodScoringPanel (Performa Sheet — 6 Teaching fields 0-10 with auto-computed total/60 badge: '48 / 60' verified), DirectorReviewPanel, OfferPanel and Hire/Approve sections all visible in the same dialog. Status flow Badge in header shows correctly (Shortlisted/HOD Review/Recommended/Hired/Rejected).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "PUT /api/recruitment/applications/{id}/hire-approve", "issue": "Auto-created User document is missing `is_approved: True` — backend/routes/recruitment.py line ~1219-1232. As a result /api/auth/login returns 403 'Your account is pending approval' for the freshly-hired candidate, even though the response promises a working temp_password. The original problem statement explicitly says 'Verify temp password works for /api/auth/login' — currently it does NOT. Fix: add `'is_approved': True` to user_doc.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "PUT /api/recruitment/applications/{id}/offer", "issue": "Field `joining_date` is .strip()ed but not validated as ISO date format — any string passes. Hire-approve then writes whatever string was given into employee.date_of_joining."},
+      {"endpoint": "PUT /api/recruitment/applications/{id}/offer", "issue": "Numeric fields (gross_salary, basic_salary, consolidated_salary) cast to float without checking >=0; a negative salary would be accepted."},
+      {"endpoint": "PUT /api/recruitment/applications/{id}/hod-score", "issue": "If client posts NONE of the score keys (e.g. only demo_topic), score['total'] silently computes to 0/60 and status transitions to hod_review. Consider requiring at least one score field."},
+      {"endpoint": "GET /api/recruitment/queue/hod (HOD role)", "issue": "When current_user.role=='hod' but no employee record matches the hod's email, the code falls back to {'job_code': {'$in': ['__none__']}} which silently returns []. Will look like 'no shortlisted apps' to the HOD instead of an explanatory error."},
+      {"endpoint": "PUT /api/recruitment/applications/{id}/hire-approve", "issue": "Idempotency check is implicit (status guard 'recommended/approved' only) — once status is 'hired', a re-run returns 400 'Only Director-recommended candidates can be hired' which is correct but the message is misleading. Consider explicit 'already hired' 409."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Recruitment / Application detail dialog", "issues": ["HOD scoring section labels are clear and totals badge updates live. No visible issues."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter36_recruitment_phase2.py",
+    "/app/test_reports/pytest/iter36_recruitment_phase2.xml"
+  ],
+  "action_items": [
+    "(CRITICAL) Add `'is_approved': True` to the user_doc created in rc_hire_approve (/app/backend/routes/recruitment.py line ~1219). Without this fix the entire Phase-2 outcome — candidate logs in with temp_password and changes it — is broken; the user is silently stuck in 'pending approval' state.",
+    "(Recommended) Validate offer.joining_date against ISO date format YYYY-MM-DD before allowing save.",
+    "(Recommended) Reject negative numeric fields in /offer.",
+    "(Optional) Return 409 'Application already hired' when re-hire-approve is called on a 'hired' application (clearer than current 400)."
+  ],
+  "critical_code_review_comments": [
+    "rc_hire_approve correctly seeds leave_balances using LEAVE_TYPES and pushes stage_history entry — audit chain intact.",
+    "rc_hire_approve duplicate-email guard against employees collection works (verified by 409 test).",
+    "rc_hod_score's float conversion + bounds check pattern is solid; total is auto-summed only over the keys the client posted (None values are skipped) — slightly forgiving but acceptable.",
+    "rc_set_offer status guard accepts both 'recommended' and 'approved' — good (allows HR to re-edit after Super Admin pre-approval).",
+    "Frontend isHOD includes super_admin & admin, isDirector includes principal+super_admin — matches backend role checks. Good.",
+    "BUG (HIGH): rc_hire_approve user_doc is missing is_approved=True. /api/auth/login at /app/backend/routes/auth.py:86 hard-blocks non-super_admin users without is_approved. This breaks the documented temp-password login flow.",
+    "Frontend Recruitment.js is 977 lines — getting large. Consider extracting HodScoringPanel/DirectorReviewPanel/OfferPanel/HirePanel into their own files.",
+    "QueueList tab badges show live counts (HOD Queue (3), Hire Approval (2)) which is great UX."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter36_recruitment_phase2.py (new — 17 pytest tests covering all Phase-2 endpoints + E2E pipeline)",
+    "/app/test_reports/iteration_36.json (new)"
+  ],
+  "success_rate": {
+    "backend": "94% (16/17 pytest pass — 1 critical fail: candidate cannot login with temp_password after hire)",
+    "frontend": "100% on visual smoke (all 3 new tabs render with live counts; HOD/Director/Offer/Hire panels all visible in detail dialog; auto-computed total badge correct)"
+  },
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123 (from /app/memory/test_credentials.md). Test candidate accounts are dynamically created per run with email test_p2_*@example.com.",
+  "seed_data_creation": "Tests create their own TEST_P2-prefixed jobs (3-5 per run) and 5-7 candidate applications, plus 1-2 Employee records when full E2E hire runs. Teardown best-effort deletes empty TEST_P2 jobs only. The hired Employee records (EMP*) and their users remain in DB — main agent may want a manual cleanup or add cascading delete to test fixture.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "After the main agent adds `is_approved: True` to rc_hire_approve user_doc, re-run /app/backend/tests/test_iter36_recruitment_phase2.py — the single failing test TestHireApprove::test_full_e2e_hire should then pass and the end-to-end 'temp_password login' assertion will be satisfied. Phase-1 + Phase-2 will then be 100% green (Phase-1 was 16/16 in iteration_35).",
+  "rca of the issue": "Reproduction: 1) login as super_admin, 2) create a recruitment job, 3) public-apply with a fresh candidate email, 4) shortlist -> hod-score -> forward-to-director -> director-review (recommend) -> set offer with joining_date -> hire-approve. Response returns 200 with temp_password 'abc1234567'. 5) POST /api/auth/login with the candidate's email + temp_password -> 403 'Your account is pending approval. Please contact HR for access.' Root cause: /app/backend/routes/recruitment.py rc_hire_approve (around line 1219) builds user_doc with is_active=True, must_change_password=True, but omits is_approved. /app/backend/routes/auth.py:86 checks `if not user.get('is_approved') and user.get('role') != 'super_admin'` and rejects. Fix: insert `'is_approved': True,` in user_doc. Mitigation in DB: db.users.updateOne({email: '<candidate>'}, {$set: {is_approved: true}}) recovers existing hires."
+}
