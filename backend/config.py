@@ -154,7 +154,8 @@ EMPLOYEE_CATEGORIES = [
 
 LEAVE_TYPES = [
     "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
-    "Paternity Leave", "Study Leave", "Academic Leave", "On-Duty", "Vacation Leave"
+    "Paternity Leave", "Study Leave", "Academic Leave", "On-Duty", "Vacation Leave",
+    "Half Day", "Compensatory Off"
 ]
 
 APPOINTMENT_TYPES = ["Permanent", "11-Month Contract", "Temporary", "Contractual", "Visiting", "Ad-hoc", "Probation"]

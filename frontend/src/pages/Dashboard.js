@@ -618,6 +618,9 @@ export default function Dashboard() {
             <CardTitle className="flex items-center gap-2">
               <Calendar className="w-5 h-5 text-[#DC2626]" />
               My Leave Balance
+              {leaveBalances.length <= 3 && (
+                <Badge variant="outline" className="ml-2 text-[10px] font-normal text-amber-600 border-amber-300">No policy assigned — showing core types</Badge>
+              )}
             </CardTitle>
           </CardHeader>
           <CardContent>

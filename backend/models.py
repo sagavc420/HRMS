@@ -400,7 +400,9 @@ class LeaveRequest(BaseModel):
     leave_type: str
     start_date: str
     end_date: str
-    days: int
+    days: float
+    half_day: bool = False
+    half_day_session: Optional[str] = None  # "morning" or "afternoon"
     reason: str
     status: str = "pending"
     current_approval_level: str = "L1"
@@ -416,7 +418,9 @@ class LeaveRequestCreate(BaseModel):
     leave_type: str
     start_date: str
     end_date: str
-    days: int
+    days: float
+    half_day: bool = False
+    half_day_session: Optional[str] = None
     reason: str
 
 class LeaveApprovalAction(BaseModel):

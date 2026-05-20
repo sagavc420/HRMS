@@ -30,7 +30,8 @@ const getHeaders = () => {
 
 const LEAVE_TYPES = [
   'Casual Leave', 'Earned Leave', 'Medical Leave', 'Maternity Leave',
-  'Paternity Leave', 'Study Leave', 'Academic Leave', 'On-Duty', 'Vacation Leave'
+  'Paternity Leave', 'Study Leave', 'Academic Leave', 'On-Duty', 'Vacation Leave',
+  'Half Day', 'Compensatory Off'
 ];
 
 const APPOINTMENT_TYPES = ['Permanent', '11-Month Contract', 'Temporary', 'Contractual', 'Visiting', 'Ad-hoc', 'Probation'];
@@ -46,6 +47,7 @@ function PolicyTemplatesTab({ selectedEntity }) {
     casual_leave: 12, earned_leave: 15, medical_leave: 10,
     maternity_leave: 180, paternity_leave: 15, study_leave: 10,
     academic_leave: 12, on_duty: 12, vacation_leave: 12,
+    half_day: 12, compensatory_off: 8,
     disabled_categories: []
   });
 
@@ -62,7 +64,7 @@ function PolicyTemplatesTab({ selectedEntity }) {
   useEffect(() => { fetchPolicies(); }, [fetchPolicies]);
 
   const resetForm = () => {
-    setForm({ name: '', appointment_type: 'Permanent', casual_leave: 12, earned_leave: 15, medical_leave: 10, maternity_leave: 180, paternity_leave: 15, study_leave: 10, academic_leave: 12, on_duty: 12, vacation_leave: 12, disabled_categories: [] });
+    setForm({ name: '', appointment_type: 'Permanent', casual_leave: 12, earned_leave: 15, medical_leave: 10, maternity_leave: 180, paternity_leave: 15, study_leave: 10, academic_leave: 12, on_duty: 12, vacation_leave: 12, half_day: 12, compensatory_off: 8, disabled_categories: [] });
     setEditPolicy(null);
   };
 
@@ -82,6 +84,8 @@ function PolicyTemplatesTab({ selectedEntity }) {
         academic_leave: parseInt(form.academic_leave) || 0,
         on_duty: parseInt(form.on_duty) || 0,
         vacation_leave: parseInt(form.vacation_leave) || 0,
+        half_day: parseInt(form.half_day) || 0,
+        compensatory_off: parseInt(form.compensatory_off) || 0,
         disabled_categories: form.disabled_categories || []
       };
 
@@ -136,6 +140,8 @@ function PolicyTemplatesTab({ selectedEntity }) {
       academic_leave: policy.leave_quotas?.['Academic Leave'] || 0,
       on_duty: policy.leave_quotas?.['On-Duty'] || 0,
       vacation_leave: policy.leave_quotas?.['Vacation Leave'] || 0,
+      half_day: policy.leave_quotas?.['Half Day'] || 0,
+      compensatory_off: policy.leave_quotas?.['Compensatory Off'] || 0,
       disabled_categories: policy.disabled_categories || []
     });
     setDialogOpen(true);
@@ -175,7 +181,8 @@ function PolicyTemplatesTab({ selectedEntity }) {
                   {[
                     ['casual_leave', 'Casual Leave'], ['earned_leave', 'Earned Leave'], ['medical_leave', 'Medical Leave'],
                     ['maternity_leave', 'Maternity Leave'], ['paternity_leave', 'Paternity Leave'], ['study_leave', 'Study Leave'],
-                    ['academic_leave', 'Academic Leave'], ['on_duty', 'On-Duty'], ['vacation_leave', 'Vacation Leave']
+                    ['academic_leave', 'Academic Leave'], ['on_duty', 'On-Duty'], ['vacation_leave', 'Vacation Leave'],
+                    ['half_day', 'Half Day'], ['compensatory_off', 'Compensatory Off']
                   ].map(([key, label]) => {
                     const isDisabled = (form.disabled_categories || []).includes(label);
                     const toggleCategory = () => {

@@ -749,7 +749,22 @@ async def reject_leave(leave_id: str, reason: str = "", current_user: dict = Dep
 
 @router.get("/leaves/balance/{employee_id}")
 async def get_leave_balance(employee_id: str, current_user: dict = Depends(require_permission("leaves.view"))):
-    balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(20)
+    """Return leave balances filtered to types allowed by the employee's assigned policy.
+    If no policy is assigned, fall back to core set + any used types."""
+    balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "leave_policy_id": 1})
+    allowed = None
+    if emp and emp.get("leave_policy_id"):
+        policy = await db.leave_policies.find_one({"policy_id": emp["leave_policy_id"]}, {"_id": 0})
+        if policy:
+            quotas = policy.get("leave_quotas") or {}
+            disabled = set(policy.get("disabled_categories") or [])
+            allowed = {lt for lt, qty in quotas.items() if lt not in disabled and qty is not None}
+    if allowed is not None:
+        balances = [b for b in balances if b.get("leave_type") in allowed or b.get("used", 0) > 0]
+    else:
+        CORE = {"Casual Leave", "Earned Leave", "Medical Leave"}
+        balances = [b for b in balances if b.get("leave_type") in CORE or b.get("used", 0) > 0]
     return balances
 
 
@@ -781,7 +796,9 @@ async def create_leave_policy(
             "Study Leave": body.get("study_leave", 10),
             "Academic Leave": body.get("academic_leave", 12),
             "On-Duty": body.get("on_duty", 12),
-            "Vacation Leave": body.get("vacation_leave", 12)
+            "Vacation Leave": body.get("vacation_leave", 12),
+            "Half Day": body.get("half_day", 12),
+            "Compensatory Off": body.get("compensatory_off", 8)
         }
     
     policy = {
@@ -849,7 +866,8 @@ async def update_leave_policy(
         "medical_leave": "Medical Leave", "maternity_leave": "Maternity Leave",
         "paternity_leave": "Paternity Leave", "study_leave": "Study Leave",
         "academic_leave": "Academic Leave", "on_duty": "On-Duty",
-        "vacation_leave": "Vacation Leave"
+        "vacation_leave": "Vacation Leave",
+        "half_day": "Half Day", "compensatory_off": "Compensatory Off"
     }
     for key, leave_type in quota_map.items():
         if key in body and body[key] is not None:

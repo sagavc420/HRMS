@@ -26,7 +26,8 @@ import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
 const LEAVE_TYPES = [
   "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
-  "Paternity Leave", "Study Leave", "Academic Leave", "On-Duty", "Vacation Leave"
+  "Paternity Leave", "Study Leave", "Academic Leave", "On-Duty", "Vacation Leave",
+  "Half Day", "Compensatory Off"
 ];
 
 // Leave approval status mapping (Employee → HOD → HR → Principal)
@@ -75,12 +76,25 @@ export default function Leaves() {
     start_date: '',
     end_date: '',
     days: 1,
+    half_day: false,
+    half_day_session: 'morning',
     reason: ''
   });
   const [myProfile, setMyProfile] = useState(null);
+  const [myAllowedTypes, setMyAllowedTypes] = useState(null); // null = all allowed; array = filtered
+  const [employeePolicyMap, setEmployeePolicyMap] = useState({}); // employee_id -> allowed_types[]
 
   const isEmployee = user?.role === 'employee';
   const canEdit = ['super_admin', 'admin', 'hr'].includes(user?.role);
+
+  // Resolve allowed types for the currently chosen applicant
+  const activeApplicantId = isEmployee ? myProfile?.employee_id : formData.employee_id;
+  const allowedTypesForApplicant = activeApplicantId
+    ? (employeePolicyMap[activeApplicantId] ?? myAllowedTypes ?? LEAVE_TYPES)
+    : LEAVE_TYPES;
+  const visibleLeaveTypes = (allowedTypesForApplicant && allowedTypesForApplicant.length > 0)
+    ? allowedTypesForApplicant
+    : LEAVE_TYPES;
 
   // Compute department list from loaded employee data
   const departmentOptions = React.useMemo(() => {
@@ -145,9 +159,37 @@ export default function Leaves() {
         if (profile) {
           setMyProfile(profile);
           setFormData(prev => ({ ...prev, employee_id: profile.employee_id }));
+          // Resolve allowed types from my leave-balance (already policy-filtered server-side)
+          try {
+            const balRes = await fetch(`${API_URL}/api/me/leave-balance`, {
+              headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+              credentials: 'include'
+            });
+            if (balRes.ok) {
+              const balances = await balRes.json();
+              const types = Array.from(new Set(balances.map(b => b.leave_type)));
+              if (types.length > 0) setMyAllowedTypes(types);
+            }
+          } catch {}
         }
       }
     } catch (e) { console.error(e); }
+  };
+
+  const resolveAllowedTypesForEmployee = async (employee_id) => {
+    if (!employee_id || employeePolicyMap[employee_id]) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/leaves/balance/${employee_id}`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const balances = await res.json();
+        const types = Array.from(new Set(balances.map(b => b.leave_type)));
+        setEmployeePolicyMap(prev => ({ ...prev, [employee_id]: types }));
+      }
+    } catch {}
   };
 
   const handleSubmit = async (e) => {
@@ -178,6 +220,8 @@ export default function Leaves() {
           start_date: '',
           end_date: '',
           days: 1,
+          half_day: false,
+          half_day_session: 'morning',
           reason: ''
         });
         fetchData();
@@ -465,7 +509,7 @@ export default function Leaves() {
                 ) : (
                 <Select
                   value={formData.employee_id}
-                  onValueChange={(value) => setFormData({ ...formData, employee_id: value })}
+                  onValueChange={(value) => { setFormData({ ...formData, employee_id: value, leave_type: '' }); resolveAllowedTypesForEmployee(value); }}
                 >
                   <SelectTrigger data-testid="select-employee">
                     <SelectValue placeholder="Select employee" />
@@ -484,35 +528,68 @@ export default function Leaves() {
                 <Label>Leave Type</Label>
                 <Select
                   value={formData.leave_type}
-                  onValueChange={(value) => setFormData({ ...formData, leave_type: value })}
+                  onValueChange={(value) => {
+                    const isHalf = value === 'Half Day';
+                    setFormData({
+                      ...formData,
+                      leave_type: value,
+                      half_day: isHalf,
+                      days: isHalf ? 0.5 : calculateDays(formData.start_date, formData.end_date) || 1,
+                    });
+                  }}
                 >
                   <SelectTrigger data-testid="select-leave-type">
                     <SelectValue placeholder="Select leave type" />
                   </SelectTrigger>
                   <SelectContent>
-                    {LEAVE_TYPES.map(type => (
+                    {visibleLeaveTypes.map(type => (
                       <SelectItem key={type} value={type}>{type}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {visibleLeaveTypes.length < LEAVE_TYPES.length && (
+                  <p className="text-[11px] text-slate-400">Only leave types in this employee&apos;s policy are shown.</p>
+                )}
               </div>
+
+              {/* Half-day session selector — shown only when Half Day chosen */}
+              {formData.leave_type === 'Half Day' && (
+                <div className="space-y-2" data-testid="half-day-controls">
+                  <Label>Half-Day Session</Label>
+                  <Select
+                    value={formData.half_day_session}
+                    onValueChange={(v) => setFormData({ ...formData, half_day_session: v })}
+                  >
+                    <SelectTrigger data-testid="half-day-session"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="morning">Morning (First Half)</SelectItem>
+                      <SelectItem value="afternoon">Afternoon (Second Half)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label>Start Date</Label>
+                  <Label>{formData.half_day ? 'Date' : 'Start Date'}</Label>
                   <Input
                     type="date"
                     value={formData.start_date}
                     onChange={(e) => {
                       const start = e.target.value;
-                      setFormData({ 
-                        ...formData, 
-                        start_date: start,
-                        days: calculateDays(start, formData.end_date)
-                      });
+                      if (formData.half_day) {
+                        setFormData({ ...formData, start_date: start, end_date: start, days: 0.5 });
+                      } else {
+                        setFormData({
+                          ...formData,
+                          start_date: start,
+                          days: calculateDays(start, formData.end_date)
+                        });
+                      }
                     }}
                     data-testid="leave-start-date"
                   />
                 </div>
+                {!formData.half_day && (
                 <div className="space-y-2">
                   <Label>End Date</Label>
                   <Input
@@ -529,6 +606,7 @@ export default function Leaves() {
                     data-testid="leave-end-date"
                   />
                 </div>
+                )}
               </div>
               <div className="flex items-center gap-2 text-sm text-slate-500">
                 <Calendar className="w-4 h-4" />
