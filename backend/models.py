@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from pydantic import BaseModel, Field, ConfigDict, EmailStr, model_validator
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
 import uuid
@@ -422,6 +422,20 @@ class LeaveRequestCreate(BaseModel):
     half_day: bool = False
     half_day_session: Optional[str] = None
     reason: str
+
+    @model_validator(mode="after")
+    def _validate_half_day(self):
+        # Auto-set half_day=True for Half Day leave_type, and enforce constraints
+        if self.leave_type == "Half Day":
+            self.half_day = True
+        if self.half_day:
+            if abs(self.days - 0.5) > 1e-6:
+                raise ValueError("days must equal 0.5 when half_day is true")
+            if self.half_day_session not in ("morning", "afternoon"):
+                raise ValueError("half_day_session must be 'morning' or 'afternoon' for half-day leaves")
+            if self.start_date != self.end_date:
+                raise ValueError("start_date and end_date must be the same for a half-day leave")
+        return self
 
 class LeaveApprovalAction(BaseModel):
     action: str

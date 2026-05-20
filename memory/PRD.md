@@ -69,6 +69,19 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **HR bulk leave update**: New `PUT /api/leaves/bulk-update` (registered BEFORE `/leaves/{leave_id}` to avoid path collision). Frontend Leaves table now has checkbox column for HR/Super Admin; selecting rows reveals a toolbar with Set Status / Set Leave Type / Apply.
 - **DOB ingestion fix**: New `parse_excel_date()` helper supports Indian DD-MM-YYYY, DD/MM/YYYY, ISO, pandas Timestamp, and serials (dayfirst=True). Applied to `bulk-upload`. New `POST /api/employees/bulk-correct-dates` endpoint accepts Excel/CSV with `email`/`employee_id` + `date_of_birth`/`date_of_joining` to retroactively fix existing records. HR-accessible from Bulk Upload dialog. **17/17 backend pytest pass.**
 
+### Iteration 34 (Feb 2026) — Policy-aware leave balance + Half Day & Comp-Off
+- **Policy-filtered leave balance**: `/api/me/leave-balance` and `/api/leaves/balance/{id}` now return ONLY leave types that exist in the employee's assigned `leave_policy_id` (minus `disabled_categories`). If no policy is assigned, falls back to a core set (Casual + Earned + Medical) PLUS any type with usage > 0 — eliminates dashboard clutter for HOD/Principal/etc. who don't have a policy.
+- **No-policy banner**: Dashboard's "My Leave Balance" card shows amber badge "No policy assigned — showing core types" so HR knows to assign one.
+- **Half Day leave type**: New `Half Day` leave_type. `LeaveRequest.days` is now `float`; new fields `half_day:bool` and `half_day_session:Literal["morning","afternoon"]`. Pydantic validator enforces days==0.5, valid session, and same-day start/end. Frontend Apply-Leave dialog hides End Date and shows session selector when Half Day is chosen.
+- **Compensatory Off leave type**: Added to `LEAVE_TYPES`, default policy quotas, frontend selectors, and Leave Policy quota grid.
+- **Frontend Apply Leave dropdown**: Filters to the picked employee's policy-allowed types (`/leaves/balance/{id}` resolved on selection). Helper text appears when filtered.
+- **DB migration**: Seeded `Half Day` and `Compensatory Off` rows (total=0) for all 43 existing employees so policies can simply set quotas. Backend tests: 7/7 PASS.
+
+- **Payroll per-attribute edit**: `PUT /api/payroll/{payroll_id}` now restricted to `super_admin`, `finance`, `finance_head` only (HR/admin denied). All components editable (basic/da/hra/ta/pf/esi/professional_tax/tds/late_penalty/other_deductions/other_allowances/status). Gross & net auto-recalculate; PF/ESI/PT recompute from new basic UNLESS body explicitly overrides them.
+- **Consolidated salary**: `Employee.salary_type` ∈ {breakdown, consolidated} + `consolidated_salary`. When consolidated, payroll generation/edit sets gross=net=consolidated with zero statutory deductions. Toggle exposed in Add-Employee form, Payroll Edit dialog, and bulk-upload template.
+- **HR bulk leave update**: New `PUT /api/leaves/bulk-update` (registered BEFORE `/leaves/{leave_id}` to avoid path collision). Frontend Leaves table now has checkbox column for HR/Super Admin; selecting rows reveals a toolbar with Set Status / Set Leave Type / Apply.
+- **DOB ingestion fix**: New `parse_excel_date()` helper supports Indian DD-MM-YYYY, DD/MM/YYYY, ISO, pandas Timestamp, and serials (dayfirst=True). Applied to `bulk-upload`. New `POST /api/employees/bulk-correct-dates` endpoint accepts Excel/CSV with `email`/`employee_id` + `date_of_birth`/`date_of_joining` to retroactively fix existing records. HR-accessible from Bulk Upload dialog. **17/17 backend pytest pass.**
+
 ## Upcoming Tasks
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
