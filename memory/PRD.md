@@ -99,6 +99,29 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - `GET /api/recruitment/queue/director` (principal / super_admin).
   - `PUT /api/recruitment/applications/{id}/director-review` — recommendation in {recommend, reject} → status `recommended` or `rejected`.
   - `GET /api/recruitment/queue/hr-approval` (HR / super_admin) — recommended candidates awaiting offer.
+  - `PUT /api/recruitment/applications/{id}/offer` — HR captures salary, joining_date (validated YYYY-MM-DD), appointment_type, department, designation. Rejects negative numeric values.
+  - `PUT /api/recruitment/applications/{id}/hire-approve` (super_admin only) — Atomically creates `Employee` + `User` (with `is_approved=True`, `approval_status="approved"`, `must_change_password=True`) + seeds leave_balances for all LEAVE_TYPES. Returns `temp_password`.
+- **Frontend** `Recruitment.js` adds 3 role-aware tabs + 4 inline panels in the detail dialog.
+
+### Iteration 37 (Feb 2026) — Data Integrity & Mapping module
+- **New** `/app/backend/routes/data_integrity.py` exposes 9 HR/super-admin endpoints:
+  - `GET /api/data-integrity/employees` returns every employee (NO is_active filter) PLUS an `audit` block with flags: `has_user_account`, `user_is_active`, `user_has_role`, `emp_is_active`, `entity_id_set`, `user_id_linked`, derived `issues:[...]`. Filters: `department`, `category`, `appointment_type`, `issue=any|no_user|user_inactive|emp_inactive|not_linked|no_entity|no_role`.
+  - `GET /api/data-integrity/employees-export` — Excel of the same view.
+  - `GET /api/data-integrity/lookups` — distinct departments/categories/appointment_types.
+  - `PUT /api/data-integrity/employees/{id}/remap` — single edit (department/category/appointment_type/designation/entity_id/is_active). Syncs department+entity_id to linked user record.
+  - `PUT /api/data-integrity/bulk-remap` — bulk update for any selected employee_ids.
+  - `POST /api/data-integrity/employees/{id}/repair` — one-click repair: activates employee, creates-or-relinks user account (strong `secrets.token_urlsafe(9)` temp password returned when created), sets role/approval. Idempotent.
+  - `POST /api/data-integrity/bulk-repair` — repair all issues (or just selected ids).
+- **New** `/app/frontend/src/pages/DataIntegrity.js` page at `/data-integrity` (HR/admin/super_admin via RoleGuard). Summary cards (Total / Healthy / With Issues), 5 filter controls, multi-select table with issue badges, Edit dialog, Repair button per row, Bulk Remap + Bulk Repair toolbar, Excel export. Added to Layout menu (ShieldAlert icon).
+- Testing: 20/20 backend pytest PASS, frontend visual+interaction smoke PASS. Production user can now self-identify and self-fix broken employee records (the original complaint).
+
+- **Backend** `/app/backend/routes/recruitment.py` adds 7 new endpoints:
+  - `GET /api/recruitment/queue/hod` — applications waiting for HOD review (auto-scoped to HOD's dept/assigned jobs).
+  - `PUT /api/recruitment/applications/{id}/hod-score` — Teaching: 6×0-10 fields auto-summed to /60 (Performa Sheet). Non-Teaching: 4×0-5 fields + Suitable/Not Suitable/Other → /20. Validates ranges.
+  - `PUT /api/recruitment/applications/{id}/forward-to-director` — requires prior HOD score; status → `forwarded_to_director`.
+  - `GET /api/recruitment/queue/director` (principal / super_admin).
+  - `PUT /api/recruitment/applications/{id}/director-review` — recommendation in {recommend, reject} → status `recommended` or `rejected`.
+  - `GET /api/recruitment/queue/hr-approval` (HR / super_admin) — recommended candidates awaiting offer.
   - `PUT /api/recruitment/applications/{id}/offer` — HR captures gross/basic OR consolidated salary, joining_date (validated YYYY-MM-DD), appointment_type, department, designation. Rejects negative numeric values.
   - `PUT /api/recruitment/applications/{id}/hire-approve` (super_admin only) — Atomically creates `Employee` + `User` (with `is_approved=True`, `approval_status="approved"`, `must_change_password=True`) + seeds leave_balances for all LEAVE_TYPES. Returns `temp_password` that the candidate can immediately use to log in. Returns 409 if already hired or if employee email already exists.
 - **Frontend** `Recruitment.js` adds 3 role-aware tabs (HOD Queue, Director Queue, Hire Approval) + 4 panels inside the application detail dialog: `HodScoringPanel`, `DirectorReviewPanel`, `OfferPanel`, `HirePanel`. Panels appear conditionally based on `app.status` and the user's role.

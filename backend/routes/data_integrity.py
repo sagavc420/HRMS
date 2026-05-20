@@ -249,8 +249,8 @@ async def repair_employee(employee_id: str, current_user: dict = Depends(get_cur
     user = await db.users.find_one({"email": email}, {"_id": 0})
     new_temp_password = None
     if not user:
-        # create new user
-        new_temp_password = (emp.get("first_name", "emp")[:4].lower() + employee_id[-4:]).replace(" ", "") or ("emp" + employee_id[-4:])
+        # create new user with a strong random temp password
+        new_temp_password = __import__('secrets').token_urlsafe(9)
         user_id = f"user_{__import__('uuid').uuid4().hex[:12]}"
         new_user = {
             "user_id": user_id,

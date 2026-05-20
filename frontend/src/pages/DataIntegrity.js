@@ -73,7 +73,10 @@ export default function DataIntegrity() {
     } catch {}
   }, []);
 
-  useEffect(() => { if (canAccess) { fetchLookups(); fetchAudit(); } }, [canAccess, fetchLookups, fetchAudit]);
+  useEffect(() => {
+    const token = localStorage.getItem('hrms-token');
+    if (canAccess && token) { fetchLookups(); fetchAudit(); }
+  }, [canAccess, fetchLookups, fetchAudit]);
 
   const visible = useMemo(() => {
     if (!search.trim()) return employees;
