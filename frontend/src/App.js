@@ -25,6 +25,7 @@ import Notices from './pages/Notices';
 import LeavePolicy from './pages/LeavePolicy';
 import Recruitment from './pages/Recruitment';
 import Onboarding from './pages/Onboarding';
+import PublicApplication from './pages/PublicApplication';
 import AIReport from './pages/AIReport';
 import LearningDevelopment from './pages/LearningDevelopment';
 import AuditTrail from './pages/AuditTrail';
@@ -60,6 +61,8 @@ function AppRouter() {
       
       {/* Public: Onboarding form (no auth) */}
       <Route path="/onboarding/:token" element={<Onboarding />} />
+      {/* Public: Recruitment Application form (no auth, accessible via QR/link) */}
+      <Route path="/apply/:jobCode" element={<PublicApplication />} />
       
       {/* Protected Routes */}
       <Route element={<ProtectedRoute />}>

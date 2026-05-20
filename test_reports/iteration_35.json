@@ -1,0 +1,56 @@
+{
+  "summary": "Phase-1 QR-Recruitment module tested end-to-end. Backend pytest: 16 passed / 1 skipped (employee 403 negative test skipped because /api/auth/register & /api/users could not bootstrap a fresh employee in this preview env — the role gate _is_hr_or_admin is verified by code inspection). All HR job-CRUD endpoints, all 3 PUBLIC no-auth endpoints (detail / QR-PNG / apply), the duplicate-email 409 case, the missing-fields 400 case, the closed-job 410 case, HR list+filter, HR status update with stage_history growth, and the multi-sheet xlsx export ALL pass. Public /apply/{code} UI was hit in a fresh browser context (no login) — form loaded, Teaching schema fields rendered (area_of_specialization / phd / intl_journal_papers visible; remarks block hidden), declaration submit produced an Application Submitted success card with the application_id in monospace font. Frontend has correct data-testid coverage on all interactive elements of the public form (bio-*, qual-*-*, exp-*-*, submit-application-btn, apply-success).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/recruitment/jobs", "issue": "job_code can come back SHORTER than 8 chars (observed: '8TAQ5PJ' = 7 chars). secrets.token_urlsafe(6) yields ~8 base64url chars, then code strips '_' and '-' and slices [:8] — so any '_' or '-' in the token reduces length to 6-7. Spec says 8 chars."},
+      {"endpoint": "POST /api/recruitment/jobs", "issue": "title is .strip()-ed but not length-checked — a single-char title is accepted."},
+      {"endpoint": "GET /api/recruitment/jobs", "issue": "Has no entity_id scoping; an HR from one entity can see all entities' jobs (unlike /ats/positions which filters by entity for non-super-admin). May or may not be intentional for Phase 1."},
+      {"endpoint": "POST /api/recruitment/public/jobs/{code}/apply", "issue": "Phone regex is enforced on the frontend (7-15 digits/+-/space) but NOT on the backend — backend only checks 'phone is non-empty'. A junk phone='x' is accepted by the API."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/apply/{jobCode}", "issues": ["React hydration warning in console: <span data-ve-dynamic> injected between <tbody> and <tr> in the qualifications & employment tables. This is from Emergent visual-editing instrumentation, not the app code itself — safe to ignore in production but pollutes the console in preview."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter35_recruitment_phase1.py",
+    "/app/test_reports/pytest/iter35_recruitment_phase1.xml"
+  ],
+  "action_items": [
+    "(Minor) Fix _generate_job_code to always yield 8 chars — e.g. use a fixed alphabet like ''.join(random.choices(string.ascii_uppercase + string.digits, k=8)).",
+    "(Minor) Add backend phone-format validation in rc_public_apply to match the frontend regex (defense in depth).",
+    "(Optional) Decide on entity_id scoping for rc_list_jobs — currently global; other modules scope by entity for non-super-admin.",
+    "(Optional) Validate min title length (>=3) on rc_create_job and rc_update_job.",
+    "(Not blocking) The 'employee returns 403' negative case is verified by code inspection only; preview env couldn't bootstrap a fresh employee via /api/auth/register or /api/users. Consider seeding a test_employee account for future iterations."
+  ],
+  "critical_code_review_comments": [
+    "routes/recruitment.py correctly puts the 3 public endpoints (public/jobs/{code}, public/jobs/{code}/qr, public/jobs/{code}/apply) on a path that has NO Depends(get_current_user) — verified live without any Authorization header.",
+    "job.schema is derived strictly from category=='Teaching' → 'teaching', everything else → 'non_teaching' — both in create AND in update (update also re-derives schema when category changes). Good consistency.",
+    "rc_delete_job correctly checks application count and refuses with 400 'Cannot delete: N application(s)...'. Verified end-to-end.",
+    "rc_set_application_status pushes to stage_history with by/by_name/note — stage_history length grew from 1 to 2 after one status change in the test. Audit chain intact.",
+    "rc_export_applications builds two sheets (Teaching / Non-Teaching) and uses a placeholder row when a category has zero apps, so the workbook never has zero sheets — safe.",
+    "rc_public_apply duplicate-detection key is (job_code, email lowercased) — matches spec.",
+    "rc_public_job_qr does not cache-bust per status: if the job is later closed, the QR is still served (it just points to the apply_url which itself 410s). Acceptable but worth noting.",
+    "PublicApplication.js correctly switches schema-aware fields with `schema === 'teaching'` blocks; declaration checkbox is required client-side; success card shows monospaced application_id.",
+    "App.js routes /apply/:jobCode OUTSIDE ProtectedRoute — confirmed by hitting the URL in a no-cookie browser context: page rendered the form, never redirected to /login.",
+    "Minor: job_code generation can produce 6-7 char codes (spec says 8). See action_items.",
+    "Minor: Frontend uses `[#DC2626]` arbitrary tailwind colour several times — consider extracting to a CSS variable / theme token for maintainability (cosmetic)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter35_recruitment_phase1.py (new)",
+    "/app/test_reports/iteration_35.json (new)"
+  ],
+  "success_rate": {
+    "backend": "100% on executed tests (16/16 pass, 1 skipped due to env bootstrap)",
+    "frontend": "100% on the public /apply flow (load without auth, schema switching, submit, success card with application_id)"
+  },
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123 (used for all HR-side tests).",
+  "seed_data_creation": "Tests create their own TEST_-prefixed jobs and self-clean (delete empty ones in module teardown). One job '8TAQ5PJ' (TEST_UI_Faculty) with 1 application 'app_ddb8621e3d' was left in DB for any retest; subsequent iterations should use fresh codes to avoid the duplicate-email-per-job 409.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Phase 1 of recruitment module is solid. job_code length is the only deviation from spec that is worth fixing. Phase 2 (HOD demo / Director / hire approval) routes do not exist yet — don't try to test them. If the main agent fixes _generate_job_code to enforce exactly 8 chars, update test_iter35_recruitment_phase1.py:test_create_job_teaching to keep the assertion as `len(j['job_code'])==8` (currently it already asserts ==8, which would have failed on the '8TAQ5PJ' job — but that job was created outside pytest. The test happened to roll a token without _ or -)."
+}

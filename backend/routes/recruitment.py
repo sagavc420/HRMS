@@ -537,3 +537,388 @@ async def submit_onboarding_form(token: str, request: Request):
     }
 
 
+
+
+# ==================== NEW RECRUITMENT MODULE (QR-based public application) ====================
+# Phase 1: HR creates job → public QR-shareable link → candidate fills biodata → HR exports Excel.
+
+import io as _io
+import secrets as _secrets
+import qrcode as _qrcode
+from fastapi import Query as _Query
+from fastapi.responses import StreamingResponse as _StreamingResponse
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _generate_job_code() -> str:
+    """Short, URL-safe, human-shareable code (8 chars, uppercase)."""
+    return _secrets.token_urlsafe(6).upper().replace("_", "").replace("-", "")[:8]
+
+
+def _is_hr_or_admin(user: dict) -> bool:
+    return user.get("role") in ("hr", "admin", "super_admin")
+
+
+@router.post("/recruitment/jobs")
+async def rc_create_job(request: Request, current_user: dict = Depends(get_current_user)):
+    """Create a new job posting. Returns the public apply URL + QR PNG (base64)."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can create job postings")
+
+    body = await request.json()
+    title = (body.get("title") or "").strip()
+    category = (body.get("category") or "").strip()  # Teaching | Non-Teaching | Technical | Admin
+    if not title or category not in ("Teaching", "Non-Teaching", "Technical", "Admin"):
+        raise HTTPException(status_code=400, detail="title and category (Teaching/Non-Teaching/Technical/Admin) are required")
+
+    # Determine biodata schema:
+    # Teaching → 'teaching' schema. All others → 'non_teaching' schema.
+    schema = "teaching" if category == "Teaching" else "non_teaching"
+
+    # Ensure unique job_code
+    for _ in range(5):
+        code = _generate_job_code()
+        if not await db.recruitment_jobs.find_one({"job_code": code}):
+            break
+    else:
+        raise HTTPException(status_code=500, detail="Could not generate unique job code")
+
+    public_base = (body.get("public_base_url") or "https://hrms.sginstitute.in").rstrip("/")
+    apply_url = f"{public_base}/apply/{code}"
+
+    job = {
+        "job_id": f"job_{uuid.uuid4().hex[:10]}",
+        "job_code": code,
+        "title": title,
+        "category": category,
+        "schema": schema,
+        "entity_id": body.get("entity_id") or current_user.get("entity_id", ""),
+        "department": (body.get("department") or "").strip(),
+        "designation": (body.get("designation") or "").strip(),
+        "vacancies": int(body.get("vacancies") or 1),
+        "min_experience_years": float(body.get("min_experience_years") or 0),
+        "pay_scale": (body.get("pay_scale") or "").strip(),
+        "eligibility": (body.get("eligibility") or "").strip(),
+        "description": (body.get("description") or "").strip(),
+        "deadline": (body.get("deadline") or "").strip(),  # YYYY-MM-DD
+        "assigned_hod_employee_id": (body.get("assigned_hod_employee_id") or "").strip() or None,
+        "status": "active",   # active | closed
+        "apply_url": apply_url,
+        "applications_count": 0,
+        "created_by": current_user.get("user_id"),
+        "created_by_name": current_user.get("name", ""),
+        "created_at": _now_iso(),
+        "updated_at": _now_iso(),
+    }
+    await db.recruitment_jobs.insert_one(job)
+    job.pop("_id", None)
+    await log_audit(current_user, "create", "recruitment_job", job["job_id"], f"Created recruitment job '{title}' [{code}]")
+    return job
+
+
+@router.get("/recruitment/jobs")
+async def rc_list_jobs(
+    status: Optional[str] = None,
+    category: Optional[str] = None,
+    department: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    if not _is_hr_or_admin(current_user) and current_user.get("role") not in ("hod", "principal", "director"):
+        raise HTTPException(status_code=403, detail="Not authorized to view job postings")
+    q: Dict[str, Any] = {}
+    if status:
+        q["status"] = status
+    if category:
+        q["category"] = category
+    if department:
+        q["department"] = department
+    jobs = await db.recruitment_jobs.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+    # attach live applications_count
+    for j in jobs:
+        j["applications_count"] = await db.recruitment_applications.count_documents({"job_code": j["job_code"]})
+    return jobs
+
+
+@router.put("/recruitment/jobs/{job_id}")
+async def rc_update_job(job_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can edit job postings")
+    body = await request.json()
+    allowed = {"title", "category", "department", "designation", "vacancies", "min_experience_years",
+               "pay_scale", "eligibility", "description", "deadline", "assigned_hod_employee_id", "status"}
+    updates = {k: v for k, v in body.items() if k in allowed}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No editable fields provided")
+    if "category" in updates:
+        updates["schema"] = "teaching" if updates["category"] == "Teaching" else "non_teaching"
+    updates["updated_at"] = _now_iso()
+    res = await db.recruitment_jobs.update_one({"job_id": job_id}, {"$set": updates})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await log_audit(current_user, "update", "recruitment_job", job_id, f"Updated fields: {list(updates.keys())}")
+    return await db.recruitment_jobs.find_one({"job_id": job_id}, {"_id": 0})
+
+
+@router.delete("/recruitment/jobs/{job_id}")
+async def rc_delete_job(job_id: str, current_user: dict = Depends(get_current_user)):
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can delete job postings")
+    job = await db.recruitment_jobs.find_one({"job_id": job_id}, {"_id": 0, "job_code": 1, "title": 1})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    cnt = await db.recruitment_applications.count_documents({"job_code": job["job_code"]})
+    if cnt > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete: {cnt} application(s) already submitted. Close the posting instead.")
+    await db.recruitment_jobs.delete_one({"job_id": job_id})
+    await log_audit(current_user, "delete", "recruitment_job", job_id, f"Deleted recruitment job '{job.get('title')}'")
+    return {"message": "Job deleted"}
+
+
+# ---------- PUBLIC endpoints (no auth) ----------
+
+@router.get("/recruitment/public/jobs/{job_code}")
+async def rc_public_job_detail(job_code: str):
+    """PUBLIC. Returns minimal job info needed by the application form. No auth."""
+    job = await db.recruitment_jobs.find_one(
+        {"job_code": job_code.upper()},
+        {"_id": 0, "job_code": 1, "title": 1, "category": 1, "schema": 1, "department": 1,
+         "designation": 1, "pay_scale": 1, "eligibility": 1, "description": 1, "deadline": 1,
+         "vacancies": 1, "min_experience_years": 1, "status": 1}
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("status") != "active":
+        raise HTTPException(status_code=410, detail="This job posting is no longer accepting applications")
+    return job
+
+
+@router.get("/recruitment/public/jobs/{job_code}/qr")
+async def rc_public_job_qr(job_code: str):
+    """PUBLIC. Returns a QR PNG that points to the public apply URL."""
+    job = await db.recruitment_jobs.find_one({"job_code": job_code.upper()}, {"_id": 0, "apply_url": 1})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    img = _qrcode.make(job["apply_url"])
+    buf = _io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return _StreamingResponse(buf, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@router.post("/recruitment/public/jobs/{job_code}/apply")
+async def rc_public_apply(job_code: str, request: Request):
+    """PUBLIC. Submit a biodata application. No auth. Email-based duplicate check per job."""
+    job = await db.recruitment_jobs.find_one({"job_code": job_code.upper()}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("status") != "active":
+        raise HTTPException(status_code=410, detail="This job posting is closed")
+
+    body = await request.json()
+    biodata = body.get("biodata") or {}
+
+    # Common required fields
+    name = (biodata.get("name") or "").strip()
+    email = (biodata.get("email") or "").strip().lower()
+    phone = (biodata.get("phone1") or biodata.get("phone") or "").strip()
+    if not name or not email or not phone:
+        raise HTTPException(status_code=400, detail="Name, email and phone are required")
+
+    # Duplicate check: same email + same job_code
+    existing = await db.recruitment_applications.find_one({"job_code": job["job_code"], "email": email})
+    if existing:
+        raise HTTPException(status_code=409, detail="You have already applied for this position with this email.")
+
+    app_doc = {
+        "application_id": f"app_{uuid.uuid4().hex[:10]}",
+        "job_code": job["job_code"],
+        "job_id": job["job_id"],
+        "job_title": job["title"],
+        "category": job["category"],
+        "schema": job["schema"],
+        "department": job["department"],
+        "designation": job["designation"],
+        "candidate_name": name,
+        "email": email,
+        "phone": phone,
+        "biodata": biodata,                         # full structured form payload
+        "status": "submitted",                      # submitted | shortlisted | hod_review | forwarded_to_director | recommended | approved | hired | rejected
+        "stage_history": [
+            {"stage": "submitted", "at": _now_iso(), "by": "candidate", "note": ""}
+        ],
+        "created_at": _now_iso(),
+        "updated_at": _now_iso(),
+    }
+    await db.recruitment_applications.insert_one(app_doc)
+    await db.recruitment_jobs.update_one({"job_code": job["job_code"]}, {"$inc": {"applications_count": 1}})
+    return {
+        "message": "Application submitted successfully",
+        "application_id": app_doc["application_id"],
+        "job_title": job["title"],
+        "candidate_name": name,
+    }
+
+
+# ---------- HR-side application listing & export ----------
+
+@router.get("/recruitment/applications")
+async def rc_list_applications(
+    job_code: Optional[str] = None,
+    department: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can view applications")
+    q: Dict[str, Any] = {}
+    if job_code:
+        q["job_code"] = job_code.upper()
+    if department:
+        q["department"] = department
+    if category:
+        q["category"] = category
+    if status:
+        q["status"] = status
+    apps = await db.recruitment_applications.find(q, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    return apps
+
+
+@router.get("/recruitment/applications/{application_id}")
+async def rc_get_application(application_id: str, current_user: dict = Depends(get_current_user)):
+    if not _is_hr_or_admin(current_user) and current_user.get("role") not in ("hod", "principal", "director"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    app_doc = await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    return app_doc
+
+
+@router.get("/recruitment/applications-export")
+async def rc_export_applications(
+    job_code: Optional[str] = None,
+    department: Optional[str] = None,
+    category: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """Excel export of applications. Returns a multi-sheet workbook:
+       Sheet 1 = Teaching, Sheet 2 = Non-Teaching."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can export")
+    import pandas as pd  # already in requirements
+
+    q: Dict[str, Any] = {}
+    if job_code:
+        q["job_code"] = job_code.upper()
+    if department:
+        q["department"] = department
+    if category:
+        q["category"] = category
+    apps = await db.recruitment_applications.find(q, {"_id": 0}).sort("created_at", -1).to_list(5000)
+
+    def _flatten(a: dict) -> dict:
+        bio = a.get("biodata") or {}
+        # Flatten table fields to comma-joined / first-row dump for Excel readability
+        def _join_table(rows, cols):
+            if not rows: return ""
+            try:
+                return " | ".join([" / ".join([str(r.get(c, "")) for c in cols]) for r in rows])
+            except Exception:
+                return str(rows)
+        qual_cols = ["degree_branch", "university_board", "year_of_passing", "marks_percent", "college_name", "class"]
+        exp_cols = ["employer", "designation", "from_date", "to_date", "gross_salary", "reason_for_leaving", "place"]
+        flat = {
+            "Application ID": a.get("application_id"),
+            "Job Code": a.get("job_code"),
+            "Job Title": a.get("job_title"),
+            "Category": a.get("category"),
+            "Status": a.get("status"),
+            "Submitted On": a.get("created_at"),
+            "Name": a.get("candidate_name"),
+            "Email": a.get("email"),
+            "Phone 1": bio.get("phone1") or a.get("phone"),
+            "Phone 2": bio.get("phone2", ""),
+            "Address": bio.get("address", ""),
+            "Post Applied": bio.get("post_applied", a.get("job_title", "")),
+            "Department": a.get("department"),
+            "Religion": bio.get("religion", ""),
+            "Cast": bio.get("cast", ""),
+            "Category (Caste)": bio.get("caste_category", ""),
+            "Qualifications": _join_table(bio.get("qualifications", []), qual_cols),
+            "Teaching Experience (yrs)": bio.get("teaching_experience_years", ""),
+            "Industrial Experience (yrs)": bio.get("industrial_experience_years", ""),
+            "Total Experience": bio.get("total_experience", ""),
+            "Employment History": _join_table(bio.get("employment_history", []), exp_cols),
+            "Current Salary": bio.get("current_salary", ""),
+            "Expected Salary": bio.get("expected_salary", ""),
+            "Date": bio.get("application_date", ""),
+            "Place": bio.get("application_place", ""),
+        }
+        if a.get("schema") == "teaching":
+            flat.update({
+                "Area of Specialization": bio.get("area_of_specialization", ""),
+                "Subjects (Diploma)": bio.get("subjects_diploma", ""),
+                "Subjects (Graduate)": bio.get("subjects_graduate", ""),
+                "Ph.D. Status": bio.get("phd_status", ""),
+                "Books Published": bio.get("books_published", ""),
+                "Intl Journal Papers": bio.get("intl_journal_papers", ""),
+                "Natl Journal Papers": bio.get("natl_journal_papers", ""),
+                "Conference Papers": bio.get("conference_papers", ""),
+                "Projects": bio.get("projects", ""),
+                "Patents": bio.get("patents", ""),
+            })
+        else:
+            flat["Any Other Remark"] = bio.get("remarks", "")
+        return flat
+
+    teaching = [_flatten(a) for a in apps if a.get("schema") == "teaching"]
+    non_teaching = [_flatten(a) for a in apps if a.get("schema") != "teaching"]
+
+    buf = _io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        if teaching:
+            pd.DataFrame(teaching).to_excel(writer, sheet_name="Teaching", index=False)
+        else:
+            pd.DataFrame([{"info": "No teaching applications"}]).to_excel(writer, sheet_name="Teaching", index=False)
+        if non_teaching:
+            pd.DataFrame(non_teaching).to_excel(writer, sheet_name="Non-Teaching", index=False)
+        else:
+            pd.DataFrame([{"info": "No non-teaching applications"}]).to_excel(writer, sheet_name="Non-Teaching", index=False)
+    buf.seek(0)
+    fname = f"recruitment_applications_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return _StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'}
+    )
+
+
+# ---------- HR action: shortlist / reject (Phase-1 minimum) ----------
+
+@router.put("/recruitment/applications/{application_id}/status")
+async def rc_set_application_status(application_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can update application status")
+    body = await request.json()
+    new_status = (body.get("status") or "").strip()
+    allowed_status = {"submitted", "shortlisted", "hod_review", "forwarded_to_director",
+                      "recommended", "approved", "hired", "rejected"}
+    if new_status not in allowed_status:
+        raise HTTPException(status_code=400, detail=f"Invalid status. Allowed: {sorted(allowed_status)}")
+    note = (body.get("note") or "").strip()
+    res = await db.recruitment_applications.update_one(
+        {"application_id": application_id},
+        {"$set": {"status": new_status, "updated_at": _now_iso()},
+         "$push": {"stage_history": {
+             "stage": new_status, "at": _now_iso(),
+             "by": current_user.get("user_id"), "by_name": current_user.get("name", ""),
+             "note": note
+         }}}
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Application not found")
+    await log_audit(current_user, "update", "recruitment_application", application_id, f"Status -> {new_status}: {note}")
+    return await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
