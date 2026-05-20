@@ -805,13 +805,18 @@ class AdminCreateUser(BaseModel):
     role: str = "employee"
     entity_id: Optional[str] = None
     department: Optional[str] = None
+    designation: Optional[str] = None
+    category: Optional[str] = None
+    appointment_type: Optional[str] = "Permanent"
+    date_of_joining: Optional[str] = None
+    create_employee_record: bool = True  # auto-create employee for faculty roles
 
 @router.post("/admin/create-user")
 async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(get_current_user)):
     """Super Admin creates (or updates) a pre-approved user with any role.
     Idempotent: if email already exists, updates password/role/entity rather than erroring.
-    This is critical now that creating an employee auto-creates a user — HR can re-run
-    this to override the auto-generated password with their own."""
+    Now ALSO auto-creates an Employee record for faculty-class roles so the user
+    appears in the Employees tab and gets access to leave/payroll/attendance flows."""
     if current_user.get("role") != "super_admin":
         raise HTTPException(status_code=403, detail="Super Admin only")
     import re
@@ -839,27 +844,80 @@ async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(
             }}
         )
         await log_audit(current_user, "update_user", "user", existing["user_id"], f"Reset credentials for: {email} with role {data.role}")
-        return {"message": f"User {email} updated successfully", "user_id": existing["user_id"], "updated": True}
+        result = {"message": f"User {email} updated successfully", "user_id": existing["user_id"], "updated": True}
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        new_user = {
+            "user_id": user_id,
+            "email": email,
+            "name": data.name,
+            "role": data.role,
+            "entity_id": data.entity_id or "",
+            "department": data.department or "",
+            "password_hash": hash_password(data.password),
+            "is_active": True,
+            "is_approved": True,
+            "approval_status": "approved",
+            "custom_permissions": [],
+            "revoked_permissions": [],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.users.insert_one(new_user)
+        await log_audit(current_user, "create_user", "user", user_id, f"Created user: {email} with role {data.role}")
+        result = {"message": f"User {email} created successfully", "user_id": user_id}
 
-    user_id = f"user_{uuid.uuid4().hex[:12]}"
-    new_user = {
-        "user_id": user_id,
-        "email": email,
-        "name": data.name,
-        "role": data.role,
-        "entity_id": data.entity_id or "",
-        "department": data.department or "",
-        "password_hash": hash_password(data.password),
-        "is_active": True,
-        "is_approved": True,
-        "approval_status": "approved",
-        "custom_permissions": [],
-        "revoked_permissions": [],
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await db.users.insert_one(new_user)
-    await log_audit(current_user, "create_user", "user", user_id, f"Created user: {email} with role {data.role}")
-    return {"message": f"User {email} created successfully", "user_id": user_id}
+    # Auto-create matching Employee record for faculty/staff roles (so they appear in Employees tab)
+    FACULTY_ROLES = {"employee", "hod", "principal", "hr", "finance", "finance_head"}
+    if data.create_employee_record and data.role in FACULTY_ROLES:
+        existing_emp = await db.employees.find_one({"email": email}, {"_id": 0, "employee_id": 1})
+        if not existing_emp:
+            # Parse name into first/last
+            parts = (data.name or "").strip().split()
+            first_name = parts[0] if parts else "Staff"
+            last_name = " ".join(parts[1:]) if len(parts) > 1 else "—"
+            employee_id = f"EMP{uuid.uuid4().hex[:8].upper()}"
+            user_id_for_link = result.get("user_id")
+            employee_doc = {
+                "employee_id": employee_id,
+                "user_id": user_id_for_link,
+                "entity_id": data.entity_id or "",
+                "first_name": first_name,
+                "last_name": last_name,
+                "email": email,
+                "phone": "",
+                "category": data.category or "Faculty",
+                "department": data.department or "",
+                "designation": data.designation or data.role.title(),
+                "date_of_joining": data.date_of_joining or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                "appointment_type": data.appointment_type or "Permanent",
+                "salary_type": "breakdown",
+                "consolidated_salary": 0,
+                "basic_salary": 0,
+                "gross_salary": 0,
+                "is_active": True,
+                "created_by": current_user.get("user_id"),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await db.employees.insert_one(employee_doc)
+            # Seed leave balances for all LEAVE_TYPES
+            try:
+                bals = [{"employee_id": employee_id, "leave_type": lt, "total": 0, "used": 0, "balance": 0} for lt in LEAVE_TYPES]
+                if bals:
+                    await db.leave_balances.insert_many(bals)
+            except Exception:
+                pass
+            # Link the user to the employee
+            await db.users.update_one({"email": email}, {"$set": {"employee_id": employee_id}})
+            result["employee_id"] = employee_id
+            result["employee_created"] = True
+            await log_audit(current_user, "auto_create_employee", "employee", employee_id, f"Auto-created Employee from user-creation flow: {email}")
+        else:
+            # Already had an employee — make sure user-employee link exists
+            result["employee_id"] = existing_emp["employee_id"]
+            result["employee_created"] = False
+            await db.users.update_one({"email": email}, {"$set": {"employee_id": existing_emp["employee_id"]}})
+
+    return result
 
 
 @router.post("/admin/bulk-create-employee-accounts")

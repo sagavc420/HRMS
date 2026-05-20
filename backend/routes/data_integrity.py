@@ -334,6 +334,78 @@ async def bulk_repair(request: Request, current_user: dict = Depends(get_current
     return {"total": len(results), "results": results}
 
 
+@router.get("/data-integrity/orphan-users")
+async def list_orphan_users(current_user: dict = Depends(get_current_user)):
+    """Users that have no matching Employee record. Common cause: created via
+    Admin Panel → Users without going through the Employees flow."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="HR / Super Admin only")
+    users = await db.users.find({"is_active": True, "role": {"$nin": ["super_admin", "admin"]}}, {"_id": 0}).to_list(2000)
+    emails = list({(u.get("email") or "").lower() for u in users})
+    emps = await db.employees.find({"email": {"$in": emails}}, {"_id": 0, "email": 1}).to_list(5000)
+    emp_emails = {(e.get("email") or "").lower() for e in emps}
+    orphans = [u for u in users if (u.get("email") or "").lower() not in emp_emails]
+    return {"total": len(orphans), "users": orphans}
+
+
+@router.post("/data-integrity/users/{user_id}/promote-to-employee")
+async def promote_user_to_employee(user_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """Create an Employee record for an existing User (when only the login account was
+    created via Admin Panel → Users). Body may include {department, designation,
+    category, appointment_type, date_of_joining, entity_id} overrides."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="HR / Super Admin only")
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    email = (user.get("email") or "").lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="User has no email")
+    existing = await db.employees.find_one({"email": email}, {"_id": 0, "employee_id": 1})
+    if existing:
+        await db.users.update_one({"user_id": user_id}, {"$set": {"employee_id": existing["employee_id"]}})
+        return {"message": "User already had a matching employee; linked.", "employee_id": existing["employee_id"], "created": False}
+
+    body = await request.json() if request.headers.get("content-length") and int(request.headers.get("content-length", "0") or 0) > 0 else {}
+    parts = (user.get("name") or "").strip().split()
+    first_name = parts[0] if parts else "Staff"
+    last_name = " ".join(parts[1:]) if len(parts) > 1 else "—"
+    employee_id = f"EMP{__import__('uuid').uuid4().hex[:8].upper()}"
+    employee_doc = {
+        "employee_id": employee_id,
+        "user_id": user_id,
+        "entity_id": body.get("entity_id") or user.get("entity_id") or "",
+        "first_name": first_name,
+        "last_name": last_name,
+        "email": email,
+        "phone": "",
+        "category": body.get("category") or "Faculty",
+        "department": body.get("department") or user.get("department") or "",
+        "designation": body.get("designation") or (user.get("role") or "employee").title(),
+        "date_of_joining": body.get("date_of_joining") or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "appointment_type": body.get("appointment_type") or "Permanent",
+        "salary_type": "breakdown",
+        "consolidated_salary": 0,
+        "basic_salary": 0,
+        "gross_salary": 0,
+        "is_active": True,
+        "created_by": current_user.get("user_id"),
+        "created_at": _now_iso(),
+    }
+    await db.employees.insert_one(employee_doc)
+    # Seed leave balances
+    try:
+        from config import LEAVE_TYPES as _LT
+        bals = [{"employee_id": employee_id, "leave_type": lt, "total": 0, "used": 0, "balance": 0} for lt in _LT]
+        if bals:
+            await db.leave_balances.insert_many(bals)
+    except Exception:
+        pass
+    await db.users.update_one({"user_id": user_id}, {"$set": {"employee_id": employee_id}})
+    await log_audit(current_user, "promote_user_to_employee", "employee", employee_id, f"Promoted user {email} → Employee {employee_id}")
+    return {"message": f"Employee record created for {email}", "employee_id": employee_id, "created": True}
+
+
 # ---------- helper: distinct values for filter dropdowns ----------
 
 @router.get("/data-integrity/lookups")

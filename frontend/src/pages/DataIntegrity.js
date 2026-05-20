@@ -49,6 +49,17 @@ export default function DataIntegrity() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkForm, setBulkForm] = useState({ department: '', category: '', appointment_type: '' });
   const [busy, setBusy] = useState(false);
+  const [orphans, setOrphans] = useState([]);
+
+  const fetchOrphans = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/api/data-integrity/orphan-users`, { headers: headers(), credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setOrphans(data.users || []);
+      }
+    } catch {}
+  }, []);
 
   const fetchAudit = useCallback(async () => {
     setLoading(true);
@@ -75,8 +86,23 @@ export default function DataIntegrity() {
 
   useEffect(() => {
     const token = localStorage.getItem('hrms-token');
-    if (canAccess && token) { fetchLookups(); fetchAudit(); }
-  }, [canAccess, fetchLookups, fetchAudit]);
+    if (canAccess && token) { fetchLookups(); fetchAudit(); fetchOrphans(); }
+  }, [canAccess, fetchLookups, fetchAudit, fetchOrphans]);
+
+  const promoteUser = async (user_id) => {
+    if (!window.confirm('Create an Employee record for this user? They will then appear in the Employees tab and gain access to leave/attendance/payroll flows.')) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`${API}/api/data-integrity/users/${user_id}/promote-to-employee`, {
+        method: 'POST', headers: jheaders(), credentials: 'include', body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Promote failed');
+      toast.success(`Employee record created: ${data.employee_id}`);
+      fetchAudit(); fetchOrphans();
+    } catch (e) { toast.error(e.message); }
+    setBusy(false);
+  };
 
   const visible = useMemo(() => {
     if (!search.trim()) return employees;
@@ -257,6 +283,41 @@ export default function DataIntegrity() {
           <AlertTriangle className={`w-6 h-6 ${stats.withIssues > 0 ? 'text-red-500' : 'text-slate-300'}`} />
         </CardContent></Card>
       </div>
+
+      {/* Users without Employee records */}
+      {orphans.length > 0 && (
+        <Card className="border-orange-300" data-testid="orphan-users-panel">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base flex items-center gap-2 text-orange-700">
+              <AlertTriangle className="w-5 h-5" />
+              {orphans.length} user{orphans.length > 1 ? 's' : ''} have a login account but NO employee record
+            </CardTitle>
+            <p className="text-xs text-slate-500">These users were created via Admin Panel → Users without going through the Employees form. They cannot access leave / attendance / payroll until promoted.</p>
+          </CardHeader>
+          <CardContent className="p-0 overflow-x-auto">
+            <Table>
+              <TableHeader><TableRow>
+                <TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Role</TableHead><TableHead>Department</TableHead><TableHead className="text-right">Action</TableHead>
+              </TableRow></TableHeader>
+              <TableBody>
+                {orphans.map(u => (
+                  <TableRow key={u.user_id} data-testid={`orphan-row-${u.user_id}`}>
+                    <TableCell>{u.name}</TableCell>
+                    <TableCell>{u.email}</TableCell>
+                    <TableCell><Badge variant="outline" className="text-[10px]">{u.role}</Badge></TableCell>
+                    <TableCell>{u.department || '—'}</TableCell>
+                    <TableCell className="text-right">
+                      <Button size="sm" className="bg-orange-600 hover:bg-orange-700 text-white" onClick={() => promoteUser(u.user_id)} disabled={busy} data-testid={`promote-${u.user_id}`}>
+                        <Wrench className="w-3.5 h-3.5 mr-1" /> Promote to Employee
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Filters */}
       <Card><CardContent className="p-3">

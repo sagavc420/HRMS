@@ -104,6 +104,20 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **Frontend** `Recruitment.js` adds 3 role-aware tabs + 4 inline panels in the detail dialog.
 
 ### Iteration 37 (Feb 2026) — Data Integrity & Mapping module
+- New `/api/data-integrity/*` endpoints + `/data-integrity` frontend page (HR/super_admin only).
+- Surfaces every employee with audit flags (no_user / user_inactive / emp_inactive / not_linked / no_entity / no_role).
+- Filters by department / staff type / appointment type / issue type.
+- Excel export, single edit, bulk remap, single repair, bulk auto-repair.
+- 20/20 backend pytest PASS.
+
+### Iteration 38 (Feb 2026) — Admin-create-user now also creates Employee record + "Promote to Employee" repair
+- **Root cause discovered**: HR was creating staff via Admin Panel → Users which only created a `users` doc, NOT an `employees` doc. Result: staff appeared in Admin Panel but were invisible in Employees tab and couldn't access leave/payroll/attendance.
+- **`POST /api/admin/create-user` (admin.py)** now accepts `department`, `designation`, `category`, `appointment_type`, `date_of_joining`, `create_employee_record` (default `True`). For faculty roles (employee / hod / principal / hr / finance / finance_head) it **auto-creates a matching Employee record + seeds leave balances + links user_id ↔ employee_id**. Returns `employee_id` and `employee_created` flag.
+- **`GET /api/data-integrity/orphan-users`** — lists users without employee records (the hidden "Shivani" scenario).
+- **`POST /api/data-integrity/users/{user_id}/promote-to-employee`** — one-click promote: creates Employee record (uses User's department/entity_id, accepts override body), seeds leave balances, links both ways.
+- **Frontend `/data-integrity`** shows an orange "Users without Employee records" panel at the top with per-row "Promote to Employee" button — HR can fix all existing orphans in production in one pass.
+- Smoke verified end-to-end: creating user "Shivani Sunil Sutar" via the patched endpoint now produces both records; old orphan users are listed and can be promoted.
+
 - **New** `/app/backend/routes/data_integrity.py` exposes 9 HR/super-admin endpoints:
   - `GET /api/data-integrity/employees` returns every employee (NO is_active filter) PLUS an `audit` block with flags: `has_user_account`, `user_is_active`, `user_has_role`, `emp_is_active`, `entity_id_set`, `user_id_linked`, derived `issues:[...]`. Filters: `department`, `category`, `appointment_type`, `issue=any|no_user|user_inactive|emp_inactive|not_linked|no_entity|no_role`.
   - `GET /api/data-integrity/employees-export` — Excel of the same view.
