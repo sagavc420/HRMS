@@ -5,7 +5,7 @@ import { useTheme } from '../context/ThemeContext';
 import {
   LayoutDashboard, Users, Calendar, FileText, DollarSign,
   BarChart3, Settings, LogOut, Menu, X, Sun, Moon,
-  ChevronDown, Bell, Building2, Shield, UserCog, Award, GitBranch, FolderOpen, Megaphone, UserPlus, BookOpen, ClipboardList, TrendingUp, HelpCircle, Lock, Loader2
+  ChevronDown, Bell, Building2, Shield, ShieldAlert, UserCog, Award, GitBranch, FolderOpen, Megaphone, UserPlus, BookOpen, ClipboardList, TrendingUp, HelpCircle, Lock, Loader2
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -64,6 +64,7 @@ const getNavItems = (userRole) => {
   // Audit Trail for Super Admin, Admin, HR
   if (['super_admin', 'admin', 'hr'].includes(userRole)) {
     baseItems.push({ path: '/audit-trail', label: 'Audit Trail', icon: ClipboardList });
+    baseItems.push({ path: '/data-integrity', label: 'Data Integrity', icon: ShieldAlert });
   }
   
   // Salary Revisions for Finance, HR, Principal, Admin, Super Admin

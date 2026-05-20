@@ -26,6 +26,7 @@ import LeavePolicy from './pages/LeavePolicy';
 import Recruitment from './pages/Recruitment';
 import Onboarding from './pages/Onboarding';
 import PublicApplication from './pages/PublicApplication';
+import DataIntegrity from './pages/DataIntegrity';
 import AIReport from './pages/AIReport';
 import LearningDevelopment from './pages/LearningDevelopment';
 import AuditTrail from './pages/AuditTrail';
@@ -84,6 +85,7 @@ function AppRouter() {
           <Route path="/approval-hierarchy" element={<ApprovalHierarchy />} />
           <Route path="/leave-policy" element={<LeavePolicy />} />
           <Route path="/recruitment" element={<Recruitment />} />
+          <Route path="/data-integrity" element={<RoleGuard roles={['super_admin','admin','hr']}><DataIntegrity /></RoleGuard>} />
           <Route path="/learning-development" element={<LearningDevelopment />} />
           <Route path="/audit-trail" element={<RoleGuard roles={['super_admin','admin','hr']}><AuditTrail /></RoleGuard>} />
           <Route path="/salary-revisions" element={<RoleGuard roles={['super_admin','admin','hr','finance','principal']}><SalaryRevision /></RoleGuard>} />

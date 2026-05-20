@@ -29,6 +29,7 @@ from routes.essl import router as essl_router
 from routes.user_manual import router as user_manual_router
 from routes.face import router as face_router
 from routes.employee_corrections import router as employee_corrections_router
+from routes.data_integrity import router as data_integrity_router
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -62,6 +63,7 @@ api_router.include_router(essl_router)
 api_router.include_router(user_manual_router)
 api_router.include_router(face_router)
 api_router.include_router(employee_corrections_router)
+api_router.include_router(data_integrity_router)
 
 app.include_router(api_router)
 

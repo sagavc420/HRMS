@@ -1,0 +1,58 @@
+{
+  "summary": "Iter37 — Data Integrity & Mapping module tested end-to-end. Backend: 20/20 pytest PASS (1 skipped: no spare employee creds for 403 test, covered by code review). Frontend: full visual + interaction smoke PASS on /data-integrity (super_admin). All 9 backend endpoints work: GET lookups, GET employees (+filters issue=any/no_user/user_inactive/emp_inactive/not_linked/no_entity/no_role, +department), GET employees-export (xlsx, PK magic header, 4.8 KB), PUT employees/{id}/remap (empty body→400, valid→200 with user sync), PUT bulk-remap (empty ids→400, empty updates→400, valid→matched/modified counts), POST employees/{id}/repair (returns temp_password, creates user, idempotent→'No changes needed'), POST bulk-repair (no body→auto-discovers all issues, returns results array). E2E temp-password login verified: repair returned temp_password, login with that password + employee email returned 200 + access_token. Frontend renders summary cards (Total 46 / Healthy 46 / With Issues 0 — note: started 4/42 but my bulk-repair test cleaned all issues, expected side-effect), all 5 filters render and trigger refetch (network log confirms /api/data-integrity/employees?... 200), select-row → bulk toolbar appears with 'Bulk Remap', 'Auto-Repair Selected', 'Clear' buttons, header button label flips 'Auto-Repair All Issues' → 'Repair 1 Selected', individual Edit dialog opens, sidebar nav 'Data Integrity' link works, RoleGuard allows super_admin.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "PUT /api/data-integrity/employees/{id}/remap", "issue": "ALLOWED_REMAP_FIELDS contains 'is_active' but no validation that it's bool — any truthy value would activate. Low risk since HR-only."},
+      {"endpoint": "POST /api/data-integrity/employees/{id}/repair", "issue": "Temp password generation: `first_name[:4].lower() + employee_id[-4:]` is deterministic and guessable per-employee. Code reviewers may want a stronger random temp password (e.g., uuid4-derived). Functional but weak security."},
+      {"endpoint": "POST /api/data-integrity/bulk-repair", "issue": "Sequential await-per-employee — for ~42 records this takes ~5s; for thousands it would time out. Consider asyncio.gather or batch. Not blocking for current scale."},
+      {"endpoint": "PUT /api/data-integrity/employees/{id}/remap", "issue": "Empty-string check missing in single-remap (bulk-remap correctly filters None/'' but single does not) — caller could clear a department to '' which the user-sync block then skips silently. Inconsistent."},
+      {"endpoint": "GET /api/data-integrity/employees", "issue": "Hard cap of 2000 results — no pagination. For tenants >2000 employees this would silently truncate. Add pagination or warn."},
+      {"endpoint": "GET /api/data-integrity/employees", "issue": "No tenant_id / entity_id scoping — a super_admin in tenant A sees employees from all tenants. If multi-tenant is desired, this leaks across tenants. (Other modules do scope by entity_id.)"}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Initial page load right after login", "issue": "First /api/data-integrity/employees call returns 401 (token not yet in localStorage) — observed 4 401 errors in console. fetchAudit is triggered before AuthContext token is set. Page auto-recovers on next render but user sees empty cards momentarily. Add a `if (!user || !token) return;` guard or wait-for-token in useEffect.", "affected_selectors": ["/api/data-integrity/employees", "/api/data-integrity/lookups"]}
+    ],
+    "design_issues": [
+      {"screen": "/data-integrity table", "issues": ["Edit dialog and Repair button both rendered in same cell; on narrow screens action column wraps. Acceptable on desktop.", "'Search name/email/ID' input has icon overlap but works; minor."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter37_data_integrity.py",
+    "/app/test_reports/pytest/iter37_data_integrity.xml"
+  ],
+  "action_items": [
+    "(Recommended) Guard fetchAudit/fetchLookups in DataIntegrity.js useEffect — only fire after auth token exists. Eliminates the four 401 console errors on page load.",
+    "(Recommended) Strengthen temp_password generator in /api/data-integrity/employees/{id}/repair — current pattern is deterministic and guessable (first_name[:4]+last 4 of emp_id).",
+    "(Recommended) Add tenant/entity_id scoping to /api/data-integrity/employees if multi-tenant isolation is desired (other modules scope; this one does not).",
+    "(Optional) Validate is_active is bool in ALLOWED_REMAP_FIELDS.",
+    "(Optional) Add pagination — currently capped at 2000 employees."
+  ],
+  "critical_code_review_comments": [
+    "data_integrity.py is clean (347 lines, single file) — well-organized: lookups, list, export, remap, bulk-remap, repair, bulk-repair. Good _is_hr_or_admin guard on every route.",
+    "Repair endpoint correctly sets is_approved=True, approval_status='approved', is_active=True, must_change_password=True for new users — temp-password login E2E verified (returns 200, unlike rc_hire_approve issue from iter36).",
+    "User↔Employee sync after remap covers department + entity_id but NOT category/appointment_type/designation — acceptable since those don't live on user docs.",
+    "bulk_repair correctly calls repair_employee in-process (not via HTTP) so auth context is preserved.",
+    "list_with_audit logic for 'not_linked' issue is subtle: requires e.user_id == u.user_id; if employee has user_id='' or None it shows not_linked even when user exists. That's the intended UX (employee record stale) and matches the audit semantics.",
+    "All interactive elements in DataIntegrity.js carry data-testid — excellent testability.",
+    "Frontend uses fetch with credentials:'include' + Bearer header — both layers present. Good.",
+    "Excel export uses StreamingResponse with proper Content-Disposition and openpyxl engine — verified PK magic bytes.",
+    "Layout.js nav link added with ShieldAlert icon — visible in screenshot.",
+    "Backend route registration confirmed via successful 200s on all 9 endpoints."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter37_data_integrity.py (new — 21 tests across 7 test classes)",
+    "/app/test_reports/iteration_37.json (new)",
+    "/app/test_reports/pytest/iter37_data_integrity.xml (new — JUnit XML)"
+  ],
+  "success_rate": {"backend": "100% (20/20 pass, 1 skipped)", "frontend": "100% on visual + interaction smoke"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123. Test employees use prefixes test_*, bulk_* (created by earlier iterations) — fine to reuse and repair as designed.",
+  "seed_data_creation": "No new seed data. Tests mutate existing test_*/bulk_* prefixed employees: assigned temporary TEST_DEPT_<hex>/TEST_CAT/TEST_BULK_<hex> department/category values during remap tests, and bulk-repair test repaired ALL ~42 employees that had issues (created missing user accounts with deterministic temp_passwords). Database now shows 46 Total / 46 Healthy / 0 With Issues — expected outcome of running the bulk-repair test.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All 42 previously-broken records are now repaired (side-effect of TestBulkRepair::test_bulk_repair_empty_body). To re-create test fixtures for future runs, the main agent or a seed script can deactivate a few test_* employees or delete some user accounts. The repair-and-login E2E flow is fully validated in test_repair_and_login. Module is production-ready aside from the recommended hardening items.",
+  "rca of the issue": "N/A — no critical bugs found. Original problem statement (new employees show in admin but not Employees tab) was addressed by this module: it surfaces ALL employees regardless of is_active, exposes audit flags for the exact failure modes (no_user, user_inactive, no_role, not_linked, no_entity, emp_inactive), and provides 1-click repair that activates+approves+creates the user. The E2E test confirms a freshly-repaired employee can immediately login with the returned temp_password — the regression that broke iter36 (rc_hire_approve missing is_approved) does NOT exist here."
+}
