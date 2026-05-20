@@ -554,8 +554,13 @@ def _now_iso():
 
 
 def _generate_job_code() -> str:
-    """Short, URL-safe, human-shareable code (8 chars, uppercase)."""
-    return _secrets.token_urlsafe(6).upper().replace("_", "").replace("-", "")[:8]
+    """Short, URL-safe, human-shareable code — exactly 8 alphanumeric chars."""
+    import string as _string
+    import random as _random
+    alphabet = _string.ascii_uppercase + _string.digits
+    # avoid visually confusing chars
+    alphabet = alphabet.replace("0", "").replace("O", "").replace("1", "").replace("I", "")
+    return "".join(_random.choices(alphabet, k=8))
 
 
 def _is_hr_or_admin(user: dict) -> bool:
@@ -726,6 +731,12 @@ async def rc_public_apply(job_code: str, request: Request):
     phone = (biodata.get("phone1") or biodata.get("phone") or "").strip()
     if not name or not email or not phone:
         raise HTTPException(status_code=400, detail="Name, email and phone are required")
+    # Lightweight format checks (defense-in-depth alongside frontend validation)
+    import re as _re
+    if not _re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(status_code=400, detail="Please provide a valid email address")
+    if not _re.fullmatch(r"[0-9+\-\s]{7,15}", phone):
+        raise HTTPException(status_code=400, detail="Please provide a valid phone number (7–15 digits)")
 
     # Duplicate check: same email + same job_code
     existing = await db.recruitment_applications.find_one({"job_code": job["job_code"], "email": email})

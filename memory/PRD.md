@@ -77,6 +77,21 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **Frontend Apply Leave dropdown**: Filters to the picked employee's policy-allowed types (`/leaves/balance/{id}` resolved on selection). Helper text appears when filtered.
 - **DB migration**: Seeded `Half Day` and `Compensatory Off` rows (total=0) for all 43 existing employees so policies can simply set quotas. Backend tests: 7/7 PASS.
 
+### Iteration 35 (Feb 2026) — Recruitment Module Phase 1 (QR-based public application)
+- **Backend** `/app/backend/routes/recruitment.py` adds full Phase-1 endpoints (new namespace, legacy `/ats/*` preserved):
+  - `POST/GET/PUT/DELETE /api/recruitment/jobs` (HR/super_admin only) — creates job posting with 8-char alphanumeric code, returns public apply URL.
+  - `GET /api/recruitment/public/jobs/{job_code}` — PUBLIC (no auth) — used by application form to render job header.
+  - `GET /api/recruitment/public/jobs/{job_code}/qr` — PUBLIC — returns a PNG QR code (370×370) pointing to the apply URL.
+  - `POST /api/recruitment/public/jobs/{job_code}/apply` — PUBLIC — accepts biodata JSON, email+phone format validation, email-based duplicate detection (409).
+  - `GET /api/recruitment/applications` (HR) — filter by job_code/category/department/status.
+  - `GET /api/recruitment/applications-export` (HR) — multi-sheet Excel: Teaching & Non-Teaching sheets with flattened biodata.
+  - `PUT /api/recruitment/applications/{id}/status` — stage transitions persist stage_history.
+- **Frontend** `Recruitment.js` rewritten — Jobs grid with status badges + QR/Link dialog (download PNG + copy URL) + Applications table with search/filter/Excel export + Application detail dialog with biodata view + status actions.
+- **Frontend** new `PublicApplication.js` at `/apply/:jobCode` — rendered OUTSIDE auth (no login required); auto-switches between Teaching biodata (publications, Ph.D., specialization) and Non-Teaching biodata (total experience, remarks); editable Qualifications + Employment History tables; declaration checkbox.
+- **Integrations**: Added `qrcode==8.2` to requirements (no API key).
+- Testing: 16/16 backend pytest pass + 1 skipped (env bootstrap). Frontend public-apply flow verified end-to-end via testing agent.
+
+
 - **Payroll per-attribute edit**: `PUT /api/payroll/{payroll_id}` now restricted to `super_admin`, `finance`, `finance_head` only (HR/admin denied). All components editable (basic/da/hra/ta/pf/esi/professional_tax/tds/late_penalty/other_deductions/other_allowances/status). Gross & net auto-recalculate; PF/ESI/PT recompute from new basic UNLESS body explicitly overrides them.
 - **Consolidated salary**: `Employee.salary_type` ∈ {breakdown, consolidated} + `consolidated_salary`. When consolidated, payroll generation/edit sets gross=net=consolidated with zero statutory deductions. Toggle exposed in Add-Employee form, Payroll Edit dialog, and bulk-upload template.
 - **HR bulk leave update**: New `PUT /api/leaves/bulk-update` (registered BEFORE `/leaves/{leave_id}` to avoid path collision). Frontend Leaves table now has checkbox column for HR/Super Admin; selecting rows reveals a toolbar with Set Status / Set Leave Type / Apply.
