@@ -91,6 +91,32 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **Integrations**: Added `qrcode==8.2` to requirements (no API key).
 - Testing: 16/16 backend pytest pass + 1 skipped (env bootstrap). Frontend public-apply flow verified end-to-end via testing agent.
 
+### Iteration 36 (Feb 2026) — Recruitment Phase 2 (HOD → Director → Hire)
+- **Backend** `/app/backend/routes/recruitment.py` adds 7 new endpoints:
+  - `GET /api/recruitment/queue/hod` — applications waiting for HOD review (auto-scoped to HOD's dept/assigned jobs).
+  - `PUT /api/recruitment/applications/{id}/hod-score` — Teaching: 6×0-10 fields auto-summed to /60 (Performa Sheet). Non-Teaching: 4×0-5 fields + Suitable/Not Suitable/Other → /20. Validates ranges.
+  - `PUT /api/recruitment/applications/{id}/forward-to-director` — requires prior HOD score; status → `forwarded_to_director`.
+  - `GET /api/recruitment/queue/director` (principal / super_admin).
+  - `PUT /api/recruitment/applications/{id}/director-review` — recommendation in {recommend, reject} → status `recommended` or `rejected`.
+  - `GET /api/recruitment/queue/hr-approval` (HR / super_admin) — recommended candidates awaiting offer.
+  - `PUT /api/recruitment/applications/{id}/offer` — HR captures gross/basic OR consolidated salary, joining_date (validated YYYY-MM-DD), appointment_type, department, designation. Rejects negative numeric values.
+  - `PUT /api/recruitment/applications/{id}/hire-approve` (super_admin only) — Atomically creates `Employee` + `User` (with `is_approved=True`, `approval_status="approved"`, `must_change_password=True`) + seeds leave_balances for all LEAVE_TYPES. Returns `temp_password` that the candidate can immediately use to log in. Returns 409 if already hired or if employee email already exists.
+- **Frontend** `Recruitment.js` adds 3 role-aware tabs (HOD Queue, Director Queue, Hire Approval) + 4 panels inside the application detail dialog: `HodScoringPanel`, `DirectorReviewPanel`, `OfferPanel`, `HirePanel`. Panels appear conditionally based on `app.status` and the user's role.
+- Testing: 16/17 backend pytest pass on first run → 1 critical bug found (auto-user missing `is_approved` → candidate could not log in with temp_password) → FIXED + verified end-to-end (created candidate logs in successfully).
+
+- **Backend** `/app/backend/routes/recruitment.py` adds full Phase-1 endpoints (new namespace, legacy `/ats/*` preserved):
+  - `POST/GET/PUT/DELETE /api/recruitment/jobs` (HR/super_admin only) — creates job posting with 8-char alphanumeric code, returns public apply URL.
+  - `GET /api/recruitment/public/jobs/{job_code}` — PUBLIC (no auth) — used by application form to render job header.
+  - `GET /api/recruitment/public/jobs/{job_code}/qr` — PUBLIC — returns a PNG QR code (370×370) pointing to the apply URL.
+  - `POST /api/recruitment/public/jobs/{job_code}/apply` — PUBLIC — accepts biodata JSON, email+phone format validation, email-based duplicate detection (409).
+  - `GET /api/recruitment/applications` (HR) — filter by job_code/category/department/status.
+  - `GET /api/recruitment/applications-export` (HR) — multi-sheet Excel: Teaching & Non-Teaching sheets with flattened biodata.
+  - `PUT /api/recruitment/applications/{id}/status` — stage transitions persist stage_history.
+- **Frontend** `Recruitment.js` rewritten — Jobs grid with status badges + QR/Link dialog (download PNG + copy URL) + Applications table with search/filter/Excel export + Application detail dialog with biodata view + status actions.
+- **Frontend** new `PublicApplication.js` at `/apply/:jobCode` — rendered OUTSIDE auth (no login required); auto-switches between Teaching biodata (publications, Ph.D., specialization) and Non-Teaching biodata (total experience, remarks); editable Qualifications + Employment History tables; declaration checkbox.
+- **Integrations**: Added `qrcode==8.2` to requirements (no API key).
+- Testing: 16/16 backend pytest pass + 1 skipped (env bootstrap). Frontend public-apply flow verified end-to-end via testing agent.
+
 
 - **Payroll per-attribute edit**: `PUT /api/payroll/{payroll_id}` now restricted to `super_admin`, `finance`, `finance_head` only (HR/admin denied). All components editable (basic/da/hra/ta/pf/esi/professional_tax/tds/late_penalty/other_deductions/other_allowances/status). Gross & net auto-recalculate; PF/ESI/PT recompute from new basic UNLESS body explicitly overrides them.
 - **Consolidated salary**: `Employee.salary_type` ∈ {breakdown, consolidated} + `consolidated_salary`. When consolidated, payroll generation/edit sets gross=net=consolidated with zero statutory deductions. Toggle exposed in Add-Employee form, Payroll Edit dialog, and bulk-upload template.

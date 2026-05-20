@@ -1124,10 +1124,26 @@ async def rc_set_offer(application_id: str, request: Request, current_user: dict
         raise HTTPException(status_code=404, detail="Application not found")
     if app_doc.get("status") not in ("recommended", "approved"):
         raise HTTPException(status_code=400, detail="Offer can only be set after Director recommendation")
+    # Validate joining_date format YYYY-MM-DD
+    joining_date = (body.get("joining_date") or "").strip()
+    if joining_date:
+        try:
+            datetime.strptime(joining_date, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="joining_date must be in YYYY-MM-DD format")
+    # Validate non-negative numeric fields
+    for k in ("gross_salary", "basic_salary", "consolidated_salary"):
+        v = body.get(k)
+        if v is not None and v != "":
+            try:
+                if float(v) < 0:
+                    raise HTTPException(status_code=400, detail=f"{k} cannot be negative")
+            except (ValueError, TypeError):
+                raise HTTPException(status_code=400, detail=f"{k} must be a number")
     offer = {
         "gross_salary": float(body.get("gross_salary") or 0) or None,
         "basic_salary": float(body.get("basic_salary") or 0) or None,
-        "joining_date": (body.get("joining_date") or "").strip(),
+        "joining_date": joining_date,
         "entity_id": (body.get("entity_id") or "").strip(),
         "appointment_type": (body.get("appointment_type") or "Permanent").strip(),
         "department": (body.get("department") or "").strip(),
@@ -1160,6 +1176,8 @@ async def rc_hire_approve(application_id: str, request: Request, current_user: d
     app_doc = await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
     if not app_doc:
         raise HTTPException(status_code=404, detail="Application not found")
+    if app_doc.get("status") == "hired":
+        raise HTTPException(status_code=409, detail="This application is already hired")
     if app_doc.get("status") not in ("recommended", "approved"):
         raise HTTPException(status_code=400, detail="Only Director-recommended candidates can be hired")
     offer = app_doc.get("offer") or {}
@@ -1214,7 +1232,8 @@ async def rc_hire_approve(application_id: str, request: Request, current_user: d
     await db.employees.insert_one(employee)
     employee.pop("_id", None)
 
-    # Create login User (with auto-generated temp password)
+    # Create login User (with auto-generated temp password). is_approved=True so the
+    # candidate can immediately log in with the temp_password printed in the response.
     temp_password = uuid.uuid4().hex[:10]
     user_doc = {
         "user_id": f"user_{uuid.uuid4().hex[:12]}",
@@ -1225,6 +1244,8 @@ async def rc_hire_approve(application_id: str, request: Request, current_user: d
         "employee_id": employee["employee_id"],
         "password_hash": hash_password(temp_password),
         "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
         "must_change_password": True,
         "created_at": _now_iso(),
         "created_by": current_user.get("user_id"),
