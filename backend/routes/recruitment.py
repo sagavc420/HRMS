@@ -1006,18 +1006,26 @@ def _has_role(user: dict, *roles) -> bool:
 
 @router.get("/recruitment/queue/hod")
 async def rc_hod_queue(current_user: dict = Depends(get_current_user)):
-    """Applications waiting for HOD review. HOD sees only their assigned-dept applications
-    unless they're super_admin."""
+    """Applications waiting for HOD review. HOD sees only their department's applications
+    (matched against the candidate's selected_department OR the job's allowed depts).
+    Super Admin / Director see everything pending HOD action.
+
+    Includes `submitted` (new), `shortlisted` and `hod_review` so freshly applied
+    candidates show up immediately without HR pre-shortlisting.
+    """
     if not _is_hod(current_user):
         raise HTTPException(status_code=403, detail="Only HOD / Super Admin can view this queue")
-    q: Dict[str, Any] = {"status": {"$in": ["shortlisted", "hod_review"]}}
-    # Scope by HOD's employee_id (link via assigned_hod_employee_id on jobs)
+    q: Dict[str, Any] = {"status": {"$in": ["submitted", "shortlisted", "hod_review"]}}
+    # Scope by HOD's employee_id and department
     if current_user.get("role") == "hod":
-        # Find jobs this HOD owns OR jobs in the HOD's department
         hod_email = (current_user.get("email") or "").lower()
         hod_emp = await db.employees.find_one({"email": hod_email}, {"_id": 0, "employee_id": 1, "department": 1})
         if hod_emp:
             dept = hod_emp.get("department", "")
+            # Two filters joined with AND:
+            #   1) job must be relevant (HOD is the assigned reviewer, OR the job covers this dept)
+            #   2) the application itself must be tied to this department
+            #      (covers multi-dept jobs where a candidate picked another dept)
             jobs = await db.recruitment_jobs.find(
                 {"$or": [
                     {"assigned_hod_employee_id": hod_emp["employee_id"]},
@@ -1027,7 +1035,19 @@ async def rc_hod_queue(current_user: dict = Depends(get_current_user)):
                 {"_id": 0, "job_code": 1}
             ).to_list(500)
             allowed = [j["job_code"] for j in jobs]
-            q["job_code"] = {"$in": allowed} if allowed else {"$in": ["__none__"]}
+            if not allowed:
+                return []
+            q["job_code"] = {"$in": allowed}
+            # Department guard: only apps whose `department` matches this HOD's dept
+            # (or apps with no department captured — legacy data — to avoid hiding them).
+            q["$or"] = [
+                {"department": dept},
+                {"department": {"$in": ["", None]}},
+                {"department": {"$exists": False}},
+            ]
+        else:
+            # HOD has no employee record yet — show nothing rather than everything
+            return []
     apps = await db.recruitment_applications.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
     return apps
 

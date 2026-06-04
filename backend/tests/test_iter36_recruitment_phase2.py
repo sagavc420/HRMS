@@ -144,9 +144,9 @@ class TestQueues:
         apps = r.json()
         ids = [a["application_id"] for a in apps]
         assert submitted_app["application_id"] in ids
-        # all in shortlisted or hod_review
+        # all in submitted/shortlisted/hod_review (HOD-actionable statuses)
         for a in apps:
-            assert a["status"] in ("shortlisted", "hod_review")
+            assert a["status"] in ("submitted", "shortlisted", "hod_review")
 
     def test_hod_queue_employee_forbidden(self):
         # No simple way to bootstrap employee account; verify 401/403 with no auth
