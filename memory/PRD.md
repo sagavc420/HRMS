@@ -161,10 +161,42 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **DOB ingestion fix**: New `parse_excel_date()` helper supports Indian DD-MM-YYYY, DD/MM/YYYY, ISO, pandas Timestamp, and serials (dayfirst=True). Applied to `bulk-upload`. New `POST /api/employees/bulk-correct-dates` endpoint accepts Excel/CSV with `email`/`employee_id` + `date_of_birth`/`date_of_joining` to retroactively fix existing records. HR-accessible from Bulk Upload dialog. **17/17 backend pytest pass.**
 
 ## Upcoming Tasks
+- (P1) Staff-wise filter on Leaves Analytics tab (from original handoff — still open)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) Add "Policy Comparison" view for HR
 - (P3) Optionally remove `routes/essl.py` and User Manual ESSL section if user confirms ESSL is fully deprecated
+
+### Iteration 39 (Feb 2026) — Multi-Branch / Multi-City Hierarchy (Phase 1 + 2)
+- **Backend** `/app/backend/routes/branches.py` exposes:
+  - `GET /api/branches/tree` — full nested entity tree with `children[]`.
+  - `GET /api/branches/descendants/{entity_id}` — root + all descendant entity_ids/entities.
+  - `GET /api/branches/consolidated-dashboard?entity_id=<id>` — rolled-up KPIs (employees, present_today, attendance %, pending leaves, monthly payroll) + per-branch breakdown for drill-down.
+  - `POST /api/branches/seed-trust-root` (super_admin) — idempotent: creates a single Trust root and re-parents existing top-level entities under it.
+  - `POST /api/branches/rebuild-ancestors` (super_admin) — walks parent chain and rebuilds `ancestors[]` + `level` for every entity (drift recovery).
+- **Backend** `/app/backend/helpers/entity_tree.py` — shared `get_descendant_entity_ids()` helper used by every list endpoint.
+- **Backend** `/app/backend/routes/admin.py`:
+  - `POST /api/entities` now auto-computes `ancestors[]` + `level` from `parent_entity_id`.
+  - `PUT /api/entities/{id}` auto-computes the same and cascades to all descendants when parent changes; rejects cycles (cannot move under one's own descendant); rejects same-id self-parenting.
+- **Backend** roll-up support — added `include_descendants=true` query param to:
+  - `GET /api/employees`
+  - `GET /api/attendance`
+  - `GET /api/leaves`
+  - `GET /api/payroll`
+  When true, the endpoint expands `entity_id` into the full descendant set so a parent branch returns aggregated rows. `branch_admin` role is auto-scoped to its assigned entity + descendants on every list endpoint.
+- **Backend** `branch_admin` system role added to `DEFAULT_ROLES` with read/manage permissions across own subtree.
+- **Backend** server.py registers `branches_router`.
+- **Frontend** new `/app/frontend/src/pages/Branches.js` at `/branches` route (RoleGuard: super_admin / admin / hr / branch_admin):
+  - 4 KPI cards (Total Employees, Present Today, Pending Leaves, Monthly Payroll) auto-scoped to selected node.
+  - Iteratively-flattened tree view (avoids React self-recursion that conflicts with our visual-edits Babel plugin) with collapse/expand, per-row Add-Child / Edit buttons.
+  - Per-branch breakdown table on the right with drill-down on every entity.
+  - Add Branch dialog (parent selector + name/code/type/city/state/contact/address).
+  - Seed Trust Root dialog (super_admin only).
+  - Rebuild Ancestors button (super_admin only).
+- **Frontend** Layout.js menu adds 'Branches' (GitBranch icon) for super_admin/admin/hr/branch_admin.
+- Testing: **22/22 backend pytest PASS** (`test_iter39_branches.py` 9 tests + `test_iter39_branches_extra.py` 13 tests covering rollup on employees/attendance/leaves/payroll, regression on existing endpoints, role-based auth). Frontend smoke PASS via testing_agent_v3_fork (iteration_38.json — tree renders, KPI filtering works, dialogs functional, cycle prevention verified, seed idempotency verified).
+
+## Upcoming Tasks (post Iter 39)
 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
