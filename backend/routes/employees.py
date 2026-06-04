@@ -181,6 +181,7 @@ async def get_employees(
     department: Optional[str] = None,
     category: Optional[str] = None,
     is_active: Optional[bool] = True,
+    include_descendants: bool = False,
     current_user: dict = Depends(require_permission("employees.view"))
 ):
     query = {}
@@ -198,12 +199,23 @@ async def get_employees(
         # Principal sees all departments in their entity
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
+    elif user_role == "branch_admin":
+        # Branch admin sees their own entity AND all descendant branches
+        if current_user.get("entity_id"):
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(current_user["entity_id"])
+            query["entity_id"] = {"$in": ids}
     elif user_role not in ["super_admin", "admin"]:
         # Other roles see only their entity
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
     elif entity_id:
-        query["entity_id"] = entity_id
+        if include_descendants:
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(entity_id)
+            query["entity_id"] = {"$in": ids}
+        else:
+            query["entity_id"] = entity_id
     
     # Additional filters (only if not already restricted by role)
     if department and "department" not in query:
@@ -213,7 +225,7 @@ async def get_employees(
     if is_active is not None:
         query["is_active"] = is_active
     
-    employees = await db.employees.find(query, {"_id": 0}).to_list(1000)
+    employees = await db.employees.find(query, {"_id": 0}).to_list(5000)
     return employees
 
 @router.get("/employees/{employee_id}")

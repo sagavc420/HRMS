@@ -132,6 +132,20 @@ DEFAULT_ROLES = {
             "payroll.view",
             "settings.view"
         ]
+    },
+    "branch_admin": {
+        "name": "Branch Admin",
+        "description": "Branch / sub-institute admin - read/manage data scoped to assigned entity and its descendants",
+        "is_system_role": True,
+        "permissions": [
+            "users.view",
+            "employees.view", "employees.add", "employees.edit", "employees.view_salary",
+            "attendance.view", "attendance.mark", "attendance.edit", "attendance.bulk_mark",
+            "leaves.view", "leaves.apply", "leaves.approve_l1", "leaves.view_all",
+            "payroll.view", "payroll.view_all",
+            "reports.view", "reports.export",
+            "settings.view"
+        ]
     }
 }
 

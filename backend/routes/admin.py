@@ -292,16 +292,30 @@ async def delete_user(user_id: str, current_user: dict = Depends(require_permiss
 
 @router.post("/entities")
 async def create_entity(entity_data: EntityCreate, current_user: dict = Depends(require_permission("entities.add"))):
-    """Create a new entity/college - Super Admin only"""
+    """Create a new entity/college - Super Admin only.
+    Auto-computes ancestors + level from parent_entity_id if provided."""
+    # Resolve ancestors + level from parent
+    ancestors: list = []
+    level = 0
+    if entity_data.parent_entity_id:
+        parent = await db.entities.find_one({"entity_id": entity_data.parent_entity_id}, {"_id": 0})
+        if not parent:
+            raise HTTPException(status_code=400, detail="parent_entity_id does not exist")
+        ancestors = (parent.get("ancestors") or []) + [parent["entity_id"]]
+        level = int(parent.get("level", 0)) + 1
+
     entity = Entity(
         **entity_data.model_dump(),
-        created_by=current_user.get("user_id")
+        created_by=current_user.get("user_id"),
     )
     entity_dict = entity.model_dump()
     entity_dict["created_at"] = entity_dict["created_at"].isoformat()
+    entity_dict["ancestors"] = ancestors
+    entity_dict["level"] = level
     await db.entities.insert_one(entity_dict)
     await log_audit(current_user, "create", "entity", entity.entity_id, f"Created entity: {entity_data.name}")
-    return entity
+    entity_dict.pop("_id", None)
+    return entity_dict
 
 @router.get("/entities")
 async def get_entities(current_user: dict = Depends(get_current_user)):
@@ -310,15 +324,59 @@ async def get_entities(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
         entities = await db.entities.find({"entity_id": current_user["entity_id"]}, {"_id": 0}).to_list(10)
     else:
-        entities = await db.entities.find({}, {"_id": 0}).to_list(100)
+        entities = await db.entities.find({}, {"_id": 0}).to_list(2000)
     return entities
 
 @router.put("/entities/{entity_id}")
 async def update_entity(entity_id: str, entity_data: dict, current_user: dict = Depends(require_permission("entities.edit"))):
-    """Update entity details"""
-    result = await db.entities.update_one({"entity_id": entity_id}, {"$set": entity_data})
-    if result.matched_count == 0:
+    """Update entity details. If parent_entity_id changes, also recompute ancestors + level
+    for THIS entity AND all of its descendants (so the tree stays consistent)."""
+    entity_data.pop("_id", None)
+    existing = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0})
+    if not existing:
         raise HTTPException(status_code=404, detail="Entity not found")
+
+    new_parent_provided = "parent_entity_id" in entity_data
+    if new_parent_provided:
+        new_parent_id = entity_data.get("parent_entity_id") or None
+        if new_parent_id == entity_id:
+            raise HTTPException(status_code=400, detail="An entity cannot be its own parent")
+        if new_parent_id:
+            parent = await db.entities.find_one({"entity_id": new_parent_id}, {"_id": 0})
+            if not parent:
+                raise HTTPException(status_code=400, detail="parent_entity_id does not exist")
+            # Cycle check: new parent must not be a descendant of this entity
+            if entity_id in (parent.get("ancestors") or []):
+                raise HTTPException(status_code=400, detail="Cannot move entity under one of its own descendants")
+            new_ancestors = (parent.get("ancestors") or []) + [parent["entity_id"]]
+            new_level = int(parent.get("level", 0)) + 1
+        else:
+            new_ancestors = []
+            new_level = 0
+        entity_data["ancestors"] = new_ancestors
+        entity_data["level"] = new_level
+
+    await db.entities.update_one({"entity_id": entity_id}, {"$set": entity_data})
+
+    # If parent changed, cascade ancestors/level to all descendants
+    if new_parent_provided:
+        new_ancestors_chain = entity_data["ancestors"] + [entity_id]
+        # Find every descendant
+        descendants = await db.entities.find({"ancestors": entity_id}, {"_id": 0}).to_list(2000)
+        for d in descendants:
+            d_anc = d.get("ancestors") or []
+            # Replace the prefix [...old chain up to entity_id] with new chain
+            try:
+                idx = d_anc.index(entity_id)
+                tail = d_anc[idx + 1:]
+                replaced = new_ancestors_chain + tail
+            except ValueError:
+                replaced = new_ancestors_chain + d_anc
+            new_d_level = len(replaced)
+            await db.entities.update_one({"entity_id": d["entity_id"]},
+                                         {"$set": {"ancestors": replaced, "level": new_d_level}})
+
+    await log_audit(current_user, "update", "entity", entity_id, f"Updated entity fields: {list(entity_data.keys())}")
     return await db.entities.find_one({"entity_id": entity_id}, {"_id": 0})
 
 @router.delete("/entities/{entity_id}")

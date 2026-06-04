@@ -6,18 +6,10 @@ from datetime import datetime, timezone
 
 from auth import get_current_user
 from helpers.audit import log_audit
+from helpers.entity_tree import get_descendant_entity_ids as _get_descendant_ids
 from database import db
 
 router = APIRouter()
-
-
-async def _get_descendant_ids(root_entity_id: str) -> List[str]:
-    """Return [root + all descendant entity_ids] using the pre-computed `ancestors` field."""
-    descendants = await db.entities.find(
-        {"$or": [{"entity_id": root_entity_id}, {"ancestors": root_entity_id}]},
-        {"_id": 0, "entity_id": 1}
-    ).to_list(2000)
-    return [d["entity_id"] for d in descendants]
 
 
 @router.get("/branches/tree")

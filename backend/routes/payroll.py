@@ -106,6 +106,7 @@ async def get_payroll_records(
     entity_id: Optional[str] = None,
     month: Optional[str] = None,
     status: Optional[str] = None,
+    include_descendants: bool = False,
     current_user: dict = Depends(require_permission("payroll.view"))
 ):
     query = {}
@@ -119,6 +120,12 @@ async def get_payroll_records(
             query["employee_id"] = emp["employee_id"]
         else:
             return []
+    elif user_role == "branch_admin":
+        # Branch admin sees payroll across their entity + descendants
+        if current_user.get("entity_id"):
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(current_user["entity_id"])
+            query["entity_id"] = {"$in": ids}
     elif not await check_permission(current_user, "payroll.view_all"):
         # Other roles without view_all permission see only their own
         emp = await find_employee_by_email(current_user.get("email"))
@@ -129,15 +136,20 @@ async def get_payroll_records(
     if employee_id and "employee_id" not in query:
         query["employee_id"] = employee_id
     if entity_id:
-        query["entity_id"] = entity_id
-    elif current_user.get("entity_id") and user_role != "super_admin" and "employee_id" not in query:
+        if include_descendants:
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(entity_id)
+            query["entity_id"] = {"$in": ids}
+        else:
+            query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and user_role != "super_admin" and "employee_id" not in query and "entity_id" not in query:
         query["entity_id"] = current_user["entity_id"]
     if month:
         query["month"] = month
     if status:
         query["status"] = status
     
-    payrolls = await db.payroll.find(query, {"_id": 0}).to_list(1000)
+    payrolls = await db.payroll.find(query, {"_id": 0}).to_list(5000)
     return payrolls
 
 @router.put("/payroll/{payroll_id}/approve")

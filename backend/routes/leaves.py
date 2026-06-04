@@ -300,6 +300,7 @@ async def get_leave_requests(
     end_date: Optional[str] = None,
     status: Optional[str] = None,
     pending_approval: Optional[bool] = None,
+    include_descendants: bool = False,
     current_user: dict = Depends(require_permission("leaves.view"))
 ):
     query = {}
@@ -333,6 +334,12 @@ async def get_leave_requests(
         # Principal/Director sees all leaves in their entity
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
+    elif user_role == "branch_admin":
+        # Branch admin sees leaves across their entity + descendants
+        if current_user.get("entity_id"):
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(current_user["entity_id"])
+            query["entity_id"] = {"$in": ids}
     elif user_role == "hr":
         # HR sees all leaves in their entity (institute) only
         if current_user.get("entity_id"):
@@ -346,7 +353,12 @@ async def get_leave_requests(
     if employee_id and "employee_id" not in query:
         query["employee_id"] = employee_id
     if entity_id and "entity_id" not in query:
-        query["entity_id"] = entity_id
+        if include_descendants:
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(entity_id)
+            query["entity_id"] = {"$in": ids}
+        else:
+            query["entity_id"] = entity_id
     elif current_user.get("entity_id") and "entity_id" not in query and user_role != "super_admin":
         query["entity_id"] = current_user["entity_id"]
 

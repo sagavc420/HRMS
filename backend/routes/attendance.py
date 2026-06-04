@@ -306,13 +306,23 @@ async def get_attendance(
     date: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    include_descendants: bool = False,
     current_user: dict = Depends(require_permission("attendance.view"))
 ):
     query = {}
     if employee_id:
         query["employee_id"] = employee_id
     if entity_id:
-        query["entity_id"] = entity_id
+        if include_descendants:
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(entity_id)
+            query["entity_id"] = {"$in": ids}
+        else:
+            query["entity_id"] = entity_id
+    elif current_user.get("role") == "branch_admin" and current_user.get("entity_id"):
+        from helpers.entity_tree import get_descendant_entity_ids
+        ids = await get_descendant_entity_ids(current_user["entity_id"])
+        query["entity_id"] = {"$in": ids}
     elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
         query["entity_id"] = current_user["entity_id"]
     if date:

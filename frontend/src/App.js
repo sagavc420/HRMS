@@ -32,6 +32,7 @@ import LearningDevelopment from './pages/LearningDevelopment';
 import AuditTrail from './pages/AuditTrail';
 import SalaryRevision from './pages/SalaryRevision';
 import AdminPanel from './pages/AdminPanel';
+import Branches from './pages/Branches';
 import UserManual from './pages/UserManual';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -90,6 +91,7 @@ function AppRouter() {
           <Route path="/audit-trail" element={<RoleGuard roles={['super_admin','admin','hr']}><AuditTrail /></RoleGuard>} />
           <Route path="/salary-revisions" element={<RoleGuard roles={['super_admin','admin','hr','finance','principal']}><SalaryRevision /></RoleGuard>} />
           <Route path="/admin-panel" element={<RoleGuard roles={['super_admin']}><AdminPanel /></RoleGuard>} />
+          <Route path="/branches" element={<RoleGuard roles={['super_admin','admin','hr','branch_admin']}><Branches /></RoleGuard>} />
           <Route path="/user-manual" element={<UserManual />} />
           <Route path="/ai-report" element={<AIReport />} />
           <Route path="/settings" element={<Settings />} />

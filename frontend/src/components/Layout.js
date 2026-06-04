@@ -75,6 +75,9 @@ const getNavItems = (userRole) => {
   // Super Admin Panel
   if (userRole === 'super_admin') {
     baseItems.push({ path: '/admin-panel', label: 'Admin Panel', icon: Shield });
+    baseItems.push({ path: '/branches', label: 'Branches', icon: GitBranch });
+  } else if (['admin', 'hr', 'branch_admin'].includes(userRole)) {
+    baseItems.push({ path: '/branches', label: 'Branches', icon: GitBranch });
   }
   
   // Add role management for super_admin only
