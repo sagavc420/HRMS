@@ -34,6 +34,44 @@ const headers = () => {
 const jheaders = () => ({ 'Content-Type': 'application/json', ...headers() });
 
 const CATEGORIES = ['Teaching', 'Non-Teaching', 'Technical', 'Admin'];
+
+function DepartmentTagInput({ value, onChange, testId }) {
+  const [draft, setDraft] = useState('');
+  const tags = Array.isArray(value) ? value : [];
+  const commit = () => {
+    const v = (draft || '').trim();
+    if (!v) return;
+    // Support pasting comma-separated lists
+    const parts = v.split(',').map(s => s.trim()).filter(Boolean);
+    const next = Array.from(new Set([...tags, ...parts]));
+    onChange(next);
+    setDraft('');
+  };
+  const remove = (idx) => onChange(tags.filter((_, i) => i !== idx));
+  return (
+    <div className="border rounded-md p-2 flex flex-wrap gap-1 items-center min-h-[42px] bg-white dark:bg-slate-900" data-testid={testId}>
+      {tags.map((t, i) => (
+        <span key={i} className="inline-flex items-center gap-1 bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-100 text-xs px-2 py-0.5 rounded-full">
+          {t}
+          <button type="button" className="hover:text-red-600" onClick={() => remove(i)} data-testid={`${testId}-remove-${i}`}>×</button>
+        </span>
+      ))}
+      <input
+        className="flex-1 min-w-[140px] outline-none text-sm bg-transparent"
+        placeholder={tags.length ? 'Add another department...' : 'e.g. Computer Science'}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); commit(); }
+          else if (e.key === 'Backspace' && !draft && tags.length) { remove(tags.length - 1); }
+        }}
+        onBlur={commit}
+        data-testid={`${testId}-field`}
+      />
+    </div>
+  );
+}
+
 const STATUS_BADGES = {
   submitted: { label: 'Submitted', cls: 'bg-blue-100 text-blue-700' },
   shortlisted: { label: 'Shortlisted', cls: 'bg-amber-100 text-amber-700' },
@@ -59,7 +97,7 @@ export default function Recruitment() {
   const [jobDialogOpen, setJobDialogOpen] = useState(false);
   const [creatingJob, setCreatingJob] = useState(false);
   const blankForm = {
-    title: '', category: 'Teaching', department: '', designation: '',
+    title: '', category: 'Teaching', departments: [], designation: '',
     vacancies: 1, min_experience_years: 0, pay_scale: '', eligibility: '',
     description: '', deadline: '', assigned_hod_employee_id: ''
   };
@@ -199,6 +237,28 @@ export default function Recruitment() {
 
   const copyToClipboard = (text) => {
     navigator.clipboard.writeText(text).then(() => toast.success('Copied!'), () => toast.error('Copy failed'));
+  };
+
+  const viewBinary = async (path, downloadName) => {
+    try {
+      const res = await fetch(`${API}${path}`, { headers: headers(), credentials: 'include' });
+      if (!res.ok) {
+        const t = await res.json().catch(() => ({}));
+        throw new Error(t.detail || `Failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      // Open in a new tab for inline viewing; also provide a fallback download
+      const w = window.open(url, '_blank');
+      if (!w) {
+        const a = document.createElement('a');
+        a.href = url; a.download = downloadName || 'document.pdf';
+        document.body.appendChild(a); a.click(); a.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      toast.error(e.message || 'Could not open file');
+    }
   };
 
   const downloadQR = async (job_code, title) => {
@@ -378,7 +438,7 @@ export default function Recruitment() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <CardTitle className="text-base truncate">{j.title}</CardTitle>
-                        <p className="text-xs text-slate-500 mt-0.5">{j.department || '—'} · {j.designation || '—'}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">{((j.departments && j.departments.length) ? j.departments.join(', ') : (j.department || '—'))} · {j.designation || '—'}</p>
                       </div>
                       <Badge className={j.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}>{j.status}</Badge>
                     </div>
@@ -512,7 +572,19 @@ export default function Recruitment() {
                 </Select>
                 <p className="text-[11px] text-slate-500 mt-1">{jobForm.category === 'Teaching' ? 'Uses Teaching biodata format.' : 'Uses Non-Teaching biodata format.'}</p>
               </div>
-              <div><Label>Department</Label><Input value={jobForm.department} onChange={(e) => setJobForm({ ...jobForm, department: e.target.value })} placeholder="Computer Science" data-testid="job-dept-input" /></div>
+              <div className="md:col-span-2">
+                <Label>Departments <span className="text-xs text-slate-500">(comma- or Enter-separated; leave blank if institute-wide)</span></Label>
+                <DepartmentTagInput
+                  value={jobForm.departments || []}
+                  onChange={(arr) => setJobForm({ ...jobForm, departments: arr })}
+                  testId="job-departments-input"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {jobForm.departments?.length > 1
+                    ? `One posting will accept applications across ${jobForm.departments.length} departments — candidates pick one when applying.`
+                    : 'Add multiple departments to avoid creating a separate post for each.'}
+                </p>
+              </div>
               <div><Label>Designation</Label><Input value={jobForm.designation} onChange={(e) => setJobForm({ ...jobForm, designation: e.target.value })} placeholder="Assistant Professor / Lecturer / Clerk" data-testid="job-designation-input" /></div>
               <div><Label>Vacancies</Label><Input type="number" min="1" value={jobForm.vacancies} onChange={(e) => setJobForm({ ...jobForm, vacancies: e.target.value })} data-testid="job-vacancies-input" /></div>
               <div><Label>Min. Experience (yrs)</Label><Input type="number" min="0" step="0.5" value={jobForm.min_experience_years} onChange={(e) => setJobForm({ ...jobForm, min_experience_years: e.target.value })} data-testid="job-exp-input" /></div>
@@ -589,6 +661,24 @@ export default function Recruitment() {
                 <div><span className="text-slate-500">Status:</span> <Badge className={STATUS_BADGES[appDetail.status]?.cls}>{STATUS_BADGES[appDetail.status]?.label || appDetail.status}</Badge></div>
                 <div><span className="text-slate-500">Submitted:</span> {appDetail.created_at?.slice(0, 10)}</div>
               </div>
+
+              {/* Resume + Recommendation toolbar */}
+              <div className="flex flex-wrap gap-2 border-y py-2">
+                <Button size="sm" variant="outline" disabled={!appDetail.resume_base64}
+                        onClick={() => viewBinary(`/api/recruitment/applications/${appDetail.application_id}/resume`, `resume_${appDetail.candidate_name || appDetail.application_id}.pdf`)}
+                        data-testid="view-resume-btn">
+                  <FileText className="w-4 h-4 mr-1.5" />
+                  {appDetail.resume_base64 ? 'View Resume' : 'No Resume Uploaded'}
+                </Button>
+                {appDetail.director_review ? (
+                  <Button size="sm" variant="outline" className="text-violet-700 border-violet-300"
+                          onClick={() => viewBinary(`/api/recruitment/applications/${appDetail.application_id}/recommendation`, `recommendation_${appDetail.candidate_name || appDetail.application_id}.pdf`)}
+                          data-testid="view-recommendation-btn">
+                    <Download className="w-4 h-4 mr-1.5" /> Recommendation Sheet (PDF)
+                  </Button>
+                ) : null}
+              </div>
+
               {appDetail.biodata && (<div className="border rounded p-3 space-y-2 bg-slate-50"><p className="font-semibold text-slate-700">Biodata</p><BiodataView bio={appDetail.biodata} schema={appDetail.schema} /></div>)}
 
               {/* Phase 2 panels */}

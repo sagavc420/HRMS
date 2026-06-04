@@ -203,7 +203,20 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **Frontend** `Branches.js` adds a **Create Institute** primary CTA that opens a 3-step wizard: (1) Institute details with auto-selected Trust parent → (2) Multi-row Branches builder (Add another branch / Remove) → (3) Institute Admin (name/email/optional password). Final screen shows the generated `temp_password` once with a Copy-credentials button.
 - **Testing**: 9/9 new pytest in `test_iter40_institute_wizard.py` PASS (incl. duplicate code, duplicate email, non-super-admin 403, scope leakage, tree-sort ordering, branch_admin create-user inside scope, branch_admin create-user outside scope = 403). Combined 31/31 across iter 39+40 branches suites. Frontend wizard e2e smoke verified (institute + branch + admin created in one shot, password displayed).
 
-## Upcoming Tasks (post Iter 40)
+### Iteration 41 (Feb 2026) — Recruitment enhancements (multi-dept, resume, recommendation PDF)
+- **Backend** `routes/recruitment.py`:
+  - `POST/PUT /api/recruitment/jobs` accepts `departments: [...]` (multi). Legacy `department: "..."` still works and is auto-mirrored into `departments: [single]`; the singular field is kept as the first element for backward compatibility.
+  - `GET /api/recruitment/public/jobs/{code}` now returns `departments[]` so the form can render the picker.
+  - `POST /api/recruitment/public/jobs/{code}/apply` accepts `selected_department` (must be in the job's allowed list for multi-dept jobs), plus `resume_base64` / `resume_filename` / `resume_mime`. Resume capped at 5 MB; oversized payload returns 413.
+  - HOD queue scope expanded to match the candidate's department against the job's `department` OR `departments[]` array — so HODs see candidates that picked their department from a multi-dept post.
+  - New `GET /api/recruitment/applications/{id}/resume` — streams the candidate's resume binary (HR/HOD/Director/SA). HOD restricted to their own dept.
+  - New `GET /api/recruitment/applications/{id}/recommendation` — generates a one-page A4 PDF (ReportLab) with candidate snapshot + HOD evaluation table + total/max + Director decision + remark + signature lines. Returns 400 until Director review exists.
+- **Frontend**:
+  - `Recruitment.js` — Create Job dialog now uses a chip/tag input (`DepartmentTagInput`) accepting comma or Enter to add multiple departments. Job card shows all assigned departments comma-separated. Application detail dialog gets a new toolbar with "View Resume" (disabled if none uploaded) and "Recommendation Sheet (PDF)" (visible after Director review).
+  - `PublicApplication.js` — Department field auto-switches to a Select if the job has multiple departments and to a read-only Input if it has exactly one. Post Applied / Department prefilled from the job posting. New "Resume Upload" card (PDF only, 5 MB cap, base64-encoded into the apply payload).
+- **Testing**: 9/9 new pytest in `test_iter41_recruitment_enhancements.py` PASS (multi-dept storage, public job exposure, missing-dept 400, invalid-dept 400, valid apply with resume round-trip, no-resume 404, 5 MB cap 413, recommendation pre-director 400 + post-director PDF generation, legacy single-dept backward-compat). Combined 42/42 across iter 35+36+41 recruitment suites. Frontend e2e smoke verified (chips render, public form switches to Select for multi-dept, Resume Upload card visible, prefill works).
+
+## Upcoming Tasks (post Iter 41)
 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)

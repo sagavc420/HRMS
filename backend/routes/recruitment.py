@@ -583,6 +583,16 @@ async def rc_create_job(request: Request, current_user: dict = Depends(get_curre
     # Teaching → 'teaching' schema. All others → 'non_teaching' schema.
     schema = "teaching" if category == "Teaching" else "non_teaching"
 
+    # Normalise departments: accept either `departments: [...]` (multi) or `department: "..."` (legacy).
+    raw_depts = body.get("departments")
+    if isinstance(raw_depts, list):
+        departments = [str(d).strip() for d in raw_depts if str(d).strip()]
+    else:
+        single = (body.get("department") or "").strip()
+        departments = [single] if single else []
+    # Keep singular `department` for backward compatibility = first item or empty.
+    department = departments[0] if departments else ""
+
     # Ensure unique job_code
     for _ in range(5):
         code = _generate_job_code()
@@ -601,7 +611,8 @@ async def rc_create_job(request: Request, current_user: dict = Depends(get_curre
         "category": category,
         "schema": schema,
         "entity_id": body.get("entity_id") or current_user.get("entity_id", ""),
-        "department": (body.get("department") or "").strip(),
+        "department": department,
+        "departments": departments,
         "designation": (body.get("designation") or "").strip(),
         "vacancies": int(body.get("vacancies") or 1),
         "min_experience_years": float(body.get("min_experience_years") or 0),
@@ -652,13 +663,27 @@ async def rc_update_job(job_id: str, request: Request, current_user: dict = Depe
     if not _is_hr_or_admin(current_user):
         raise HTTPException(status_code=403, detail="Only HR / Super Admin can edit job postings")
     body = await request.json()
-    allowed = {"title", "category", "department", "designation", "vacancies", "min_experience_years",
+    allowed = {"title", "category", "department", "departments", "designation", "vacancies", "min_experience_years",
                "pay_scale", "eligibility", "description", "deadline", "assigned_hod_employee_id", "status"}
     updates = {k: v for k, v in body.items() if k in allowed}
     if not updates:
         raise HTTPException(status_code=400, detail="No editable fields provided")
     if "category" in updates:
         updates["schema"] = "teaching" if updates["category"] == "Teaching" else "non_teaching"
+    # Normalise multi-department updates
+    if "departments" in updates:
+        raw = updates["departments"]
+        if isinstance(raw, list):
+            depts = [str(d).strip() for d in raw if str(d).strip()]
+            updates["departments"] = depts
+            updates["department"] = depts[0] if depts else ""
+        else:
+            updates.pop("departments", None)
+    elif "department" in updates:
+        # Legacy single-dept callers — mirror to departments[] so HOD queue stays consistent
+        d = (updates["department"] or "").strip()
+        updates["department"] = d
+        updates["departments"] = [d] if d else []
     updates["updated_at"] = _now_iso()
     res = await db.recruitment_jobs.update_one({"job_id": job_id}, {"$set": updates})
     if res.matched_count == 0:
@@ -689,7 +714,7 @@ async def rc_public_job_detail(job_code: str):
     """PUBLIC. Returns minimal job info needed by the application form. No auth."""
     job = await db.recruitment_jobs.find_one(
         {"job_code": job_code.upper()},
-        {"_id": 0, "job_code": 1, "title": 1, "category": 1, "schema": 1, "department": 1,
+        {"_id": 0, "job_code": 1, "title": 1, "category": 1, "schema": 1, "department": 1, "departments": 1,
          "designation": 1, "pay_scale": 1, "eligibility": 1, "description": 1, "deadline": 1,
          "vacancies": 1, "min_experience_years": 1, "status": 1}
     )
@@ -743,6 +768,31 @@ async def rc_public_apply(job_code: str, request: Request):
     if existing:
         raise HTTPException(status_code=409, detail="You have already applied for this position with this email.")
 
+    # Department: if job has multiple departments, candidate MUST pick one of them
+    allowed_depts = job.get("departments") or ([job.get("department")] if job.get("department") else [])
+    chosen_dept = (body.get("selected_department") or biodata.get("department") or "").strip()
+    if len(allowed_depts) > 1:
+        if not chosen_dept:
+            raise HTTPException(status_code=400, detail="Please select a department for this application")
+        if chosen_dept not in allowed_depts:
+            raise HTTPException(status_code=400, detail=f"Selected department must be one of: {', '.join(allowed_depts)}")
+    elif allowed_depts:
+        chosen_dept = chosen_dept or allowed_depts[0]
+
+    # Optional resume (PDF base64). Cap at 5 MB.
+    resume_b64 = body.get("resume_base64") or biodata.get("resume_base64") or ""
+    resume_name = (body.get("resume_filename") or biodata.get("resume_filename") or "").strip()
+    resume_mime = (body.get("resume_mime") or biodata.get("resume_mime") or "application/pdf").strip()
+    resume_size = 0
+    if resume_b64:
+        # Strip data URL prefix if present
+        if "," in resume_b64 and resume_b64.startswith("data:"):
+            resume_b64 = resume_b64.split(",", 1)[1]
+        # Rough decoded size in bytes
+        resume_size = int(len(resume_b64) * 3 / 4)
+        if resume_size > 5 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Resume file must be 5 MB or smaller")
+
     app_doc = {
         "application_id": f"app_{uuid.uuid4().hex[:10]}",
         "job_code": job["job_code"],
@@ -750,12 +800,16 @@ async def rc_public_apply(job_code: str, request: Request):
         "job_title": job["title"],
         "category": job["category"],
         "schema": job["schema"],
-        "department": job["department"],
+        "department": chosen_dept,
         "designation": job["designation"],
         "candidate_name": name,
         "email": email,
         "phone": phone,
         "biodata": biodata,                         # full structured form payload
+        "resume_base64": resume_b64,                # PDF as base64 (no data: prefix)
+        "resume_filename": resume_name,
+        "resume_mime": resume_mime,
+        "resume_size": resume_size,
         "status": "submitted",                      # submitted | shortlisted | hod_review | forwarded_to_director | recommended | approved | hired | rejected
         "stage_history": [
             {"stage": "submitted", "at": _now_iso(), "by": "candidate", "note": ""}
@@ -963,8 +1017,13 @@ async def rc_hod_queue(current_user: dict = Depends(get_current_user)):
         hod_email = (current_user.get("email") or "").lower()
         hod_emp = await db.employees.find_one({"email": hod_email}, {"_id": 0, "employee_id": 1, "department": 1})
         if hod_emp:
+            dept = hod_emp.get("department", "")
             jobs = await db.recruitment_jobs.find(
-                {"$or": [{"assigned_hod_employee_id": hod_emp["employee_id"]}, {"department": hod_emp.get("department", "")}]},
+                {"$or": [
+                    {"assigned_hod_employee_id": hod_emp["employee_id"]},
+                    {"department": dept},
+                    {"departments": dept},
+                ]},
                 {"_id": 0, "job_code": 1}
             ).to_list(500)
             allowed = [j["job_code"] for j in jobs]
@@ -1301,3 +1360,177 @@ async def rc_hr_approval_queue(current_user: dict = Depends(get_current_user)):
     ).sort("created_at", -1).to_list(500)
     return apps
 
+
+
+# ==================== RESUME DOWNLOAD + RECOMMENDATION PDF ====================
+
+import base64 as _b64
+import io as _resume_io
+
+
+@router.get("/recruitment/applications/{application_id}/resume")
+async def rc_get_resume(application_id: str, current_user: dict = Depends(get_current_user)):
+    """Return the candidate's resume binary stream. HR / HOD / Director / Super Admin only."""
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "hr", "hod", "principal", "director", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Not authorized to view resume")
+    app_doc = await db.recruitment_applications.find_one(
+        {"application_id": application_id},
+        {"_id": 0, "resume_base64": 1, "resume_filename": 1, "resume_mime": 1, "candidate_name": 1, "department": 1}
+    )
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if not app_doc.get("resume_base64"):
+        raise HTTPException(status_code=404, detail="No resume was uploaded for this application")
+
+    # HOD can only see resumes in their own department
+    if role == "hod":
+        hod_emp = await db.employees.find_one({"email": (current_user.get("email") or "").lower()},
+                                              {"_id": 0, "department": 1})
+        if hod_emp and app_doc.get("department") and hod_emp.get("department") != app_doc["department"]:
+            raise HTTPException(status_code=403, detail="HOD can only view resumes of their own department")
+
+    try:
+        binary = _b64.b64decode(app_doc["resume_base64"])
+    except Exception:
+        raise HTTPException(status_code=500, detail="Stored resume is corrupted")
+
+    fname = app_doc.get("resume_filename") or f"resume_{application_id}.pdf"
+    mime = app_doc.get("resume_mime") or "application/pdf"
+    return StreamingResponse(
+        _resume_io.BytesIO(binary),
+        media_type=mime,
+        headers={"Content-Disposition": f'inline; filename="{fname}"'},
+    )
+
+
+def _build_recommendation_pdf(app_doc: Dict[str, Any]) -> bytes:
+    """Build a one-page recommendation sheet PDF with candidate details + HOD score + Director note."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+
+    buf = _resume_io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=36, bottomMargin=36)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("title", parent=styles["Heading1"], alignment=TA_CENTER, fontSize=15, spaceAfter=4)
+    sub_style = ParagraphStyle("sub", parent=styles["Normal"], alignment=TA_CENTER, fontSize=10, textColor=colors.grey, spaceAfter=10)
+    h2 = ParagraphStyle("h2", parent=styles["Heading3"], fontSize=11, spaceBefore=8, spaceAfter=4, textColor=colors.HexColor("#1e3a8a"))
+    body = ParagraphStyle("body", parent=styles["Normal"], fontSize=9, leading=12)
+
+    story = []
+    story.append(Paragraph("Recommendation for Appointment", title_style))
+    story.append(Paragraph(f"Application ID: {app_doc.get('application_id','')}  &nbsp;|&nbsp;  Generated: {datetime.now(timezone.utc).strftime('%d %b %Y')}", sub_style))
+
+    # Candidate snapshot
+    bio = app_doc.get("biodata") or {}
+    rows = [
+        ["Candidate Name", app_doc.get("candidate_name") or bio.get("name", "")],
+        ["Email", app_doc.get("email", "")],
+        ["Phone", app_doc.get("phone", "")],
+        ["Position", app_doc.get("job_title", "")],
+        ["Category", app_doc.get("category", "")],
+        ["Department", app_doc.get("department", "")],
+        ["Designation", app_doc.get("designation", "")],
+        ["Highest Qualification", bio.get("highest_qualification") or bio.get("phd_status") or "—"],
+        ["Experience (years)", str(bio.get("total_experience") or bio.get("experience_years") or "—")],
+    ]
+    t = Table(rows, colWidths=[140, 360])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f1f5f9")),
+        ("FONT", (0, 0), (-1, -1), "Helvetica", 9),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#e2e8f0")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(t)
+
+    # HOD evaluation
+    hod = app_doc.get("hod_score") or {}
+    story.append(Paragraph("HOD Evaluation", h2))
+    if not hod:
+        story.append(Paragraph("<i>No HOD evaluation recorded.</i>", body))
+    else:
+        hod_rows = [["Criterion", "Score"]]
+        for k in ("subject_knowledge", "communication", "board_work", "handling_queries", "body_language",
+                  "presentation", "personality", "knowledge"):
+            if k in hod:
+                hod_rows.append([k.replace("_", " ").title(), f"{hod[k]}"])
+        hod_rows.append(["Total", f"{hod.get('total', 0)} / {hod.get('max_total', 0)}"])
+        ht = Table(hod_rows, colWidths=[260, 240])
+        ht.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONT", (0, 0), (-1, -1), "Helvetica", 9),
+            ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 9),
+            ("FONT", (0, -1), (-1, -1), "Helvetica-Bold", 9),
+            ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+            ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#e2e8f0")),
+            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#fef3c7")),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        story.append(ht)
+        if hod.get("remark"):
+            story.append(Spacer(1, 4))
+            story.append(Paragraph(f"<b>HOD Remark:</b> {hod['remark']}", body))
+        if hod.get("by_name"):
+            story.append(Paragraph(f"<i>Recorded by: {hod['by_name']}  •  {hod.get('scored_at','')[:10]}</i>", body))
+
+    # Director review
+    direc = app_doc.get("director_review") or {}
+    story.append(Paragraph("Director Final Review", h2))
+    if not direc:
+        story.append(Paragraph("<i>No Director review recorded.</i>", body))
+    else:
+        rec = (direc.get("recommendation") or "").upper()
+        color = colors.HexColor("#16a34a") if rec == "RECOMMEND" else colors.HexColor("#dc2626")
+        verdict_para = ParagraphStyle("verdict", parent=body, textColor=color, fontSize=11)
+        story.append(Paragraph(f"<b>Decision: {rec}</b>", verdict_para))
+        if direc.get("remark"):
+            story.append(Paragraph(f"<b>Director Remark:</b> {direc['remark']}", body))
+        if direc.get("by_name"):
+            story.append(Paragraph(f"<i>Reviewed by: {direc['by_name']}  •  {direc.get('reviewed_at','')[:10]}</i>", body))
+
+    # Signature block
+    story.append(Spacer(1, 30))
+    sig = Table([
+        ["__________________________", "", "__________________________"],
+        ["HOD Signature", "", "Director Signature"],
+    ], colWidths=[200, 100, 200])
+    sig.setStyle(TableStyle([
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("FONT", (0, 0), (-1, -1), "Helvetica", 9),
+        ("TEXTCOLOR", (0, 1), (-1, 1), colors.grey),
+    ]))
+    story.append(sig)
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+@router.get("/recruitment/applications/{application_id}/recommendation")
+async def rc_get_recommendation_pdf(application_id: str, current_user: dict = Depends(get_current_user)):
+    """Generate (or re-generate) the one-page recommendation sheet PDF for an application.
+    Requires Director review to be complete."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "hod", "principal", "director", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    app_doc = await db.recruitment_applications.find_one({"application_id": application_id}, {"_id": 0})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if not app_doc.get("director_review"):
+        raise HTTPException(status_code=400, detail="Director review is required before generating the recommendation sheet")
+
+    pdf_bytes = _build_recommendation_pdf(app_doc)
+    fname = f"Recommendation_{app_doc.get('candidate_name','candidate').replace(' ', '_')}_{application_id}.pdf"
+    return StreamingResponse(
+        _resume_io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{fname}"'},
+    )

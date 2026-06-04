@@ -51,8 +51,13 @@ export default function PublicApplication() {
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(null);
   const [bio, setBio] = useState(null);
+  const [resume, setResume] = useState({ base64: '', name: '', mime: '', size: 0 });
 
   const schema = job?.schema || 'teaching';
+  const allowedDepts = useMemo(() => {
+    if (!job) return [];
+    return (job.departments && job.departments.length) ? job.departments : (job.department ? [job.department] : []);
+  }, [job]);
 
   useEffect(() => {
     const load = async () => {
@@ -64,7 +69,12 @@ export default function PublicApplication() {
         }
         const j = await res.json();
         setJob(j);
-        setBio(initBio(j.schema));
+        const initial = initBio(j.schema);
+        // Prefill from job posting
+        initial.post_applied = j.designation || j.title || '';
+        const depts = (j.departments && j.departments.length) ? j.departments : (j.department ? [j.department] : []);
+        if (depts.length === 1) initial.department = depts[0];
+        setBio(initial);
       } catch (e) { setError(e.message); }
       finally { setLoading(false); }
     };
@@ -90,8 +100,25 @@ export default function PublicApplication() {
     if (!bio.email?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(bio.email)) return 'Valid email is required';
     if (!bio.phone1?.trim() || !/^[0-9+\-\s]{7,15}$/.test(bio.phone1)) return 'Valid phone number is required';
     if (!bio.post_applied?.trim()) return 'Post Applied is required';
+    if (allowedDepts.length > 1 && !bio.department?.trim()) return 'Please select a department';
+    if (allowedDepts.length > 1 && !allowedDepts.includes(bio.department)) return 'Selected department is not valid for this post';
     if (!bio.declaration) return 'Please confirm the declaration';
     return null;
+  };
+
+  const handleResumeChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) { setResume({ base64: '', name: '', mime: '', size: 0 }); return; }
+    if (file.size > 5 * 1024 * 1024) { toast.error('Resume must be 5 MB or smaller'); e.target.value = ''; return; }
+    if (file.type && file.type !== 'application/pdf') { toast.error('Resume must be a PDF'); e.target.value = ''; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      const b64 = (typeof result === 'string' && result.includes(',')) ? result.split(',')[1] : result;
+      setResume({ base64: b64, name: file.name, mime: file.type || 'application/pdf', size: file.size });
+    };
+    reader.onerror = () => toast.error('Could not read the file');
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = async (e) => {
@@ -108,7 +135,11 @@ export default function PublicApplication() {
           qualifications: cleanQuals,
           employment_history: cleanExps,
           email: bio.email.trim().toLowerCase(),
-        }
+        },
+        selected_department: bio.department || (allowedDepts[0] || ''),
+        resume_base64: resume.base64 || '',
+        resume_filename: resume.name || '',
+        resume_mime: resume.mime || '',
       };
       const res = await fetch(`${API}/api/recruitment/public/jobs/${jobCode}/apply`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -201,7 +232,19 @@ export default function PublicApplication() {
               <div><Label>Phone Secondary</Label><Input value={bio.phone2} onChange={(e) => updateBio({ phone2: e.target.value })} data-testid="bio-phone2" /></div>
               <div className="md:col-span-2"><Label>Address</Label><Textarea rows={2} value={bio.address} onChange={(e) => updateBio({ address: e.target.value })} data-testid="bio-address" /></div>
               <div><Label>Post Applied *</Label><Input value={bio.post_applied} onChange={(e) => updateBio({ post_applied: e.target.value })} placeholder={job.designation || job.title} data-testid="bio-post" /></div>
-              <div><Label>Department</Label><Input value={bio.department} onChange={(e) => updateBio({ department: e.target.value })} placeholder={job.department} data-testid="bio-department" /></div>
+              <div>
+                <Label>Department {allowedDepts.length > 1 ? '*' : ''}</Label>
+                {allowedDepts.length > 1 ? (
+                  <Select value={bio.department || ''} onValueChange={(v) => updateBio({ department: v })}>
+                    <SelectTrigger data-testid="bio-department"><SelectValue placeholder="Select department" /></SelectTrigger>
+                    <SelectContent>
+                      {allowedDepts.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input value={bio.department} onChange={(e) => updateBio({ department: e.target.value })} placeholder={allowedDepts[0] || ''} data-testid="bio-department" readOnly={allowedDepts.length === 1} />
+                )}
+              </div>
               <div><Label>Religion</Label><Input value={bio.religion} onChange={(e) => updateBio({ religion: e.target.value })} data-testid="bio-religion" /></div>
               <div><Label>Cast</Label><Input value={bio.cast} onChange={(e) => updateBio({ cast: e.target.value })} data-testid="bio-cast" /></div>
               <div>
@@ -240,6 +283,22 @@ export default function PublicApplication() {
                   </tbody>
                 </table>
               </div>
+            </CardContent>
+          </Card>
+
+          {/* Resume Upload */}
+          <Card>
+            <CardHeader><CardTitle className="text-base">Resume Upload</CardTitle></CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              <Label>Upload Resume (PDF, max 5 MB)</Label>
+              <Input type="file" accept="application/pdf,.pdf" onChange={handleResumeChange} data-testid="bio-resume" />
+              {resume.name ? (
+                <p className="text-xs text-emerald-700">
+                  Selected: <span className="font-medium">{resume.name}</span> ({(resume.size / 1024).toFixed(1)} KB)
+                </p>
+              ) : (
+                <p className="text-xs text-slate-500">Recommended: attach your latest CV / Resume so HOD and Director can review.</p>
+              )}
             </CardContent>
           </Card>
 
