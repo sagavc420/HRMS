@@ -87,6 +87,14 @@ export default function Branches() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [seedOpen, setSeedOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState(1);
+  const [wizardForm, setWizardForm] = useState({
+    institute: { name: '', type: 'Engineering (AICTE)', code: '', city: '', state: 'Maharashtra', contact_email: '', contact_phone: '', address: '', parent_entity_id: '' },
+    branches: [{ name: '', code: '', type: 'Branch', city: '', state: '' }],
+    admin: { name: '', email: '', phone: '', password: '' }
+  });
+  const [wizardResult, setWizardResult] = useState(null);
   const [form, setForm] = useState({
     name: '', type: 'Branch', code: '', city: '', state: '',
     contact_email: '', contact_phone: '', address: '', parent_entity_id: ''
@@ -235,6 +243,76 @@ export default function Branches() {
     }
   };
 
+  // ---- Institute Wizard ----
+  const openWizard = () => {
+    // Pre-select Trust root if one exists (level 0, type contains "Trust")
+    const trustRoot = (tree.roots || []).find((r) => (r.level || 0) === 0 && /trust/i.test(r.type || ''));
+    setWizardForm({
+      institute: { name: '', type: 'Engineering (AICTE)', code: '', city: '', state: 'Maharashtra', contact_email: '', contact_phone: '', address: '', parent_entity_id: trustRoot?.entity_id || '' },
+      branches: [{ name: '', code: '', type: 'Branch', city: '', state: '' }],
+      admin: { name: '', email: '', phone: '', password: '' }
+    });
+    setWizardStep(1);
+    setWizardResult(null);
+    setWizardOpen(true);
+  };
+
+  const addBranchRow = () => {
+    setWizardForm((f) => ({ ...f, branches: [...f.branches, { name: '', code: '', type: 'Branch', city: f.institute.city || '', state: f.institute.state || '' }] }));
+  };
+  const removeBranchRow = (idx) => {
+    setWizardForm((f) => ({ ...f, branches: f.branches.filter((_, i) => i !== idx) }));
+  };
+  const updateBranch = (idx, field, value) => {
+    setWizardForm((f) => ({
+      ...f,
+      branches: f.branches.map((b, i) => (i === idx ? { ...b, [field]: value } : b))
+    }));
+  };
+
+  const validateStep1 = () => {
+    const i = wizardForm.institute;
+    if (!i.name?.trim()) return 'Institute name is required';
+    if (!i.code?.trim()) return 'Institute code is required';
+    if (!i.type?.trim()) return 'Institute type is required';
+    return null;
+  };
+
+  const validateStep3 = () => {
+    const a = wizardForm.admin;
+    if (!a.name?.trim()) return 'Admin name is required';
+    if (!a.email?.trim()) return 'Admin email is required';
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.email)) return 'Admin email is not valid';
+    return null;
+  };
+
+  const submitWizard = async () => {
+    const err = validateStep3();
+    if (err) { toast.error(err); return; }
+    setSubmitting(true);
+    try {
+      const payload = {
+        institute: { ...wizardForm.institute, parent_entity_id: wizardForm.institute.parent_entity_id || null },
+        branches: wizardForm.branches.filter((b) => (b.name || '').trim() && (b.code || '').trim()),
+        admin: { ...wizardForm.admin, password: wizardForm.admin.password || undefined }
+      };
+      const res = await fetch(API + '/api/branches/institute-with-branches', {
+        method: 'POST', headers: jheaders(), body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Creation failed');
+      setWizardResult(data);
+      toast.success('Institute, branches, and admin created');
+      await refresh();
+    } catch (e) {
+      toast.error(e.message || 'Creation failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  // ---- End wizard ----
+
+
   const flat = useMemo(() => flattenTree(tree.roots || []), [tree]);
 
   // Hide rows whose ancestor is collapsed
@@ -266,8 +344,13 @@ export default function Branches() {
             <RefreshCw className={'h-4 w-4 mr-2 ' + (loading ? 'animate-spin' : '')} /> Refresh
           </Button>
           {canEdit ? (
-            <Button onClick={handleAddRoot} data-testid="branches-add-root-btn">
+            <Button onClick={handleAddRoot} variant="outline" data-testid="branches-add-root-btn">
               <Plus className="h-4 w-4 mr-2" /> Add Branch
+            </Button>
+          ) : null}
+          {isSuperAdmin ? (
+            <Button onClick={openWizard} data-testid="branches-create-institute-btn">
+              <Building2 className="h-4 w-4 mr-2" /> Create Institute
             </Button>
           ) : null}
           {isSuperAdmin ? (
@@ -534,6 +617,191 @@ export default function Branches() {
               {editing ? 'Save Changes' : 'Create Branch'}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Institute Wizard */}
+      <Dialog open={wizardOpen} onOpenChange={(v) => { if (!submitting) setWizardOpen(v); }}>
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto" data-testid="branches-wizard-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {wizardResult ? 'Institute Created' : 'Create New Institute'}
+              {!wizardResult ? <span className="text-sm font-normal text-slate-500 ml-2">— Step {wizardStep} of 3</span> : null}
+            </DialogTitle>
+            <DialogDescription>
+              {wizardResult
+                ? 'Save these admin credentials — they are shown only once.'
+                : wizardStep === 1
+                  ? 'Institute / college level details. The institute will be placed under your Trust root automatically.'
+                  : wizardStep === 2
+                    ? 'Add branches that belong to this institute. Each row creates a sub-branch. Leave empty to add later.'
+                    : 'This admin will get full management access to ONLY this institute and its branches.'}
+            </DialogDescription>
+          </DialogHeader>
+
+          {wizardResult ? (
+            <div className="space-y-3" data-testid="wizard-result">
+              <div className="rounded-lg border border-green-200 bg-green-50 dark:bg-green-950 dark:border-green-900 p-4">
+                <div className="font-semibold text-green-900 dark:text-green-100">Institute Admin Login</div>
+                <div className="grid grid-cols-2 gap-2 mt-2 text-sm">
+                  <div className="text-slate-500">Email</div><div className="font-mono" data-testid="wizard-result-email">{wizardResult.admin?.email}</div>
+                  <div className="text-slate-500">Password</div><div className="font-mono select-all" data-testid="wizard-result-password">{wizardResult.admin?.temp_password}</div>
+                  <div className="text-slate-500">Role</div><div>{wizardResult.admin?.role}</div>
+                  <div className="text-slate-500">Scope</div><div>{wizardResult.institute?.name}</div>
+                </div>
+                <Button size="sm" variant="outline" className="mt-3" onClick={() => {
+                  const text = 'Login URL: ' + window.location.origin + '/login\nEmail: ' + wizardResult.admin?.email + '\nPassword: ' + wizardResult.admin?.temp_password;
+                  navigator.clipboard?.writeText(text);
+                  toast.success('Credentials copied to clipboard');
+                }} data-testid="wizard-copy-creds-btn">
+                  Copy credentials
+                </Button>
+              </div>
+              <div className="text-sm">
+                <div className="font-medium">Institute: {wizardResult.institute?.name}</div>
+                <div className="text-slate-500">Branches: {wizardResult.branches?.length || 0}</div>
+                {(wizardResult.branches || []).map((b) => (
+                  <div key={b.entity_id} className="text-slate-600 dark:text-slate-400 text-xs">• {b.name} ({b.code})</div>
+                ))}
+              </div>
+              <DialogFooter>
+                <Button onClick={() => setWizardOpen(false)} data-testid="wizard-close-btn">Done</Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <>
+              {wizardStep === 1 ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="col-span-2">
+                    <Label>Parent (Trust / Holding)</Label>
+                    <Select value={wizardForm.institute.parent_entity_id || 'NONE'}
+                            onValueChange={(v) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, parent_entity_id: v === 'NONE' ? '' : v } }))}>
+                      <SelectTrigger data-testid="wizard-institute-parent"><SelectValue placeholder="(No parent - root)" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="NONE">(No parent - root)</SelectItem>
+                        {flat.map((e) => (
+                          <SelectItem key={e.entity_id} value={e.entity_id}>
+                            {'\u00A0\u00A0'.repeat(e.depth)}{e.name} ({e.type})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Institute Name *</Label>
+                    <Input value={wizardForm.institute.name} onChange={(e) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, name: e.target.value } }))} data-testid="wizard-institute-name" />
+                  </div>
+                  <div>
+                    <Label>Code *</Label>
+                    <Input value={wizardForm.institute.code} onChange={(e) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, code: e.target.value.toUpperCase() } }))} data-testid="wizard-institute-code" />
+                  </div>
+                  <div>
+                    <Label>Type *</Label>
+                    <Select value={wizardForm.institute.type}
+                            onValueChange={(v) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, type: v } }))}>
+                      <SelectTrigger data-testid="wizard-institute-type"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {ENTITY_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>City</Label>
+                    <Input value={wizardForm.institute.city} onChange={(e) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, city: e.target.value } }))} data-testid="wizard-institute-city" />
+                  </div>
+                  <div>
+                    <Label>State</Label>
+                    <Input value={wizardForm.institute.state} onChange={(e) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, state: e.target.value } }))} data-testid="wizard-institute-state" />
+                  </div>
+                  <div>
+                    <Label>Contact Email</Label>
+                    <Input value={wizardForm.institute.contact_email} onChange={(e) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, contact_email: e.target.value } }))} data-testid="wizard-institute-email" />
+                  </div>
+                  <div className="col-span-2">
+                    <Label>Address</Label>
+                    <Input value={wizardForm.institute.address} onChange={(e) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, address: e.target.value } }))} data-testid="wizard-institute-address" />
+                  </div>
+                </div>
+              ) : null}
+
+              {wizardStep === 2 ? (
+                <div className="space-y-3">
+                  <div className="text-xs text-slate-500">
+                    Tip: you can skip this step entirely and add branches later from the tree view.
+                  </div>
+                  {wizardForm.branches.map((b, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-end border rounded-md p-2" data-testid={'wizard-branch-row-' + idx}>
+                      <div className="col-span-4">
+                        <Label className="text-xs">Branch Name</Label>
+                        <Input value={b.name} placeholder="e.g. Kolhapur Campus" onChange={(e) => updateBranch(idx, 'name', e.target.value)} data-testid={'wizard-branch-name-' + idx} />
+                      </div>
+                      <div className="col-span-3">
+                        <Label className="text-xs">Code</Label>
+                        <Input value={b.code} placeholder="UNIQUE" onChange={(e) => updateBranch(idx, 'code', e.target.value.toUpperCase())} data-testid={'wizard-branch-code-' + idx} />
+                      </div>
+                      <div className="col-span-3">
+                        <Label className="text-xs">City</Label>
+                        <Input value={b.city} onChange={(e) => updateBranch(idx, 'city', e.target.value)} data-testid={'wizard-branch-city-' + idx} />
+                      </div>
+                      <div className="col-span-2 flex justify-end">
+                        <Button size="sm" variant="ghost" onClick={() => removeBranchRow(idx)} data-testid={'wizard-branch-remove-' + idx}>Remove</Button>
+                      </div>
+                    </div>
+                  ))}
+                  <Button variant="outline" size="sm" onClick={addBranchRow} data-testid="wizard-add-branch-row">
+                    <Plus className="h-3 w-3 mr-1" /> Add another branch
+                  </Button>
+                </div>
+              ) : null}
+
+              {wizardStep === 3 ? (
+                <div className="space-y-3">
+                  <div className="rounded-md bg-blue-50 dark:bg-blue-950 border border-blue-200 dark:border-blue-900 p-3 text-xs text-blue-900 dark:text-blue-100">
+                    This person will become the <strong>Institute Admin</strong> and can manage all employees, attendance, leaves, payroll, and recruitment <strong>only inside this institute and its branches</strong>. You can change permissions later from the Users page.
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label>Admin Name *</Label>
+                      <Input value={wizardForm.admin.name} onChange={(e) => setWizardForm((f) => ({ ...f, admin: { ...f.admin, name: e.target.value } }))} data-testid="wizard-admin-name" />
+                    </div>
+                    <div>
+                      <Label>Admin Email *</Label>
+                      <Input type="email" value={wizardForm.admin.email} onChange={(e) => setWizardForm((f) => ({ ...f, admin: { ...f.admin, email: e.target.value } }))} data-testid="wizard-admin-email" />
+                    </div>
+                    <div>
+                      <Label>Phone</Label>
+                      <Input value={wizardForm.admin.phone} onChange={(e) => setWizardForm((f) => ({ ...f, admin: { ...f.admin, phone: e.target.value } }))} data-testid="wizard-admin-phone" />
+                    </div>
+                    <div>
+                      <Label>Temp Password <span className="text-xs text-slate-500">(leave blank to auto-generate)</span></Label>
+                      <Input value={wizardForm.admin.password} onChange={(e) => setWizardForm((f) => ({ ...f, admin: { ...f.admin, password: e.target.value } }))} data-testid="wizard-admin-password" />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              <DialogFooter className="gap-2">
+                <Button variant="ghost" onClick={() => setWizardOpen(false)}>Cancel</Button>
+                {wizardStep > 1 ? (
+                  <Button variant="outline" onClick={() => setWizardStep((s) => s - 1)} data-testid="wizard-back-btn">Back</Button>
+                ) : null}
+                {wizardStep < 3 ? (
+                  <Button onClick={() => {
+                    if (wizardStep === 1) {
+                      const err = validateStep1();
+                      if (err) { toast.error(err); return; }
+                    }
+                    setWizardStep((s) => s + 1);
+                  }} data-testid="wizard-next-btn">Next</Button>
+                ) : (
+                  <Button onClick={submitWizard} disabled={submitting} data-testid="wizard-submit-btn">
+                    {submitting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
+                    Create Institute & Admin
+                  </Button>
+                )}
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 

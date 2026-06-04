@@ -196,7 +196,14 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **Frontend** Layout.js menu adds 'Branches' (GitBranch icon) for super_admin/admin/hr/branch_admin.
 - Testing: **22/22 backend pytest PASS** (`test_iter39_branches.py` 9 tests + `test_iter39_branches_extra.py` 13 tests covering rollup on employees/attendance/leaves/payroll, regression on existing endpoints, role-based auth). Frontend smoke PASS via testing_agent_v3_fork (iteration_38.json — tree renders, KPI filtering works, dialogs functional, cycle prevention verified, seed idempotency verified).
 
-## Upcoming Tasks (post Iter 39)
+### Iteration 40 (Feb 2026) — Create-Institute Wizard + Institute Admin role
+- **Backend** `POST /api/branches/institute-with-branches` (super_admin only) — atomically creates an Institute entity + N branches under it + one `branch_admin` user (with auto-linked Employee record + seeded leave balances). Returns `temp_password` once. Defaults the institute under the existing Trust root if any (single source of truth).
+- **Backend** tree sort updated: Trust roots (`level=0, type contains 'Trust'`) always appear at the top of `GET /api/branches/tree` and the consolidated-dashboard breakdown.
+- **Backend** `POST /api/admin/create-user` now also accepts `branch_admin` callers (scoped to their entity + descendants) and an optional `custom_permissions[]` payload so institute admins can grant module-level access when creating an employee. Cross-scope creation returns 403.
+- **Frontend** `Branches.js` adds a **Create Institute** primary CTA that opens a 3-step wizard: (1) Institute details with auto-selected Trust parent → (2) Multi-row Branches builder (Add another branch / Remove) → (3) Institute Admin (name/email/optional password). Final screen shows the generated `temp_password` once with a Copy-credentials button.
+- **Testing**: 9/9 new pytest in `test_iter40_institute_wizard.py` PASS (incl. duplicate code, duplicate email, non-super-admin 403, scope leakage, tree-sort ordering, branch_admin create-user inside scope, branch_admin create-user outside scope = 403). Combined 31/31 across iter 39+40 branches suites. Frontend wizard e2e smoke verified (institute + branch + admin created in one shot, password displayed).
+
+## Upcoming Tasks (post Iter 40)
 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)

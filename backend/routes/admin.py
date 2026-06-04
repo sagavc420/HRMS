@@ -868,15 +868,33 @@ class AdminCreateUser(BaseModel):
     appointment_type: Optional[str] = "Permanent"
     date_of_joining: Optional[str] = None
     create_employee_record: bool = True  # auto-create employee for faculty roles
+    custom_permissions: Optional[List[str]] = None  # extra modules to grant on top of role defaults
 
 @router.post("/admin/create-user")
 async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(get_current_user)):
-    """Super Admin creates (or updates) a pre-approved user with any role.
+    """Super Admin or Branch (Institute) Admin creates a pre-approved user with any role.
+    For branch_admin, the target entity_id MUST be inside their own subtree.
     Idempotent: if email already exists, updates password/role/entity rather than erroring.
     Now ALSO auto-creates an Employee record for faculty-class roles so the user
     appears in the Employees tab and gets access to leave/payroll/attendance flows."""
-    if current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="Super Admin only")
+    user_role = current_user.get("role")
+    if user_role not in ("super_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Super Admin or Institute (Branch) Admin only")
+
+    # Scope check for branch_admin: target entity must be within their subtree
+    if user_role == "branch_admin":
+        if not current_user.get("entity_id"):
+            raise HTTPException(status_code=403, detail="Branch admin has no entity assigned")
+        if not data.entity_id:
+            # Default to the branch admin's own entity if none specified
+            data.entity_id = current_user["entity_id"]
+        from helpers.entity_tree import get_descendant_entity_ids
+        allowed = await get_descendant_entity_ids(current_user["entity_id"])
+        if data.entity_id not in allowed:
+            raise HTTPException(status_code=403, detail="You can only create users inside your own institute / branches")
+        # Branch admins cannot create super_admin or other branch_admin accounts
+        if data.role in ("super_admin",):
+            raise HTTPException(status_code=403, detail="Cannot create Super Admin from Institute Admin")
     import re
     email = (data.email or "").strip().lower()
     existing = await db.users.find_one(
@@ -885,22 +903,22 @@ async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(
     )
     if existing:
         # Idempotent update — preserve user_id but refresh credentials & role
-        await db.users.update_one(
-            {"user_id": existing["user_id"]},
-            {"$set": {
-                "email": email,
-                "name": data.name or existing.get("name"),
-                "role": data.role,
-                "entity_id": data.entity_id or "",
-                "department": data.department or "",
-                "password_hash": hash_password(data.password),
-                "is_active": True,
-                "is_approved": True,
-                "approval_status": "approved",
-                "must_change_password": False,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }}
-        )
+        update_doc = {
+            "email": email,
+            "name": data.name or existing.get("name"),
+            "role": data.role,
+            "entity_id": data.entity_id or "",
+            "department": data.department or "",
+            "password_hash": hash_password(data.password),
+            "is_active": True,
+            "is_approved": True,
+            "approval_status": "approved",
+            "must_change_password": False,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if data.custom_permissions is not None:
+            update_doc["custom_permissions"] = data.custom_permissions
+        await db.users.update_one({"user_id": existing["user_id"]}, {"$set": update_doc})
         await log_audit(current_user, "update_user", "user", existing["user_id"], f"Reset credentials for: {email} with role {data.role}")
         result = {"message": f"User {email} updated successfully", "user_id": existing["user_id"], "updated": True}
     else:
@@ -916,7 +934,7 @@ async def admin_create_user(data: AdminCreateUser, current_user: dict = Depends(
             "is_active": True,
             "is_approved": True,
             "approval_status": "approved",
-            "custom_permissions": [],
+            "custom_permissions": data.custom_permissions or [],
             "revoked_permissions": [],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }

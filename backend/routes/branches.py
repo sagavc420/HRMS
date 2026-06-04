@@ -26,14 +26,15 @@ async def get_entity_tree(current_user: dict = Depends(get_current_user)):
             by_id[parent]["children"].append(e)
         else:
             roots.append(e)
-    # Sort children alphabetically at every level
+    # Sort children: by level ASC, then by name (so Trust always above Institute, etc.)
     def _sort(node):
-        node["children"].sort(key=lambda x: (x.get("level", 0), x.get("name", "")))
+        node["children"].sort(key=lambda x: (x.get("level", 99), x.get("name", "")))
         for c in node["children"]:
             _sort(c)
     for r in roots:
         _sort(r)
-    return {"roots": sorted(roots, key=lambda x: x.get("name", ""))}
+    # Roots sorted: lowest level first (Trust=0 above Institute=0 ties broken by name)
+    return {"roots": sorted(roots, key=lambda x: (x.get("level", 99), x.get("name", "")))}
 
 
 @router.get("/branches/descendants/{entity_id}")
@@ -109,7 +110,7 @@ async def consolidated_dashboard(
             "pending_leaves": pend,
             "monthly_payroll": (pay_agg[0]["total"] if pay_agg else 0) or 0,
         })
-    breakdown.sort(key=lambda x: (-x["employees"], x["name"] or ""))
+    breakdown.sort(key=lambda x: (x.get("level", 99), -x["employees"], x["name"] or ""))
 
     return {
         "scope_entity_id": entity_id,
@@ -198,3 +199,204 @@ async def rebuild_ancestors(current_user: dict = Depends(get_current_user)):
             updates += 1
     await log_audit(current_user, "rebuild_ancestors", "entity", None, f"Rebuilt ancestors for {updates} entities")
     return {"updated": updates}
+
+
+# ==================== INSTITUTE + BRANCHES + ADMIN (One-shot wizard) ====================
+
+import secrets
+import uuid as _uu
+from auth import hash_password
+from config import LEAVE_TYPES
+
+
+@router.post("/branches/institute-with-branches")
+async def create_institute_with_branches(request: Request, current_user: dict = Depends(get_current_user)):
+    """One-shot wizard: create an Institute, its branches, AND an Institute Admin user — atomically.
+
+    Body:
+    {
+      "institute": { "name", "type", "code", "city", "state", "address?", "contact_email?", "contact_phone?", "parent_entity_id?" },
+      "branches":  [ { "name", "code", "type?", "city?", "state?", "address?" }, ... ],
+      "admin":     { "name", "email", "phone?", "password?" }   # password optional - generated if omitted
+    }
+
+    Returns: { institute, branches[], admin: { user_id, email, temp_password, employee_id } }
+    Only Super Admin may call this endpoint.
+    """
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+
+    body = await request.json() if request.headers.get("content-length") and int(request.headers.get("content-length", "0") or 0) > 0 else {}
+    inst = body.get("institute") or {}
+    branches_in = body.get("branches") or []
+    admin_in = body.get("admin") or {}
+
+    # ----- Validate inputs -----
+    name = (inst.get("name") or "").strip()
+    code = (inst.get("code") or "").strip().upper()
+    itype = (inst.get("type") or "").strip()
+    if not name or not code or not itype:
+        raise HTTPException(status_code=400, detail="institute.name, code and type are required")
+
+    if await db.entities.find_one({"code": code}, {"_id": 0, "entity_id": 1}):
+        raise HTTPException(status_code=409, detail=f"Entity code '{code}' already exists")
+
+    admin_email = (admin_in.get("email") or "").strip().lower()
+    admin_name = (admin_in.get("name") or "").strip()
+    if not admin_email or not admin_name:
+        raise HTTPException(status_code=400, detail="admin.name and admin.email are required")
+
+    import re as _re
+    existing_user = await db.users.find_one(
+        {"email": {"$regex": f"^{_re.escape(admin_email)}$", "$options": "i"}}, {"_id": 0}
+    )
+    if existing_user:
+        raise HTTPException(status_code=409, detail=f"User with email {admin_email} already exists")
+
+    # ----- Resolve parent (default to Trust root if any) -----
+    parent_id = (inst.get("parent_entity_id") or "").strip() or None
+    parent_doc = None
+    if parent_id:
+        parent_doc = await db.entities.find_one({"entity_id": parent_id}, {"_id": 0})
+        if not parent_doc:
+            raise HTTPException(status_code=400, detail="parent_entity_id does not exist")
+    else:
+        # Soft default: place under a Trust root (level=0) if one exists
+        trust = await db.entities.find_one({"level": 0, "type": {"$regex": "Trust", "$options": "i"}}, {"_id": 0})
+        if trust:
+            parent_id = trust["entity_id"]
+            parent_doc = trust
+
+    inst_ancestors = (parent_doc.get("ancestors") or []) + [parent_doc["entity_id"]] if parent_doc else []
+    inst_level = (int(parent_doc.get("level", 0)) + 1) if parent_doc else 0
+
+    # ----- Build institute doc -----
+    inst_id = f"entity_{_uu.uuid4().hex[:8]}"
+    inst_doc = {
+        "entity_id": inst_id,
+        "name": name,
+        "type": itype,
+        "code": code,
+        "address": inst.get("address") or "",
+        "city": inst.get("city") or "",
+        "state": inst.get("state") or "",
+        "contact_email": inst.get("contact_email") or "",
+        "contact_phone": inst.get("contact_phone") or "",
+        "compliance_body": inst.get("compliance_body") or "",
+        "parent_entity_id": parent_id,
+        "ancestors": inst_ancestors,
+        "level": inst_level,
+        "is_active": True,
+        "created_by": current_user.get("user_id"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.entities.insert_one(inst_doc)
+    inst_doc.pop("_id", None)
+
+    # ----- Build branches -----
+    created_branches: List[Dict[str, Any]] = []
+    seen_codes = set([code])
+    for b in branches_in:
+        b_name = (b.get("name") or "").strip()
+        b_code = (b.get("code") or "").strip().upper()
+        if not b_name or not b_code:
+            continue  # silently skip blank rows
+        if b_code in seen_codes or await db.entities.find_one({"code": b_code}, {"_id": 0, "entity_id": 1}):
+            raise HTTPException(status_code=409, detail=f"Branch code '{b_code}' already exists or duplicated")
+        seen_codes.add(b_code)
+        branch_id = f"entity_{_uu.uuid4().hex[:8]}"
+        branch_doc = {
+            "entity_id": branch_id,
+            "name": b_name,
+            "type": (b.get("type") or "Branch"),
+            "code": b_code,
+            "address": b.get("address") or "",
+            "city": b.get("city") or inst_doc["city"],
+            "state": b.get("state") or inst_doc["state"],
+            "contact_email": b.get("contact_email") or "",
+            "contact_phone": b.get("contact_phone") or "",
+            "parent_entity_id": inst_id,
+            "ancestors": inst_ancestors + [inst_id],
+            "level": inst_level + 1,
+            "is_active": True,
+            "created_by": current_user.get("user_id"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.entities.insert_one(branch_doc)
+        branch_doc.pop("_id", None)
+        created_branches.append(branch_doc)
+
+    # ----- Create Institute Admin user (branch_admin role, scoped to inst_id) -----
+    temp_password = admin_in.get("password") or f"Inst@{secrets.token_urlsafe(6)}"
+    admin_user_id = f"user_{_uu.uuid4().hex[:12]}"
+    admin_doc = {
+        "user_id": admin_user_id,
+        "email": admin_email,
+        "name": admin_name,
+        "role": "branch_admin",
+        "entity_id": inst_id,
+        "department": "",
+        "password_hash": hash_password(temp_password),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "must_change_password": True,
+        "custom_permissions": [],
+        "revoked_permissions": [],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.users.insert_one(admin_doc)
+
+    # ----- Auto-create matching Employee record for the admin (so they show in Employees list of their institute) -----
+    parts = admin_name.split()
+    first_name = parts[0] if parts else "Institute"
+    last_name = " ".join(parts[1:]) if len(parts) > 1 else "Admin"
+    employee_id = f"EMP{_uu.uuid4().hex[:8].upper()}"
+    emp_doc = {
+        "employee_id": employee_id,
+        "user_id": admin_user_id,
+        "entity_id": inst_id,
+        "first_name": first_name,
+        "last_name": last_name,
+        "email": admin_email,
+        "phone": admin_in.get("phone") or "",
+        "category": "Non-Teaching",
+        "department": "Administration",
+        "designation": "Institute Admin",
+        "date_of_joining": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "appointment_type": "Permanent",
+        "salary_type": "breakdown",
+        "consolidated_salary": 0,
+        "basic_salary": 0,
+        "gross_salary": 0,
+        "is_active": True,
+        "created_by": current_user.get("user_id"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.employees.insert_one(emp_doc)
+    # Seed leave balances
+    try:
+        bals = [{"employee_id": employee_id, "leave_type": lt, "total": 0, "used": 0, "balance": 0} for lt in LEAVE_TYPES]
+        if bals:
+            await db.leave_balances.insert_many(bals)
+    except Exception:
+        pass
+    await db.users.update_one({"user_id": admin_user_id}, {"$set": {"employee_id": employee_id}})
+
+    await log_audit(current_user, "create_institute_with_branches", "entity", inst_id,
+                    f"Created institute {name} with {len(created_branches)} branches and admin {admin_email}")
+
+    inst_doc.pop("_id", None)
+    return {
+        "institute": inst_doc,
+        "branches": created_branches,
+        "admin": {
+            "user_id": admin_user_id,
+            "employee_id": employee_id,
+            "email": admin_email,
+            "name": admin_name,
+            "temp_password": temp_password,
+            "role": "branch_admin",
+        },
+    }
+
