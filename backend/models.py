@@ -160,11 +160,16 @@ class Entity(BaseModel):
     type: str
     code: str
     address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
     compliance_body: Optional[str] = None
     hr_user_id: Optional[str] = None
     parent_entity_id: Optional[str] = None
+    # Pre-computed ancestor chain (root → … → parent) for fast descendant lookups.
+    ancestors: List[str] = []
+    level: int = 0   # 0=trust root, 1=institute, 2=branch, 3=sub-branch ...
     is_active: bool = True
     created_by: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -174,6 +179,8 @@ class EntityCreate(BaseModel):
     type: str
     code: str
     address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
     compliance_body: Optional[str] = None
