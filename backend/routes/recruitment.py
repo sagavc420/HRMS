@@ -15,6 +15,91 @@ from helpers.audit import log_audit
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+
+# ==================== META — Department & HOD lookups for the Create Job form ====================
+
+@router.get("/recruitment/meta/departments")
+async def rc_meta_departments(current_user: dict = Depends(get_current_user)):
+    """Distinct department names drawn from employees + previous job postings.
+    Used to pre-populate the chip input on the Create Job form so HR cannot typo
+    a department name (preventing department-mismatch routing bugs)."""
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "hr", "branch_admin", "principal", "director"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    # Optional scope by institute/branch for non-super-admin
+    scope_filter: Dict[str, Any] = {}
+    if role != "super_admin" and current_user.get("entity_id"):
+        from helpers.entity_tree import get_descendant_entity_ids
+        ids = await get_descendant_entity_ids(current_user["entity_id"])
+        scope_filter["entity_id"] = {"$in": ids}
+
+    emp_depts = await db.employees.distinct("department", scope_filter)
+    job_depts_a = await db.recruitment_jobs.distinct("department", scope_filter)
+    # job.departments is an array — distinct unwinds automatically
+    job_depts_b = await db.recruitment_jobs.distinct("departments", scope_filter)
+
+    seen = set()
+    out = []
+    for src in (emp_depts, job_depts_a, job_depts_b):
+        for d in (src or []):
+            if not d:
+                continue
+            key = str(d).strip()
+            if not key:
+                continue
+            lk = key.lower()
+            if lk in seen:
+                continue
+            seen.add(lk)
+            out.append(key)
+    out.sort(key=lambda s: s.lower())
+    return {"departments": out}
+
+
+@router.get("/recruitment/meta/hods")
+async def rc_meta_hods(current_user: dict = Depends(get_current_user)):
+    """List of HOD users (users with role='hod') the current user is allowed to assign
+    a job to. Returns name, email, department, entity_id, employee_id. Used by the
+    'Assign HOD' dropdown on the Create Job form."""
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "hr", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    query: Dict[str, Any] = {"role": "hod", "is_active": True}
+    if role != "super_admin" and current_user.get("entity_id"):
+        from helpers.entity_tree import get_descendant_entity_ids
+        ids = await get_descendant_entity_ids(current_user["entity_id"])
+        query["entity_id"] = {"$in": ids}
+
+    hods = await db.users.find(query, {"_id": 0, "user_id": 1, "email": 1, "name": 1, "department": 1, "entity_id": 1}).to_list(500)
+
+    # Enrich with employee_id so the Create Job form can store it as assigned_hod_employee_id
+    emails = [(h.get("email") or "").lower() for h in hods if h.get("email")]
+    emp_lookup: Dict[str, Dict[str, Any]] = {}
+    if emails:
+        emps = await db.employees.find(
+            {"email": {"$in": emails}},
+            {"_id": 0, "employee_id": 1, "email": 1, "department": 1, "first_name": 1, "last_name": 1}
+        ).to_list(1000)
+        for e in emps:
+            emp_lookup[(e.get("email") or "").lower()] = e
+
+    out = []
+    for h in hods:
+        emp = emp_lookup.get((h.get("email") or "").lower(), {})
+        out.append({
+            "user_id": h.get("user_id"),
+            "employee_id": emp.get("employee_id", ""),
+            "email": h.get("email"),
+            "name": h.get("name") or (f"{emp.get('first_name','').strip()} {emp.get('last_name','').strip()}".strip() or h.get("email")),
+            "department": emp.get("department") or h.get("department") or "",
+            "entity_id": h.get("entity_id", ""),
+        })
+    out.sort(key=lambda x: (x["department"].lower() if x.get("department") else "", (x.get("name") or "").lower()))
+    return {"hods": out}
+
+
 # ==================== ACADEMIC ATS (Applicant Tracking System) ====================
 
 ATS_PIPELINE_STAGES = ["Applied", "Screening", "Credential_Review", "Demo_Lecture", "Interview", "Offer", "Hired"]
@@ -1011,43 +1096,47 @@ async def rc_hod_queue(current_user: dict = Depends(get_current_user)):
     Super Admin / Director see everything pending HOD action.
 
     Includes `submitted` (new), `shortlisted` and `hod_review` so freshly applied
-    candidates show up immediately without HR pre-shortlisting.
+    candidates show up immediately without HR pre-shortlisting. Department matching
+    is case-insensitive and also honours the job's `assigned_hod_employee_id` (HR
+    can pin a specific HOD on the post to bypass dept-string mismatches entirely).
     """
     if not _is_hod(current_user):
         raise HTTPException(status_code=403, detail="Only HOD / Super Admin can view this queue")
     q: Dict[str, Any] = {"status": {"$in": ["submitted", "shortlisted", "hod_review"]}}
-    # Scope by HOD's employee_id and department
     if current_user.get("role") == "hod":
+        import re as _re
         hod_email = (current_user.get("email") or "").lower()
         hod_emp = await db.employees.find_one({"email": hod_email}, {"_id": 0, "employee_id": 1, "department": 1})
-        if hod_emp:
-            dept = hod_emp.get("department", "")
-            # Two filters joined with AND:
-            #   1) job must be relevant (HOD is the assigned reviewer, OR the job covers this dept)
-            #   2) the application itself must be tied to this department
-            #      (covers multi-dept jobs where a candidate picked another dept)
-            jobs = await db.recruitment_jobs.find(
-                {"$or": [
-                    {"assigned_hod_employee_id": hod_emp["employee_id"]},
-                    {"department": dept},
-                    {"departments": dept},
-                ]},
-                {"_id": 0, "job_code": 1}
-            ).to_list(500)
-            allowed = [j["job_code"] for j in jobs]
-            if not allowed:
-                return []
-            q["job_code"] = {"$in": allowed}
-            # Department guard: only apps whose `department` matches this HOD's dept
-            # (or apps with no department captured — legacy data — to avoid hiding them).
+        if not hod_emp:
+            return []
+        dept = (hod_emp.get("department") or "").strip()
+        # 1) Resolve which jobs route to this HOD — pinned-HOD overrides any department string.
+        dept_re = {"$regex": f"^{_re.escape(dept)}$", "$options": "i"} if dept else None
+        or_filters = [{"assigned_hod_employee_id": hod_emp["employee_id"]}]
+        if dept_re:
+            or_filters.append({"department": dept_re})
+            or_filters.append({"departments": dept_re})
+        jobs = await db.recruitment_jobs.find({"$or": or_filters}, {"_id": 0, "job_code": 1, "assigned_hod_employee_id": 1}).to_list(500)
+        if not jobs:
+            return []
+        allowed = [j["job_code"] for j in jobs]
+        pinned = [j["job_code"] for j in jobs if j.get("assigned_hod_employee_id") == hod_emp["employee_id"]]
+        q["job_code"] = {"$in": allowed}
+        # 2) Department guard — applies only when the job ISN'T explicitly pinned to this HOD.
+        #    For pinned jobs we trust HR's assignment and show everything regardless of dept string.
+        if dept_re and pinned:
             q["$or"] = [
-                {"department": dept},
+                {"job_code": {"$in": pinned}},
+                {"department": dept_re},
                 {"department": {"$in": ["", None]}},
                 {"department": {"$exists": False}},
             ]
-        else:
-            # HOD has no employee record yet — show nothing rather than everything
-            return []
+        elif dept_re:
+            q["$or"] = [
+                {"department": dept_re},
+                {"department": {"$in": ["", None]}},
+                {"department": {"$exists": False}},
+            ]
     apps = await db.recruitment_applications.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
     return apps
 

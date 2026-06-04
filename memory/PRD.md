@@ -216,7 +216,19 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - `PublicApplication.js` — Department field auto-switches to a Select if the job has multiple departments and to a read-only Input if it has exactly one. Post Applied / Department prefilled from the job posting. New "Resume Upload" card (PDF only, 5 MB cap, base64-encoded into the apply payload).
 - **Testing**: 9/9 new pytest in `test_iter41_recruitment_enhancements.py` PASS (multi-dept storage, public job exposure, missing-dept 400, invalid-dept 400, valid apply with resume round-trip, no-resume 404, 5 MB cap 413, recommendation pre-director 400 + post-director PDF generation, legacy single-dept backward-compat). Combined 42/42 across iter 35+36+41 recruitment suites. Frontend e2e smoke verified (chips render, public form switches to Select for multi-dept, Resume Upload card visible, prefill works).
 
-## Upcoming Tasks (post Iter 41)
+### Iteration 43 (Feb 2026) — Department/HOD pickers + skip HR shortlist
+- **Backend** `routes/recruitment.py`:
+  - New `GET /api/recruitment/meta/departments` — distinct, case-insensitively de-duped, alphabetically sorted department list pulled from employees + previous jobs (scoped to current institute for non-super-admin).
+  - New `GET /api/recruitment/meta/hods` — list of users with `role=hod` (scoped to institute subtree) enriched with their `employee_id`, department, and email. Used to populate the Assign HOD dropdown.
+  - `GET /api/recruitment/queue/hod` upgraded: department matching is now case-insensitive (so "CSE", "cse", and "Cse" route to the same HOD), AND when a job is pinned to a specific HOD via `assigned_hod_employee_id`, that HOD sees every application on the post regardless of any department-string mismatch (the assignment overrides dept routing).
+- **Frontend** `Recruitment.js`:
+  - Create Job form: department chip input now fetches and shows existing-departments autocomplete on focus, with a clear "+ Add new department" inline action when HR really needs to introduce a new one.
+  - Assign HOD dropdown rebuilt to use the new `/recruitment/meta/hods` endpoint — shows each HOD as "Name · Department · Email" so HR cannot pick the wrong one. Empty state message if no HODs exist.
+  - Removed the HR "Shortlist" button (Applications grid + detail dialog). Submitted applications now flow directly to the assigned HOD. Reject remains as the safety valve.
+  - HOD Scoring panel now activates from `submitted` status too, so the HOD can score and forward without HR pre-shortlisting.
+- **Testing**: 5/5 new pytest in `test_iter43_meta_and_routing.py` PASS (departments meta sorted+unique, hods meta scoped, case-insensitive dept matching, pinned-HOD overrides dept string, HOD can score submitted apps directly). Combined 50/50 across all recruitment iterations (35, 36, 41, 42, 43). Frontend e2e smoke verified (suggestions render on focus, HOD select shows enriched format).
+
+## Upcoming Tasks (post Iter 43)
 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)

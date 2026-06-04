@@ -35,39 +35,75 @@ const jheaders = () => ({ 'Content-Type': 'application/json', ...headers() });
 
 const CATEGORIES = ['Teaching', 'Non-Teaching', 'Technical', 'Admin'];
 
-function DepartmentTagInput({ value, onChange, testId }) {
+function DepartmentTagInput({ value, onChange, testId, suggestions = [] }) {
   const [draft, setDraft] = useState('');
+  const [focused, setFocused] = useState(false);
   const tags = Array.isArray(value) ? value : [];
-  const commit = () => {
-    const v = (draft || '').trim();
+  const lower = (s) => (s || '').toLowerCase();
+  const matching = suggestions
+    .filter((s) => !tags.some((t) => lower(t) === lower(s)))
+    .filter((s) => !draft || lower(s).includes(lower(draft)))
+    .slice(0, 12);
+  const commit = (raw) => {
+    const v = (raw ?? draft).trim();
     if (!v) return;
-    // Support pasting comma-separated lists
-    const parts = v.split(',').map(s => s.trim()).filter(Boolean);
-    const next = Array.from(new Set([...tags, ...parts]));
+    const parts = v.split(',').map((s) => s.trim()).filter(Boolean);
+    // Case-insensitive de-dupe against existing tags
+    const existing = new Set(tags.map(lower));
+    const next = [...tags];
+    parts.forEach((p) => { if (!existing.has(lower(p))) { existing.add(lower(p)); next.push(p); } });
     onChange(next);
     setDraft('');
   };
   const remove = (idx) => onChange(tags.filter((_, i) => i !== idx));
   return (
-    <div className="border rounded-md p-2 flex flex-wrap gap-1 items-center min-h-[42px] bg-white dark:bg-slate-900" data-testid={testId}>
-      {tags.map((t, i) => (
-        <span key={i} className="inline-flex items-center gap-1 bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-100 text-xs px-2 py-0.5 rounded-full">
-          {t}
-          <button type="button" className="hover:text-red-600" onClick={() => remove(i)} data-testid={`${testId}-remove-${i}`}>×</button>
-        </span>
-      ))}
-      <input
-        className="flex-1 min-w-[140px] outline-none text-sm bg-transparent"
-        placeholder={tags.length ? 'Add another department...' : 'e.g. Computer Science'}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); commit(); }
-          else if (e.key === 'Backspace' && !draft && tags.length) { remove(tags.length - 1); }
-        }}
-        onBlur={commit}
-        data-testid={`${testId}-field`}
-      />
+    <div className="relative">
+      <div className="border rounded-md p-2 flex flex-wrap gap-1 items-center min-h-[42px] bg-white dark:bg-slate-900" data-testid={testId}>
+        {tags.map((t, i) => (
+          <span key={i} className="inline-flex items-center gap-1 bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-100 text-xs px-2 py-0.5 rounded-full">
+            {t}
+            <button type="button" className="hover:text-red-600" onClick={() => remove(i)} data-testid={`${testId}-remove-${i}`}>×</button>
+          </span>
+        ))}
+        <input
+          className="flex-1 min-w-[140px] outline-none text-sm bg-transparent"
+          placeholder={tags.length ? 'Add another department...' : 'Pick or type a department'}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setTimeout(() => setFocused(false), 150)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); commit(); }
+            else if (e.key === 'Backspace' && !draft && tags.length) { remove(tags.length - 1); }
+          }}
+          data-testid={`${testId}-field`}
+        />
+      </div>
+      {focused && (matching.length > 0 || draft) && (
+        <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-white dark:bg-slate-900 border rounded-md shadow-lg max-h-60 overflow-y-auto" data-testid={`${testId}-suggestions`}>
+          {matching.map((s) => (
+            <button
+              type="button"
+              key={s}
+              className="w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 dark:hover:bg-slate-800"
+              onMouseDown={(e) => { e.preventDefault(); commit(s); }}
+              data-testid={`${testId}-suggest-${s.replace(/\s+/g, '_').toLowerCase()}`}
+            >
+              {s}
+            </button>
+          ))}
+          {draft && !matching.some((s) => lower(s) === lower(draft)) && (
+            <button
+              type="button"
+              className="w-full text-left px-3 py-1.5 text-sm font-medium text-blue-700 dark:text-blue-300 border-t hover:bg-blue-50 dark:hover:bg-slate-800"
+              onMouseDown={(e) => { e.preventDefault(); commit(); }}
+              data-testid={`${testId}-add-new`}
+            >
+              + Add new department "{draft.trim()}"
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -93,6 +129,8 @@ export default function Recruitment() {
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [employees, setEmployees] = useState([]);
+  const [deptSuggestions, setDeptSuggestions] = useState([]);
+  const [hodList, setHodList] = useState([]);
 
   const [jobDialogOpen, setJobDialogOpen] = useState(false);
   const [creatingJob, setCreatingJob] = useState(false);
@@ -146,6 +184,17 @@ export default function Recruitment() {
     } catch (e) { console.error(e); }
   }, []);
 
+  const fetchRecruitmentMeta = useCallback(async () => {
+    try {
+      const [dRes, hRes] = await Promise.all([
+        fetch(`${API}/api/recruitment/meta/departments`, { headers: headers(), credentials: 'include' }),
+        fetch(`${API}/api/recruitment/meta/hods`, { headers: headers(), credentials: 'include' }),
+      ]);
+      if (dRes.ok) setDeptSuggestions(((await dRes.json()).departments) || []);
+      if (hRes.ok) setHodList(((await hRes.json()).hods) || []);
+    } catch (e) { console.error(e); }
+  }, []);
+
   const fetchHodQueue = useCallback(async () => {
     if (!isHOD) return;
     try {
@@ -180,11 +229,11 @@ export default function Recruitment() {
   useEffect(() => {
     const run = async () => {
       setLoading(true);
-      await Promise.all([fetchJobs(), fetchApplications(), fetchEmployees(), fetchHodQueue(), fetchDirectorQueue(), fetchHireQueue()]);
+      await Promise.all([fetchJobs(), fetchApplications(), fetchEmployees(), fetchRecruitmentMeta(), fetchHodQueue(), fetchDirectorQueue(), fetchHireQueue()]);
       setLoading(false);
     };
     run();
-  }, [fetchJobs, fetchApplications, fetchEmployees, fetchHodQueue, fetchDirectorQueue, fetchHireQueue]);
+  }, [fetchJobs, fetchApplications, fetchEmployees, fetchRecruitmentMeta, fetchHodQueue, fetchDirectorQueue, fetchHireQueue]);
 
   useEffect(() => { fetchApplications(); }, [filters, fetchApplications]);
 
@@ -523,10 +572,9 @@ export default function Recruitment() {
                         <TableCell><Badge className={sb.cls}>{sb.label}</Badge></TableCell>
                         <TableCell className="text-right">
                           <Button size="sm" variant="ghost" onClick={() => setAppDetail(a)} data-testid={`view-app-${a.application_id}`}><Eye className="w-4 h-4" /></Button>
-                          {a.status === 'submitted' && (<>
-                            <Button size="sm" variant="ghost" className="text-emerald-600" title="Shortlist" onClick={() => setApplicationStatus(a.application_id, 'shortlisted')} data-testid={`shortlist-${a.application_id}`}><CheckCircle className="w-4 h-4" /></Button>
+                          {a.status === 'submitted' && (
                             <Button size="sm" variant="ghost" className="text-red-600" title="Reject" onClick={() => setApplicationStatus(a.application_id, 'rejected')} data-testid={`reject-${a.application_id}`}><XCircle className="w-4 h-4" /></Button>
-                          </>)}
+                          )}
                         </TableCell>
                       </TableRow>
                     );
@@ -577,6 +625,7 @@ export default function Recruitment() {
                 <DepartmentTagInput
                   value={jobForm.departments || []}
                   onChange={(arr) => setJobForm({ ...jobForm, departments: arr })}
+                  suggestions={deptSuggestions}
                   testId="job-departments-input"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
@@ -591,16 +640,25 @@ export default function Recruitment() {
               <div><Label>Pay Scale</Label><Input value={jobForm.pay_scale} onChange={(e) => setJobForm({ ...jobForm, pay_scale: e.target.value })} placeholder="As per AICTE/DBATU norms" data-testid="job-pay-input" /></div>
               <div><Label>Application Deadline</Label><Input type="date" value={jobForm.deadline} onChange={(e) => setJobForm({ ...jobForm, deadline: e.target.value })} data-testid="job-deadline-input" /></div>
               <div className="md:col-span-2">
-                <Label>Assigned HOD (Phase 2 routing)</Label>
+                <Label>Assign HOD <span className="text-xs text-slate-500">(routes applications directly to this HOD, overrides department string)</span></Label>
                 <Select value={jobForm.assigned_hod_employee_id || 'none'} onValueChange={(v) => setJobForm({ ...jobForm, assigned_hod_employee_id: v === 'none' ? '' : v })}>
-                  <SelectTrigger data-testid="job-hod-select"><SelectValue placeholder="Select HOD (optional for now)" /></SelectTrigger>
+                  <SelectTrigger data-testid="job-hod-select"><SelectValue placeholder="Select HOD (optional)" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">— None —</SelectItem>
-                    {employees.filter(e => ['hod', 'principal', 'director'].includes(e.role) || (e.designation || '').toLowerCase().includes('head')).map(e => (
-                      <SelectItem key={e.employee_id} value={e.employee_id}>{e.first_name} {e.last_name} ({e.designation || e.role})</SelectItem>
+                    <SelectItem value="none">— None (auto-route by department) —</SelectItem>
+                    {hodList.length === 0 ? (
+                      <SelectItem value="__empty" disabled>No HOD users found</SelectItem>
+                    ) : hodList.filter(h => h.employee_id).map(h => (
+                      <SelectItem key={h.employee_id} value={h.employee_id}>
+                        {h.name} · {h.department || 'No dept'} · {h.email}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {jobForm.assigned_hod_employee_id ? (
+                  <p className="text-[11px] text-emerald-700 mt-1">
+                    ✓ This HOD will see every application to this post in their queue, no matter what the candidate selects.
+                  </p>
+                ) : null}
               </div>
               <div className="md:col-span-2"><Label>Eligibility (norms)</Label><Textarea rows={2} value={jobForm.eligibility} onChange={(e) => setJobForm({ ...jobForm, eligibility: e.target.value })} placeholder="M.Tech / Ph.D. in CS, NET/SET preferred, as per AICTE/DTE/DBATU/MSBTE norms" data-testid="job-eligibility-input" /></div>
               <div className="md:col-span-2"><Label>Description / Notes</Label><Textarea rows={3} value={jobForm.description} onChange={(e) => setJobForm({ ...jobForm, description: e.target.value })} placeholder="Optional public-facing details" data-testid="job-description-input" /></div>
@@ -688,7 +746,6 @@ export default function Recruitment() {
               <HirePanel app={appDetail} canApprove={isSuperAdmin} onApprove={() => submitHireApprove(appDetail.application_id)} />
 
               <div className="flex flex-wrap gap-2 pt-3 border-t">
-                {appDetail.status === 'submitted' && (<Button size="sm" className="bg-amber-500 hover:bg-amber-600 text-white" onClick={() => setApplicationStatus(appDetail.application_id, 'shortlisted')}>Shortlist</Button>)}
                 {!['rejected', 'hired'].includes(appDetail.status) && (<Button size="sm" variant="outline" className="text-red-600 border-red-300" onClick={() => setApplicationStatus(appDetail.application_id, 'rejected')}>Reject</Button>)}
               </div>
               {appDetail.stage_history?.length > 0 && (
@@ -829,7 +886,7 @@ function HodScoringPanel({ app, canScore, onSubmit, onForward }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.application_id]);
 
-  if (!['shortlisted', 'hod_review', 'forwarded_to_director', 'recommended', 'approved', 'hired'].includes(app.status)) {
+  if (!['submitted', 'shortlisted', 'hod_review', 'forwarded_to_director', 'recommended', 'approved', 'hired'].includes(app.status)) {
     return null;
   }
 
@@ -886,7 +943,7 @@ function HodScoringPanel({ app, canScore, onSubmit, onForward }) {
             <Button size="sm" className="bg-violet-600 hover:bg-violet-700 text-white" onClick={() => onSubmit(form)} data-testid="hod-save-score-btn">
               <CheckCircle className="w-4 h-4 mr-1.5" /> Save Score
             </Button>
-            {(app.hod_score && ['shortlisted', 'hod_review'].includes(app.status)) && (
+            {(app.hod_score && ['submitted', 'shortlisted', 'hod_review'].includes(app.status)) && (
               <Button size="sm" className="bg-fuchsia-600 hover:bg-fuchsia-700 text-white" onClick={() => onForward(form.remark)} data-testid="hod-forward-btn">
                 Forward to Director
               </Button>
