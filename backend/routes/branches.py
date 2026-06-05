@@ -14,10 +14,17 @@ router = APIRouter()
 
 @router.get("/branches/tree")
 async def get_entity_tree(current_user: dict = Depends(get_current_user)):
-    """Return the entity hierarchy as a nested tree."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr", "branch_admin"):
+    """Return the entity hierarchy as a nested tree.
+    For branch_admin / principal / director / hr (non-super), the tree is scoped
+    to their own entity + descendants so an Institute Admin only sees their institute
+    and its branches."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "branch_admin", "principal", "director"):
         raise HTTPException(status_code=403, detail="Not authorized")
-    all_entities = await db.entities.find({"is_active": {"$ne": False}}, {"_id": 0}).to_list(2000)
+    query: Dict[str, Any] = {"is_active": {"$ne": False}}
+    if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
+        allowed = await _get_descendant_ids(current_user["entity_id"])
+        query["entity_id"] = {"$in": allowed}
+    all_entities = await db.entities.find(query, {"_id": 0}).to_list(2000)
     by_id = {e["entity_id"]: {**e, "children": []} for e in all_entities}
     roots: List[Dict] = []
     for e in by_id.values():
@@ -52,14 +59,26 @@ async def consolidated_dashboard(
     current_user: dict = Depends(get_current_user)
 ):
     """Return KPIs aggregated across the selected entity AND all its descendants,
-    plus per-branch breakdown for drill-down. Used by the Trust-level dashboard."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr"):
-        raise HTTPException(status_code=403, detail="HR / Admin / Super Admin only")
+    plus per-branch breakdown for drill-down. Used by the Trust-level dashboard.
 
-    if entity_id:
+    Institute Admin (branch_admin) sees a roll-up locked to their own subtree only.
+    """
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "hr", "branch_admin", "principal", "director"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    # Branch/Institute admins are auto-scoped to their own subtree, regardless of `entity_id` query param.
+    if role != "super_admin" and current_user.get("entity_id"):
+        own = current_user["entity_id"]
+        own_subtree = await _get_descendant_ids(own)
+        if entity_id and entity_id not in own_subtree:
+            raise HTTPException(status_code=403, detail="That entity is outside your scope")
+        entity_id = entity_id or own
+        in_scope = await _get_descendant_ids(entity_id)
+    elif entity_id:
         in_scope = await _get_descendant_ids(entity_id)
     else:
-        # All entities
+        # All entities (super_admin only path)
         all_e = await db.entities.find({"is_active": {"$ne": False}}, {"_id": 0, "entity_id": 1}).to_list(2000)
         in_scope = [e["entity_id"] for e in all_e]
     in_scope_set = {"$in": in_scope}
@@ -209,6 +228,59 @@ from auth import hash_password
 from config import LEAVE_TYPES
 
 
+@router.post("/branches/reset-institute-admin-password")
+async def reset_institute_admin_password(request: Request, current_user: dict = Depends(get_current_user)):
+    """Generate a fresh temp password for an Institute Admin and return it once.
+
+    Body: { "entity_id": "...", "user_id"?: "..." }
+      - If user_id is omitted, picks the (or first) branch_admin user whose entity_id matches.
+      - If a custom password is desired, pass "password": "..." (otherwise auto-generated).
+    Super Admin only.
+    """
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    body = await request.json() if request.headers.get("content-length") else {}
+    entity_id = (body.get("entity_id") or "").strip()
+    user_id = (body.get("user_id") or "").strip()
+    if not entity_id and not user_id:
+        raise HTTPException(status_code=400, detail="entity_id or user_id is required")
+
+    if user_id:
+        user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    else:
+        user_doc = await db.users.find_one(
+            {"entity_id": entity_id, "role": "branch_admin"}, {"_id": 0}
+        )
+    if not user_doc:
+        raise HTTPException(status_code=404, detail="No Institute Admin found for this entity")
+
+    def _gen_pw():
+        import string as _s
+        alpha = _s.ascii_letters + _s.digits
+        return "Inst@" + "".join(secrets.choice(alpha) for _ in range(8))
+    new_password = body.get("password") or _gen_pw()
+    await db.users.update_one(
+        {"user_id": user_doc["user_id"]},
+        {"$set": {
+            "password_hash": hash_password(new_password),
+            "must_change_password": True,
+            "is_active": True,
+            "is_approved": True,
+            "approval_status": "approved",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }}
+    )
+    await log_audit(current_user, "reset_password", "user", user_doc["user_id"],
+                    f"Reset Institute Admin password for {user_doc.get('email','')}")
+    return {
+        "user_id": user_doc["user_id"],
+        "email": user_doc["email"],
+        "name": user_doc.get("name", ""),
+        "entity_id": user_doc.get("entity_id", ""),
+        "temp_password": new_password,
+    }
+
+
 @router.post("/branches/institute-with-branches")
 async def create_institute_with_branches(request: Request, current_user: dict = Depends(get_current_user)):
     """One-shot wizard: create an Institute, its branches, AND an Institute Admin user — atomically.
@@ -327,7 +399,12 @@ async def create_institute_with_branches(request: Request, current_user: dict = 
         created_branches.append(branch_doc)
 
     # ----- Create Institute Admin user (branch_admin role, scoped to inst_id) -----
-    temp_password = admin_in.get("password") or f"Inst@{secrets.token_urlsafe(6)}"
+    # Avoid `_` and `-` in auto-generated passwords (easy to mis-type when typed by humans).
+    def _gen_pw():
+        import string as _s
+        alpha = _s.ascii_letters + _s.digits  # no symbols other than '@' below
+        return "Inst@" + "".join(secrets.choice(alpha) for _ in range(8))
+    temp_password = admin_in.get("password") or _gen_pw()
     admin_user_id = f"user_{_uu.uuid4().hex[:12]}"
     admin_doc = {
         "user_id": admin_user_id,

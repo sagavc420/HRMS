@@ -16,7 +16,7 @@ import {
 } from '../components/ui/table';
 import {
   GitBranch, Plus, ChevronRight, ChevronDown, Building2, Users, Calendar,
-  FileText, DollarSign, Loader2, RefreshCw, Sparkles, Pencil, MapPin
+  FileText, DollarSign, Loader2, RefreshCw, Sparkles, Pencil, MapPin, KeyRound
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API } from '../lib/apiBase';
@@ -238,6 +238,29 @@ export default function Branches() {
       await refresh();
     } catch (e) {
       toast.error(e.message || 'Rebuild failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // ---- Reset Institute Admin Password ----
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetResult, setResetResult] = useState(null);
+  const openResetAdmin = (node) => { setResetTarget(node); setResetResult(null); };
+  const doResetAdmin = async () => {
+    if (!resetTarget) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(API + '/api/branches/reset-institute-admin-password', {
+        method: 'POST', headers: jheaders(),
+        body: JSON.stringify({ entity_id: resetTarget.entity_id })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Reset failed');
+      setResetResult(data);
+      toast.success('Password reset. Share these credentials with the admin.');
+    } catch (e) {
+      toast.error(e.message || 'Reset failed');
     } finally {
       setSubmitting(false);
     }
@@ -481,6 +504,14 @@ export default function Branches() {
                                   onClick={(e) => { e.stopPropagation(); handleEdit(row.raw); }}
                                   data-testid={'branch-edit-' + row.entity_id}>
                             <Pencil className="h-3 w-3" />
+                          </Button>
+                        ) : null}
+                        {isSuperAdmin ? (
+                          <Button size="sm" variant="ghost" className="h-7 px-2 text-amber-600"
+                                  title="Reset Institute Admin Password"
+                                  onClick={(e) => { e.stopPropagation(); openResetAdmin(row.raw); }}
+                                  data-testid={'branch-reset-admin-' + row.entity_id}>
+                            <KeyRound className="h-3 w-3" />
                           </Button>
                         ) : null}
                       </span>
@@ -802,6 +833,50 @@ export default function Branches() {
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Reset Institute Admin Password */}
+      <Dialog open={!!resetTarget} onOpenChange={(o) => { if (!o) { setResetTarget(null); setResetResult(null); } }}>
+        <DialogContent className="max-w-md" data-testid="branches-reset-admin-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><KeyRound className="h-5 w-5 text-amber-600" /> Reset Institute Admin Password</DialogTitle>
+            <DialogDescription>
+              Generate a fresh temporary password for the Institute Admin of <strong>{resetTarget?.name}</strong>. The admin's old password will stop working immediately.
+            </DialogDescription>
+          </DialogHeader>
+          {!resetResult ? (
+            <div className="text-sm text-slate-600 dark:text-slate-300">
+              We'll create a fresh password and show it on the next screen. Use this when:
+              <ul className="list-disc pl-5 mt-1 space-y-0.5">
+                <li>The admin forgot their password</li>
+                <li>The temp password from the wizard was lost</li>
+                <li>You're rotating credentials</li>
+              </ul>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950 dark:border-amber-900 p-3 text-sm space-y-1" data-testid="reset-admin-result">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="text-slate-500">Email</div>
+                <div className="col-span-2 font-mono break-all">{resetResult.email}</div>
+                <div className="text-slate-500">Password</div>
+                <div className="col-span-2 font-mono select-all font-bold" data-testid="reset-admin-password">{resetResult.temp_password}</div>
+              </div>
+              <Button size="sm" variant="outline" className="mt-2" onClick={() => {
+                navigator.clipboard?.writeText(`Email: ${resetResult.email}\nPassword: ${resetResult.temp_password}\nLogin: ${window.location.origin}/login`);
+                toast.success('Copied to clipboard');
+              }} data-testid="reset-admin-copy">Copy credentials</Button>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => { setResetTarget(null); setResetResult(null); }}>Close</Button>
+            {!resetResult ? (
+              <Button onClick={doResetAdmin} disabled={submitting} data-testid="reset-admin-confirm">
+                {submitting ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <KeyRound className="h-4 w-4 mr-1" />}
+                Generate New Password
+              </Button>
+            ) : null}
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
