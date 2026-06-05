@@ -248,11 +248,25 @@ async def reset_institute_admin_password(request: Request, current_user: dict = 
     if user_id:
         user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
     else:
+        # Look for a branch_admin directly on this entity. If not found, walk up the
+        # ancestor chain — clicking a sub-branch should reset the closest institute admin.
         user_doc = await db.users.find_one(
             {"entity_id": entity_id, "role": "branch_admin"}, {"_id": 0}
         )
+        if not user_doc:
+            entity = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0, "ancestors": 1})
+            if entity:
+                ancestors = entity.get("ancestors") or []
+                # Iterate nearest ancestor first
+                for anc_id in reversed(ancestors):
+                    user_doc = await db.users.find_one(
+                        {"entity_id": anc_id, "role": "branch_admin"}, {"_id": 0}
+                    )
+                    if user_doc:
+                        entity_id = anc_id  # for the audit message clarity
+                        break
     if not user_doc:
-        raise HTTPException(status_code=404, detail="No Institute Admin found for this entity")
+        raise HTTPException(status_code=404, detail="No Institute Admin (branch_admin role) found for this entity or any parent. Make sure the institute was created via the 'Create Institute' wizard, or assign a branch_admin user manually in Admin Panel → Directory.")
 
     def _gen_pw():
         import string as _s
