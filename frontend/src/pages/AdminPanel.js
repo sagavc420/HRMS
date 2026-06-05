@@ -9,6 +9,7 @@ import { Badge } from '../components/ui/badge';
 import { Textarea } from '../components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { CorrectionRequestsAdmin } from '../components/CorrectionRequestsAdmin';
+import MasterDirectory from '../components/MasterDirectory';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
@@ -1041,11 +1042,14 @@ export default function AdminPanel() {
         </p>
       </div>
 
-      <Tabs defaultValue="users" className="w-full">
+      <Tabs defaultValue="directory" className="w-full">
         <div className="overflow-x-auto">
-        <TabsList className="grid w-full min-w-[600px] md:min-w-0 grid-cols-6">
+        <TabsList className="grid w-full min-w-[700px] md:min-w-0 grid-cols-7">
+          <TabsTrigger value="directory" data-testid="tab-directory" className="flex items-center gap-1.5">
+            <Users className="w-4 h-4" /> Directory
+          </TabsTrigger>
           <TabsTrigger value="users" data-testid="tab-users" className="flex items-center gap-1.5">
-            <Users className="w-4 h-4" /> Users
+            <ShieldCheck className="w-4 h-4" /> Users
           </TabsTrigger>
           <TabsTrigger value="face" data-testid="tab-face" className="flex items-center gap-1.5">
             <Camera className="w-4 h-4" /> Face ID
@@ -1065,6 +1069,7 @@ export default function AdminPanel() {
         </TabsList>
         </div>
 
+        <TabsContent value="directory" className="mt-6"><MasterDirectory /></TabsContent>
         <TabsContent value="users" className="mt-6"><UserManagement /></TabsContent>
         <TabsContent value="face" className="mt-6"><FaceRegistrationManagement /></TabsContent>
         <TabsContent value="corrections" className="mt-6"><CorrectionRequestsAdmin isSuperAdmin={true} /></TabsContent>

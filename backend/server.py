@@ -31,6 +31,7 @@ from routes.face import router as face_router
 from routes.employee_corrections import router as employee_corrections_router
 from routes.data_integrity import router as data_integrity_router
 from routes.branches import router as branches_router
+from routes.master_directory import router as master_directory_router
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -66,6 +67,7 @@ api_router.include_router(face_router)
 api_router.include_router(employee_corrections_router)
 api_router.include_router(data_integrity_router)
 api_router.include_router(branches_router)
+api_router.include_router(master_directory_router)
 
 app.include_router(api_router)
 

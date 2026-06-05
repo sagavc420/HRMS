@@ -228,7 +228,25 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - HOD Scoring panel now activates from `submitted` status too, so the HOD can score and forward without HR pre-shortlisting.
 - **Testing**: 5/5 new pytest in `test_iter43_meta_and_routing.py` PASS (departments meta sorted+unique, hods meta scoped, case-insensitive dept matching, pinned-HOD overrides dept string, HOD can score submitted apps directly). Combined 50/50 across all recruitment iterations (35, 36, 41, 42, 43). Frontend e2e smoke verified (suggestions render on focus, HOD select shows enriched format).
 
-## Upcoming Tasks (post Iter 43)
+### Iteration 45 (Feb 2026) — Master Employee Directory (Super Admin universal CRUD)
+- **Backend** `routes/master_directory.py`:
+  - `GET /api/admin/master-directory` — cross-entity list of every employee enriched with linked user (role, custom_permissions, last_login) and entity name. Supports `search`, `entity_id`, `department`, `role`, `status` filters.
+  - `GET /api/admin/master-directory/meta` — distinct departments / designations / categories / appointment_types / roles + sorted entities tree for the bulk-edit form.
+  - `PUT /api/admin/master-directory/{employee_id}` — single-row update. Mutates the employee doc, mirrors identity to the linked user (role, name, department, entity, email, is_active) and propagates `employee_name` / `department` / `entity_id` denormalised mirrors to attendance, leaves, leave_balances, payroll, and (for hired candidates) recruitment_applications.
+  - `POST /api/admin/master-directory/bulk-update` — apply one patch to many employee_ids in one call (department, designation, role, entity, category, appointment_type, is_active) with the same propagation.
+  - `DELETE /api/admin/master-directory/{employee_id}?hard=true|false&delete_history=true|false` — soft (default) or hard delete, optionally wiping attendance/leaves/leave_balances/payroll history. Recruitment_applications and audit logs preserved for compliance.
+  - `POST /api/admin/master-directory/bulk-delete` — same as above, but for many ids in one call.
+  - Every mutation is recorded in the audit trail.
+- **Frontend** `components/MasterDirectory.js` mounted at Admin Panel → new **Directory** tab (default tab now):
+  - Single table across all institutes/branches with Name + Employee ID, Email, Entity, Dept, Designation, Role badge, Status, Edit + Delete.
+  - 5 filters: free-text search, Institute (tree-indented), Department, Role, Status (active/inactive/all).
+  - Bulk-select with action bar showing count + Bulk Edit / Bulk Delete buttons.
+  - Single-row Edit dialog with role + entity selectors and inline datalist auto-suggest for department/designation.
+  - Bulk Edit dialog with `— keep —` sentinel per field so only intentional changes are applied.
+  - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
+- **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
+
+## Upcoming Tasks (post Iter 45)
 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
