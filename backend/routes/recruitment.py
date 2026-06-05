@@ -743,6 +743,40 @@ async def rc_list_jobs(
     return jobs
 
 
+@router.delete("/recruitment/purge-all")
+async def rc_purge_all(request: Request, current_user: dict = Depends(get_current_user)):
+    """Destructive: deletes EVERY job posting + EVERY application from the database.
+    Super Admin only. Requires JSON body {"confirm":"DELETE"} as a safety check.
+    Logged in audit trail."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if (body.get("confirm") or "").strip() != "DELETE":
+        raise HTTPException(status_code=400, detail="Type DELETE in the confirmation box to proceed.")
+    jobs_before = await db.recruitment_jobs.count_documents({})
+    apps_before = await db.recruitment_applications.count_documents({})
+    res_apps = await db.recruitment_applications.delete_many({})
+    res_jobs = await db.recruitment_jobs.delete_many({})
+    # Also clear any legacy ATS positions/candidates if they exist
+    legacy_a = await db.ats_positions.delete_many({}) if "ats_positions" in await db.list_collection_names() else None
+    legacy_b = await db.ats_candidates.delete_many({}) if "ats_candidates" in await db.list_collection_names() else None
+    await log_audit(
+        current_user, "purge", "recruitment", "ALL",
+        f"Purged {res_jobs.deleted_count} jobs + {res_apps.deleted_count} applications "
+        f"(before: jobs={jobs_before}, apps={apps_before})"
+    )
+    return {
+        "deleted_jobs": res_jobs.deleted_count,
+        "deleted_applications": res_apps.deleted_count,
+        "legacy_positions_deleted": (legacy_a.deleted_count if legacy_a else 0),
+        "legacy_candidates_deleted": (legacy_b.deleted_count if legacy_b else 0),
+    }
+
+
 @router.put("/recruitment/jobs/{job_id}")
 async def rc_update_job(job_id: str, request: Request, current_user: dict = Depends(get_current_user)):
     if not _is_hr_or_admin(current_user):

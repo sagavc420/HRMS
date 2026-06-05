@@ -8,7 +8,7 @@ import { Label } from '../components/ui/label';
 import { Badge } from '../components/ui/badge';
 import { Textarea } from '../components/ui/textarea';
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from '../components/ui/dialog';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
@@ -141,6 +141,9 @@ export default function Recruitment() {
   };
   const [jobForm, setJobForm] = useState(blankForm);
   const [qrJob, setQrJob] = useState(null);
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purgeConfirm, setPurgeConfirm] = useState('');
+  const [purging, setPurging] = useState(false);
   const [appDetail, setAppDetail] = useState(null);
   const [filters, setFilters] = useState({ job_code: '', department: '', category: '', status: '' });
   const [searchTerm, setSearchTerm] = useState('');
@@ -218,6 +221,32 @@ export default function Recruitment() {
       if (res.ok) setHireQueue(await res.json());
     } catch (e) { console.error(e); }
   }, [isHRorAdmin]);
+
+  const runPurgeAll = async () => {
+    if (purgeConfirm.trim() !== 'DELETE') {
+      toast.error('Type DELETE (uppercase) to confirm');
+      return;
+    }
+    setPurging(true);
+    try {
+      const res = await fetch(`${API}/api/recruitment/purge-all`, {
+        method: 'DELETE',
+        headers: { ...headers(), 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Purge failed');
+      toast.success(`Deleted ${data.deleted_jobs} jobs and ${data.deleted_applications} applications`);
+      setPurgeOpen(false);
+      setPurgeConfirm('');
+      await Promise.all([fetchJobs(), fetchApplications(), fetchHodQueue(), fetchDirectorQueue(), fetchHireQueue()]);
+    } catch (e) {
+      toast.error(e.message || 'Purge failed');
+    } finally {
+      setPurging(false);
+    }
+  };
 
   const refreshAllQueues = useCallback(() => {
     fetchApplications();
@@ -448,9 +477,18 @@ export default function Recruitment() {
           </h1>
           <p className="text-sm text-slate-500">Post jobs, share QR/links, collect biodata, export Excel.</p>
         </div>
-        <Button className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" onClick={() => setJobDialogOpen(true)} data-testid="create-job-btn">
-          <Plus className="w-4 h-4 mr-1.5" /> New Job Posting
-        </Button>
+        <div className="flex gap-2">
+          {isSuperAdmin ? (
+            <Button variant="outline" className="text-red-700 border-red-300 hover:bg-red-50"
+                    onClick={() => { setPurgeConfirm(''); setPurgeOpen(true); }}
+                    data-testid="purge-recruitment-btn">
+              <Trash2 className="w-4 h-4 mr-1.5" /> Purge All Recruitment Data
+            </Button>
+          ) : null}
+          <Button className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" onClick={() => setJobDialogOpen(true)} data-testid="create-job-btn">
+            <Plus className="w-4 h-4 mr-1.5" /> New Job Posting
+          </Button>
+        </div>
       </div>
 
       <Tabs value={tab} onValueChange={setTab}>
@@ -699,6 +737,52 @@ export default function Recruitment() {
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Purge All Recruitment dialog (Super Admin only) */}
+      <Dialog open={purgeOpen} onOpenChange={(o) => { if (!purging) { setPurgeOpen(o); if (!o) setPurgeConfirm(''); } }}>
+        <DialogContent className="max-w-md" data-testid="purge-recruitment-dialog">
+          <DialogHeader>
+            <DialogTitle className="text-red-700 flex items-center gap-2">
+              <Trash2 className="w-5 h-5" /> Purge ALL Recruitment Data?
+            </DialogTitle>
+            <DialogDescription>
+              This will permanently delete <strong>every job posting and every application</strong>, including all resumes, HOD scores, Director reviews, and recommendation PDFs. The Recruitment module will remain available — you can post new jobs afterwards.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 mt-2">
+            <div className="rounded-md bg-red-50 border border-red-200 p-3 text-sm text-red-900">
+              <p><strong>Currently in the system:</strong></p>
+              <ul className="list-disc pl-5 mt-1">
+                <li>{jobs.length} job posting{jobs.length === 1 ? '' : 's'}</li>
+                <li>{applications.length} application{applications.length === 1 ? '' : 's'}</li>
+              </ul>
+              <p className="mt-2 font-semibold">This action cannot be undone.</p>
+            </div>
+            <div>
+              <Label className="text-xs">Type <span className="font-mono font-bold">DELETE</span> to confirm</Label>
+              <Input
+                value={purgeConfirm}
+                onChange={(e) => setPurgeConfirm(e.target.value)}
+                placeholder="DELETE"
+                data-testid="purge-confirm-input"
+                autoFocus
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => { setPurgeOpen(false); setPurgeConfirm(''); }} disabled={purging}>Cancel</Button>
+            <Button
+              variant="destructive"
+              onClick={runPurgeAll}
+              disabled={purging || purgeConfirm.trim() !== 'DELETE'}
+              data-testid="purge-confirm-btn"
+            >
+              {purging ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Trash2 className="w-4 h-4 mr-1.5" />}
+              Purge Everything
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
