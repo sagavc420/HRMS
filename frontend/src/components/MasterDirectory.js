@@ -450,7 +450,7 @@ export default function MasterDirectory() {
         <DialogContent className="max-w-lg" data-testid="md-bulk-dialog">
           <DialogHeader>
             <DialogTitle>Bulk Edit ({selected.size} employees)</DialogTitle>
-            <DialogDescription>Leave fields as "— keep —" to skip. Selected changes apply to every row.</DialogDescription>
+            <DialogDescription>Leave fields as &ldquo;— keep —&rdquo; to skip. Selected changes apply to every row.</DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3">
             <div>
