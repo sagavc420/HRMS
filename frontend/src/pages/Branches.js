@@ -16,7 +16,7 @@ import {
 } from '../components/ui/table';
 import {
   GitBranch, Plus, ChevronRight, ChevronDown, Building2, Users, Calendar,
-  FileText, DollarSign, Loader2, RefreshCw, Sparkles, Pencil, MapPin, KeyRound
+  FileText, DollarSign, Loader2, RefreshCw, Sparkles, Pencil, MapPin, KeyRound, Wand2
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API } from '../lib/apiBase';
@@ -240,6 +240,33 @@ export default function Branches() {
       toast.error(e.message || 'Rebuild failed');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const inheritSettings = async (node) => {
+    if (!node?.entity_id) return;
+    const ok = window.confirm(
+      `Inherit Leave Policies, Approval Hierarchies and Geo-Fence config for "${node.name}" from its parent?\n\n` +
+      `Existing settings on this branch will be kept — only missing ones will be copied.`
+    );
+    if (!ok) return;
+    try {
+      const res = await fetch(API + '/api/branches/' + node.entity_id + '/inherit-settings', {
+        method: 'POST', headers: jheaders(),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Inherit failed');
+      if (!data.source_entity_id) {
+        toast.message('No ancestor has settings to inherit yet.');
+        return;
+      }
+      const bits = [];
+      if (data.leave_policies) bits.push(data.leave_policies + ' leave polic' + (data.leave_policies === 1 ? 'y' : 'ies'));
+      if (data.approval_hierarchies) bits.push(data.approval_hierarchies + ' approval hierarch' + (data.approval_hierarchies === 1 ? 'y' : 'ies'));
+      if (data.geofence_config) bits.push('geo-fence config');
+      toast.success(bits.length ? 'Inherited ' + bits.join(', ') : 'Already in sync — nothing to copy.');
+    } catch (e) {
+      toast.error(e.message || 'Inherit failed');
     }
   };
 
@@ -512,6 +539,14 @@ export default function Branches() {
                                   onClick={(e) => { e.stopPropagation(); openResetAdmin(row.raw); }}
                                   data-testid={'branch-reset-admin-' + row.entity_id}>
                             <KeyRound className="h-3 w-3" />
+                          </Button>
+                        ) : null}
+                        {canEdit && row.raw.parent_entity_id ? (
+                          <Button size="sm" variant="ghost" className="h-7 px-2 text-blue-600"
+                                  title="Inherit settings (leave policies, approval hierarchies, geo-fence) from parent"
+                                  onClick={(e) => { e.stopPropagation(); inheritSettings(row.raw); }}
+                                  data-testid={'branch-inherit-' + row.entity_id}>
+                            <Wand2 className="h-3 w-3" />
                           </Button>
                         ) : null}
                       </span>

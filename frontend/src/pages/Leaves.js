@@ -1022,6 +1022,21 @@ export default function Leaves() {
                       </SelectContent>
                     </Select>
                   )}
+                  {employees.length > 0 && (
+                    <Select value={employeeFilter} onValueChange={setEmployeeFilter}>
+                      <SelectTrigger className="w-[200px]" data-testid="analytics-employee-filter"><SelectValue placeholder="All Staff" /></SelectTrigger>
+                      <SelectContent className="max-h-72">
+                        <SelectItem value="all">All Staff</SelectItem>
+                        {employees
+                          .filter(e => departmentFilter === 'all' || e.department === departmentFilter)
+                          .map(e => (
+                            <SelectItem key={e.employee_id} value={e.employee_id}>
+                              {e.full_name || e.name} {e.employee_id ? `(${e.employee_id})` : ''}
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                  )}
                   <div className="flex gap-1">
                     <Button size="sm" variant="outline" onClick={() => {
                       const today = new Date();
@@ -1050,6 +1065,18 @@ export default function Leaves() {
                 <p className="text-sm text-slate-400 py-6 text-center">No leave records match the selected filters.</p>
               ) : (
                 <div className="space-y-6">
+                  {employeeFilter !== 'all' && (
+                    <div className="rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950 p-2 text-xs text-blue-900 dark:text-blue-100 flex items-center justify-between" data-testid="analytics-staff-banner">
+                      <span>
+                        Showing analytics for{' '}
+                        <strong>{(() => {
+                          const e = employees.find(x => x.employee_id === employeeFilter);
+                          return e ? `${e.full_name || e.name} (${e.employee_id})` : employeeFilter;
+                        })()}</strong>
+                      </span>
+                      <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => setEmployeeFilter('all')} data-testid="analytics-clear-staff">Clear</Button>
+                    </div>
+                  )}
                   {/* KPI cards */}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                     <Card><CardContent className="p-4"><p className="text-xs text-slate-500">Total Requests</p><p className="text-2xl font-bold text-slate-900 dark:text-white">{analytics.total}</p></CardContent></Card>

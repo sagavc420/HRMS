@@ -477,6 +477,7 @@ async def leave_analytics(
     end_date: Optional[str] = None,
     entity_id: Optional[str] = None,
     department: Optional[str] = None,
+    employee_id: Optional[str] = None,
     current_user: dict = Depends(require_permission("leaves.view"))
 ):
     """Leave analytics — counts, breakdowns by department / leave type / month.
@@ -513,6 +514,21 @@ async def leave_analytics(
     if start_date and end_date:
         query["start_date"] = {"$lte": end_date}
         query["end_date"] = {"$gte": start_date}
+
+    # Per-staff filter — narrows to a single employee (must still satisfy role scope above)
+    if employee_id:
+        if "employee_id" in query and isinstance(query["employee_id"], dict):
+            allowed_ids = set(query["employee_id"].get("$in", []))
+            if employee_id in allowed_ids:
+                query["employee_id"] = employee_id
+            else:
+                # requested employee outside scope — return empty
+                return {"total": 0, "approved_days": 0, "by_status": {}, "by_type": {}, "by_department": [], "by_month": []}
+        elif "employee_id" in query and isinstance(query["employee_id"], str):
+            if query["employee_id"] != employee_id:
+                return {"total": 0, "approved_days": 0, "by_status": {}, "by_type": {}, "by_department": [], "by_month": []}
+        else:
+            query["employee_id"] = employee_id
 
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(10000)
 

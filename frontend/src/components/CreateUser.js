@@ -84,7 +84,7 @@ export default function CreateUser() {
     role: 'employee', entity_id: '', department: '', designation: '',
     category: 'Teaching', appointment_type: 'Permanent',
     password: genPassword(),
-    permissions: new Set(ROLE_PRESETS.employee),
+    permissions: [...ROLE_PRESETS.employee],
   });
 
   const fetchMeta = useCallback(async () => {
@@ -105,14 +105,14 @@ export default function CreateUser() {
   useEffect(() => { fetchMeta(); }, [fetchMeta]);
 
   const togglePerm = (code) => {
-    const next = new Set(form.permissions);
-    if (next.has(code)) next.delete(code); else next.add(code);
+    const has = form.permissions.includes(code);
+    const next = has ? form.permissions.filter((p) => p !== code) : [...form.permissions, code];
     setForm({ ...form, permissions: next });
   };
 
   const toggleModule = (perms, on) => {
-    const next = new Set(form.permissions);
-    perms.forEach((p) => { if (on) next.add(p); else next.delete(p); });
+    const base = form.permissions.filter((p) => !perms.includes(p));
+    const next = on ? [...base, ...perms] : base;
     setForm({ ...form, permissions: next });
   };
 
@@ -139,7 +139,7 @@ export default function CreateUser() {
         designation: form.designation || undefined,
         category: form.category || undefined,
         appointment_type: form.appointment_type || undefined,
-        custom_permissions: Array.from(form.permissions),
+        custom_permissions: [...form.permissions],
         create_employee_record: true,
       };
       const res = await fetch(`${API}/api/admin/create-user`, {
@@ -163,7 +163,7 @@ export default function CreateUser() {
       role: 'employee', entity_id: '', department: '', designation: '',
       category: 'Teaching', appointment_type: 'Permanent',
       password: genPassword(),
-      permissions: new Set(ROLE_PRESETS.employee),
+      permissions: [...ROLE_PRESETS.employee],
     });
   };
 
@@ -212,7 +212,7 @@ export default function CreateUser() {
                 <div><Label>Phone</Label><Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} data-testid="cu-phone" /></div>
                 <div>
                   <Label>Role *</Label>
-                  <Select value={form.role} onValueChange={(role) => setForm((f) => ({ ...f, role, permissions: new Set(ROLE_PRESETS[role] || []) }))}>
+                  <Select value={form.role} onValueChange={(role) => setForm((f) => ({ ...f, role, permissions: [...(ROLE_PRESETS[role] || [])] }))}>
                     <SelectTrigger data-testid="cu-role"><SelectValue /></SelectTrigger>
                     <SelectContent>{ROLE_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
                   </Select>
@@ -266,18 +266,18 @@ export default function CreateUser() {
                 <div className="flex items-center justify-between mb-2">
                   <div>
                     <Label className="text-sm font-semibold">Module Access</Label>
-                    <p className="text-xs text-slate-500">Selected permissions ({form.permissions.size}). Picking a role pre-fills sensible defaults.</p>
+                    <p className="text-xs text-slate-500">Selected permissions ({form.permissions.length}). Picking a role pre-fills sensible defaults.</p>
                   </div>
                   <div className="flex gap-2">
-                    <Button size="sm" variant="outline" onClick={() => setForm((f) => ({ ...f, permissions: new Set() }))} data-testid="cu-clear-perms">
+                    <Button size="sm" variant="outline" onClick={() => setForm((f) => ({ ...f, permissions: [] }))} data-testid="cu-clear-perms">
                       <X className="h-3.5 w-3.5 mr-1" /> Clear all
                     </Button>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {MODULES.map((m) => {
-                    const allOn = m.perms.every((p) => form.permissions.has(p));
-                    const someOn = m.perms.some((p) => form.permissions.has(p));
+                    const allOn = m.perms.every((p) => form.permissions.includes(p));
+                    const someOn = m.perms.some((p) => form.permissions.includes(p));
                     return (
                       <div key={m.key} className={'rounded-md border p-2 ' + (allOn ? 'bg-blue-50 dark:bg-blue-950 border-blue-200' : someOn ? 'bg-amber-50 dark:bg-amber-950 border-amber-200' : 'bg-slate-50 dark:bg-slate-900')} data-testid={`cu-module-${m.key}`}>
                         <div className="flex items-center justify-between mb-1">
@@ -287,7 +287,7 @@ export default function CreateUser() {
                         <div className="grid grid-cols-2 gap-1">
                           {m.perms.map((p) => (
                             <label key={p} className="flex items-center gap-1.5 text-xs cursor-pointer">
-                              <Checkbox checked={form.permissions.has(p)} onCheckedChange={() => togglePerm(p)} data-testid={`cu-perm-${p}`} />
+                              <Checkbox checked={form.permissions.includes(p)} onCheckedChange={() => togglePerm(p)} data-testid={`cu-perm-${p}`} />
                               <span className="text-slate-600 dark:text-slate-300">{p.split('.').slice(1).join('.')}</span>
                             </label>
                           ))}

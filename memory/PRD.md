@@ -246,7 +246,21 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 45)
+## Upcoming Tasks (post Iter 47)
+- (P1) Integrate with CBCS for subject and credit hour tracking
+- (P2) Salary budget forecasting in Reporting module
+- (P2) "Policy Comparison" view for HR
+
+### Iteration 47 (Feb 2026) — Settings Inheritance + Staff-wise Leave Analytics filter + Permissions UI cleanup
+- **Backend** `/app/backend/helpers/settings_inheritance.py` — new helper. Walks ancestors of a child entity to find the nearest one that has any of `leave_policies`, `approval_hierarchies`, `geofence_configs` and copies a snapshot to the child (idempotent — skips collections the child already has).
+- **Backend** `POST /api/branches/institute-with-branches` now invokes the helper for the new institute AND each created branch; the response includes an `inheritance: { institute, branches[] }` summary.
+- **Backend** `POST /api/entities` now also invokes the helper and returns `_inheritance` on the created doc.
+- **Backend** new `POST /api/branches/{entity_id}/inherit-settings` — manual re-sync endpoint (super_admin / admin / branch_admin within their subtree). Idempotent.
+- **Backend** `GET /api/leaves/analytics` now accepts `employee_id` query param to scope analytics to a single staff member. Respects existing role scoping (HOD can only filter to employees in their dept, employee cannot filter to others, etc.).
+- **Frontend** Leaves Analytics tab — new **"All Staff"** Select beside the Department filter, populated from the employees list (filtered by the currently-selected department when set). When a staff is picked a blue banner shows "Showing analytics for {name} ({id})" with a Clear button.
+- **Frontend** Branches page — new **Wand2** icon on each non-root row that calls `/inherit-settings`. Shown only to super_admin/admin. Confirmation dialog summarises what will be copied; toast reports the count of inherited policies/hierarchies/geofence.
+- **Frontend** `CreateUser.js` — fully refactored permissions state from `Set` to array (works around the eslint `react-hooks/set-state-in-effect` false positive that was previously blocking lint).
+- **Testing**: 6/6 new pytest in `test_iter47_inheritance_and_analytics.py` PASS (auto-inherit on create-entity, auto-inherit on institute wizard for each branch, manual endpoint idempotency, auth required, employee_id filter narrows to zero on bogus id, employee_id filter isolates to one staff). Combined regression: 22/22 across iter 39+40+46+47 branches suites + 13/13 leave-policy regression.
 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)

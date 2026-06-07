@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from auth import get_current_user
 from helpers.audit import log_audit
 from helpers.entity_tree import get_descendant_entity_ids as _get_descendant_ids
+from helpers.settings_inheritance import inherit_settings_for_entity
 from database import db
 
 router = APIRouter()
@@ -295,6 +296,35 @@ async def reset_institute_admin_password(request: Request, current_user: dict = 
     }
 
 
+@router.post("/branches/{entity_id}/inherit-settings")
+async def inherit_settings(entity_id: str, current_user: dict = Depends(get_current_user)):
+    """Manually inherit leave policies, approval hierarchies and geofence config
+    from the nearest configured ancestor. Skips items the child already has.
+    Useful for entities created before inheritance was wired in, or to top-up
+    after a new policy is added at the parent level.
+    Super Admin or branch_admin (within their subtree) only."""
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin"):
+        # branch_admin only within their subtree
+        if role == "branch_admin" and current_user.get("entity_id"):
+            allowed = await _get_descendant_ids(current_user["entity_id"])
+            if entity_id not in allowed:
+                raise HTTPException(status_code=403, detail="Out of scope")
+        else:
+            raise HTTPException(status_code=403, detail="Not authorized")
+    entity = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0})
+    if not entity:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    summary = await inherit_settings_for_entity(entity, created_by=current_user.get("user_id"))
+    await log_audit(current_user, "inherit_settings", "entity", entity_id,
+                    f"Inherited from {summary.get('source_entity_id')}: "
+                    f"{summary.get('leave_policies')} policies, "
+                    f"{summary.get('approval_hierarchies')} hierarchies, "
+                    f"geofence={summary.get('geofence_config')}")
+    return summary
+
+
+
 @router.post("/branches/institute-with-branches")
 async def create_institute_with_branches(request: Request, current_user: dict = Depends(get_current_user)):
     """One-shot wizard: create an Institute, its branches, AND an Institute Admin user — atomically.
@@ -379,6 +409,9 @@ async def create_institute_with_branches(request: Request, current_user: dict = 
     await db.entities.insert_one(inst_doc)
     inst_doc.pop("_id", None)
 
+    # Inherit settings (leave policies, approval hierarchies, geofence) from nearest ancestor (e.g. Trust)
+    inst_inheritance = await inherit_settings_for_entity(inst_doc, created_by=current_user.get("user_id"))
+
     # ----- Build branches -----
     created_branches: List[Dict[str, Any]] = []
     seen_codes = set([code])
@@ -410,6 +443,9 @@ async def create_institute_with_branches(request: Request, current_user: dict = 
         }
         await db.entities.insert_one(branch_doc)
         branch_doc.pop("_id", None)
+        # Inherit settings from the institute we just created (or nearest ancestor that has settings)
+        branch_inheritance = await inherit_settings_for_entity(branch_doc, created_by=current_user.get("user_id"))
+        branch_doc["_inheritance"] = branch_inheritance
         created_branches.append(branch_doc)
 
     # ----- Create Institute Admin user (branch_admin role, scoped to inst_id) -----
@@ -481,6 +517,10 @@ async def create_institute_with_branches(request: Request, current_user: dict = 
     return {
         "institute": inst_doc,
         "branches": created_branches,
+        "inheritance": {
+            "institute": inst_inheritance,
+            "branches": [b.get("_inheritance") for b in created_branches],
+        },
         "admin": {
             "user_id": admin_user_id,
             "employee_id": employee_id,

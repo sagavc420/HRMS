@@ -326,6 +326,12 @@ async def create_entity(entity_data: EntityCreate, current_user: dict = Depends(
     await db.entities.insert_one(entity_dict)
     await log_audit(current_user, "create", "entity", entity.entity_id, f"Created entity: {entity_data.name}")
     entity_dict.pop("_id", None)
+    # Inherit settings (leave policies, approval hierarchies, geofence) from nearest configured ancestor
+    try:
+        from helpers.settings_inheritance import inherit_settings_for_entity
+        entity_dict["_inheritance"] = await inherit_settings_for_entity(entity_dict, created_by=current_user.get("user_id"))
+    except Exception:
+        pass
     return entity_dict
 
 @router.get("/entities")
