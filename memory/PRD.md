@@ -246,10 +246,21 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 48)
+## Upcoming Tasks (post Iter 49)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) "Policy Comparison" view for HR
+
+### Iteration 49 (Feb 2026) — Cross-Institute viewer (Chairman / Trustee / Auditor) provisionable from UI
+- **Backend** `routes/branches.py` — `/branches/tree` and `/branches/consolidated-dashboard` no longer hard-block non-system roles; they now also accept any user whose `permissions` set contains `branches.view`. Lets a Chairman / Trustee with the granted permission see the institute tree + roll-up dashboard.
+- **Backend** No DB schema change. Any user with `entity_id = ""` and role != `super_admin` already bypasses the per-entity scoping in every list endpoint (employees, attendance, leaves, payroll, recruitment, branches/tree). The wiring was already there — Iter 49 just surfaces it in the UI and removes the role-name hard-block on branches endpoints.
+- **Frontend** `components/CreateUser.js` adds:
+  - New Role-Select option `"+ Custom role… (e.g. Chairman, Trustee, Auditor)"`. Picking it reveals a free-text role-name input. The role string is normalised (lowercase + underscores) before posting to `/admin/create-user`.
+  - New **Cross-Institute Access** toggle (purple-bordered card with explainer text). When ON, `entity_id` is forced to `null` and the Institute/Branch Select is disabled — the resulting user sees data from every institute in the system. Choosing the custom role auto-flips this toggle on (sensible default).
+  - New `VIEW_ONLY_PRESET` (Employees / Attendance / Leaves / Payroll / Reports / Branches / Performance / Recruitment / Notices / L&D / Audit + their salary view) pre-checks the read-only permission set when "+ Custom role…" is picked.
+  - `create_employee_record` is force-set to `false` when Cross-Institute Access is on (Chairman / Trustee are not staff so no Employee row / leave balances are seeded).
+- **Frontend** `components/Layout.js` — sidebar nav items now ALSO appear when the user has the relevant `.view` permission (in addition to the previous role-name allow-lists). Examples: a chairman with `branches.view` sees the Branches item; with `audit.view` sees the Audit Trail item; with `recruitment.view` sees the Recruitment item.
+- **Testing**: 6/6 new pytest in `test_iter49_cross_institute_viewer.py` PASS (chairman can log in with custom role, sees ALL employees across all institutes, can view branches tree once `branches.view` is granted, cannot create employees or delete payroll, can view leave analytics globally). Combined regression: 35/35 across iter 39+40+45+47+48+49 suites.
 
 ### Iteration 48 (Feb 2026) — Master Directory Add + extra filters + Institute Admin can add branches
 - **Backend** `POST /api/admin/master-directory` (super_admin) — creates Employee + linked User atomically, seeds leave balances, returns `temp_password`. 409 on duplicate email, 400 on missing email/name.

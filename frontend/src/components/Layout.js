@@ -23,7 +23,10 @@ import BirthdayNotification from './BirthdayNotification';
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
-const getNavItems = (userRole) => {
+const getNavItems = (userRole, userPerms = []) => {
+  const perms = new Set(userPerms || []);
+  const has = (p) => perms.has(p);
+  const isRole = (...roles) => roles.includes(userRole);
   const baseItems = [
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/employees', label: 'Employees', icon: Users },
@@ -35,40 +38,42 @@ const getNavItems = (userRole) => {
     { path: '/notices', label: 'Notices', icon: Megaphone },
     { path: '/learning-development', label: 'L&D', icon: BookOpen },
   ];
-  
-  // Reports for non-employee roles (HR, HOD, Principal, Admin, Finance)
-  if (!['employee'].includes(userRole)) {
+
+  // Reports for non-employee roles (HR, HOD, Principal, Admin, Finance) OR users with reports.view permission
+  if (!isRole('employee') || has('reports.view')) {
     baseItems.push({ path: '/reports', label: 'Reports', icon: BarChart3 });
   }
-  
-  // Add user/role management for HR and above
-  if (['super_admin', 'admin', 'hr', 'finance'].includes(userRole)) {
+
+  // User management for HR and above OR users.view permission
+  if (isRole('super_admin', 'admin', 'hr', 'finance') || has('users.view')) {
     baseItems.push({ path: '/users', label: 'Users', icon: UserCog });
   }
-  
+
   // Leave Policy for HR and Super Admin
-  if (['super_admin', 'admin', 'hr'].includes(userRole)) {
+  if (isRole('super_admin', 'admin', 'hr') || has('leave_policy.view')) {
     baseItems.push({ path: '/leave-policy', label: 'Leave Policy', icon: Shield });
   }
-  
-  // Recruitment for HR, HOD, Principal, Admin
-  if (['super_admin', 'admin', 'hr', 'hod', 'principal'].includes(userRole)) {
+
+  // Recruitment for HR, HOD, Principal, Admin OR recruitment.view permission
+  if (isRole('super_admin', 'admin', 'hr', 'hod', 'principal') || has('recruitment.view')) {
     baseItems.push({ path: '/recruitment', label: 'Recruitment', icon: UserPlus });
   }
-  
-  // AI Report for HR, Admin, Super Admin, Principal
-  if (['super_admin', 'admin', 'hr', 'principal'].includes(userRole)) {
+
+  // AI Report
+  if (isRole('super_admin', 'admin', 'hr', 'principal') || has('ai_report.view')) {
     baseItems.push({ path: '/ai-report', label: 'AI Report', icon: BarChart3 });
   }
-  
-  // Audit Trail for Super Admin, Admin, HR
-  if (['super_admin', 'admin', 'hr'].includes(userRole)) {
+
+  // Audit Trail + Data Integrity
+  if (isRole('super_admin', 'admin', 'hr') || has('audit.view')) {
     baseItems.push({ path: '/audit-trail', label: 'Audit Trail', icon: ClipboardList });
+  }
+  if (isRole('super_admin', 'admin', 'hr') || has('data_integrity.view')) {
     baseItems.push({ path: '/data-integrity', label: 'Data Integrity', icon: ShieldAlert });
   }
-  
-  // Salary Revisions for Finance, HR, Principal, Admin, Super Admin
-  if (['super_admin', 'admin', 'hr', 'finance', 'principal'].includes(userRole)) {
+
+  // Salary Revisions
+  if (isRole('super_admin', 'admin', 'hr', 'finance', 'principal') || has('salary_revision.view')) {
     baseItems.push({ path: '/salary-revisions', label: 'Salary Revisions', icon: TrendingUp });
   }
 
@@ -76,10 +81,10 @@ const getNavItems = (userRole) => {
   if (userRole === 'super_admin') {
     baseItems.push({ path: '/admin-panel', label: 'Admin Panel', icon: Shield });
     baseItems.push({ path: '/branches', label: 'Branches', icon: GitBranch });
-  } else if (['admin', 'hr', 'branch_admin'].includes(userRole)) {
+  } else if (isRole('admin', 'hr', 'branch_admin') || has('branches.view')) {
     baseItems.push({ path: '/branches', label: 'Branches', icon: GitBranch });
   }
-  
+
   // Add role management for super_admin only
   if (userRole === 'super_admin') {
     baseItems.push({ path: '/roles', label: 'Roles', icon: Shield });
@@ -287,7 +292,7 @@ export default function Layout() {
 
           {/* Navigation */}
           <nav className="flex-1 overflow-y-auto py-4 custom-scrollbar">
-            {getNavItems(user?.role).map(item => (
+            {getNavItems(user?.role, user?.permissions).map(item => (
               <NavLink
                 key={item.path}
                 to={item.path}

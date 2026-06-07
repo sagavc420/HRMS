@@ -64,6 +64,24 @@ const ROLE_OPTIONS = [
   { value: 'finance',      label: 'Finance — payroll only' },
   { value: 'branch_admin', label: 'Institute / Branch Admin' },
   { value: 'admin',        label: 'Admin (entity)' },
+  { value: '__custom__',   label: '+ Custom role… (e.g. Chairman, Trustee, Auditor)' },
+];
+
+// Read-only view preset (Dashboard + Employees + Attendance + Leaves + Payroll + Reports + Branches + Performance + Recruitment + Notices)
+const VIEW_ONLY_PRESET = [
+  'employees.view', 'employees.view_salary',
+  'attendance.view',
+  'leaves.view', 'leaves.view_all',
+  'payroll.view', 'payroll.view_all',
+  'reports.view', 'reports.export', 'ai_report.view',
+  'branches.view',
+  'performance.view',
+  'recruitment.view',
+  'documents.view_all',
+  'notices.view',
+  'lnd.view',
+  'audit.view',
+  'settings.view',
 ];
 
 function genPassword() {
@@ -81,7 +99,8 @@ export default function CreateUser() {
 
   const [form, setForm] = useState({
     name: '', email: '', phone: '',
-    role: 'employee', entity_id: '', department: '', designation: '',
+    role: 'employee', custom_role: '', cross_entity: false,
+    entity_id: '', department: '', designation: '',
     category: 'Teaching', appointment_type: 'Permanent',
     password: genPassword(),
     permissions: [...ROLE_PRESETS.employee],
@@ -121,6 +140,7 @@ export default function CreateUser() {
     if (!form.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) return 'Valid email is required';
     if (!form.password || form.password.length < 6) return 'Password must be at least 6 characters';
     if (!form.role) return 'Role is required';
+    if (form.role === '__custom__' && !form.custom_role.trim()) return 'Custom role name is required';
     return null;
   };
 
@@ -129,25 +149,30 @@ export default function CreateUser() {
     if (err) { toast.error(err); return; }
     setSubmitting(true);
     try {
+      const effectiveRole = form.role === '__custom__'
+        ? form.custom_role.trim().toLowerCase().replace(/\s+/g, '_')
+        : form.role;
       const payload = {
         name: form.name.trim(),
         email: form.email.trim().toLowerCase(),
         password: form.password,
-        role: form.role,
-        entity_id: form.entity_id || undefined,
+        role: effectiveRole,
+        // When Cross-Institute is on, force entity_id null so role-scoping guards skip the entity filter
+        entity_id: form.cross_entity ? undefined : (form.entity_id || undefined),
         department: form.department || undefined,
         designation: form.designation || undefined,
         category: form.category || undefined,
         appointment_type: form.appointment_type || undefined,
         custom_permissions: [...form.permissions],
-        create_employee_record: true,
+        // Don't create an Employee record for cross-org viewers (Chairman/Trustee/Auditor) — they're not staff
+        create_employee_record: !form.cross_entity,
       };
       const res = await fetch(`${API}/api/admin/create-user`, {
         method: 'POST', headers: jheaders(), body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Create failed');
-      setResult({ ...data, email: payload.email, password: form.password, role: form.role });
+      setResult({ ...data, email: payload.email, password: form.password, role: effectiveRole, cross_entity: form.cross_entity });
       toast.success('User created successfully');
     } catch (e) {
       toast.error(e.message || 'Create failed');
@@ -160,7 +185,8 @@ export default function CreateUser() {
     setResult(null);
     setForm({
       name: '', email: '', phone: '',
-      role: 'employee', entity_id: '', department: '', designation: '',
+      role: 'employee', custom_role: '', cross_entity: false,
+      entity_id: '', department: '', designation: '',
       category: 'Teaching', appointment_type: 'Permanent',
       password: genPassword(),
       permissions: [...ROLE_PRESETS.employee],
@@ -212,14 +238,34 @@ export default function CreateUser() {
                 <div><Label>Phone</Label><Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} data-testid="cu-phone" /></div>
                 <div>
                   <Label>Role *</Label>
-                  <Select value={form.role} onValueChange={(role) => setForm((f) => ({ ...f, role, permissions: [...(ROLE_PRESETS[role] || [])] }))}>
+                  <Select value={form.role} onValueChange={(role) => setForm((f) => ({
+                    ...f,
+                    role,
+                    // For custom role, default to the read-only preset (Chairman / Trustee use-case)
+                    permissions: role === '__custom__' ? [...VIEW_ONLY_PRESET] : [...(ROLE_PRESETS[role] || [])],
+                    // Custom roles imply cross-org viewing; flip it on as a sensible default (user can still toggle)
+                    cross_entity: role === '__custom__' ? true : f.cross_entity,
+                  }))}>
                     <SelectTrigger data-testid="cu-role"><SelectValue /></SelectTrigger>
                     <SelectContent>{ROLE_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
                   </Select>
+                  {form.role === '__custom__' && (
+                    <Input
+                      className="mt-2"
+                      placeholder="e.g. Chairman, Trustee, Auditor"
+                      value={form.custom_role}
+                      onChange={(e) => setForm((f) => ({ ...f, custom_role: e.target.value }))}
+                      data-testid="cu-custom-role"
+                    />
+                  )}
                 </div>
                 <div>
                   <Label>Institute / Branch</Label>
-                  <Select value={form.entity_id || 'NONE'} onValueChange={(v) => setForm((f) => ({ ...f, entity_id: v === 'NONE' ? '' : v }))}>
+                  <Select
+                    value={form.entity_id || 'NONE'}
+                    onValueChange={(v) => setForm((f) => ({ ...f, entity_id: v === 'NONE' ? '' : v }))}
+                    disabled={form.cross_entity}
+                  >
                     <SelectTrigger data-testid="cu-entity"><SelectValue placeholder="— select —" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="NONE">— None —</SelectItem>
@@ -230,6 +276,23 @@ export default function CreateUser() {
                       ))}
                     </SelectContent>
                   </Select>
+                </div>
+                <div className="col-span-2">
+                  <div className={'flex items-start gap-3 rounded-md border p-3 ' + (form.cross_entity ? 'border-purple-300 bg-purple-50 dark:bg-purple-950' : 'border-slate-200 dark:border-slate-800')}>
+                    <Switch
+                      checked={form.cross_entity}
+                      onCheckedChange={(v) => setForm((f) => ({ ...f, cross_entity: !!v, entity_id: v ? '' : f.entity_id }))}
+                      data-testid="cu-cross-entity"
+                    />
+                    <div className="flex-1">
+                      <Label className="text-sm font-semibold cursor-pointer" onClick={() => setForm((f) => ({ ...f, cross_entity: !f.cross_entity, entity_id: !f.cross_entity ? '' : f.entity_id }))}>
+                        Cross-Institute Access {form.cross_entity && <Badge className="ml-2 bg-purple-600">ALL INSTITUTES</Badge>}
+                      </Label>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Turn on for users like <strong>Chairman, Trustee, Auditor, Board Member</strong> who should see data across every institute / branch. The Institute / Branch field is ignored when this is on.
+                      </p>
+                    </div>
+                  </div>
                 </div>
                 <div>
                   <Label>Department</Label>

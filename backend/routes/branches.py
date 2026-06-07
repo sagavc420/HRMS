@@ -19,7 +19,11 @@ async def get_entity_tree(current_user: dict = Depends(get_current_user)):
     For branch_admin / principal / director / hr (non-super), the tree is scoped
     to their own entity + descendants so an Institute Admin only sees their institute
     and its branches."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr", "branch_admin", "principal", "director"):
+    role = current_user.get("role")
+    # Allow system roles OR any user with the explicit branches.view permission
+    # (so custom roles like Chairman / Trustee can use it once granted)
+    perms = set(current_user.get("permissions") or [])
+    if role not in ("super_admin", "admin", "hr", "branch_admin", "principal", "director") and "branches.view" not in perms:
         raise HTTPException(status_code=403, detail="Not authorized")
     query: Dict[str, Any] = {"is_active": {"$ne": False}}
     if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
@@ -65,7 +69,8 @@ async def consolidated_dashboard(
     Institute Admin (branch_admin) sees a roll-up locked to their own subtree only.
     """
     role = current_user.get("role")
-    if role not in ("super_admin", "admin", "hr", "branch_admin", "principal", "director"):
+    perms = set(current_user.get("permissions") or [])
+    if role not in ("super_admin", "admin", "hr", "branch_admin", "principal", "director") and "branches.view" not in perms:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     # Branch/Institute admins are auto-scoped to their own subtree, regardless of `entity_id` query param.
