@@ -302,9 +302,25 @@ async def delete_user(user_id: str, current_user: dict = Depends(require_permiss
 # ==================== ENTITY ENDPOINTS (Super Admin Only) ====================
 
 @router.post("/entities")
-async def create_entity(entity_data: EntityCreate, current_user: dict = Depends(require_permission("entities.add"))):
-    """Create a new entity/college - Super Admin only.
-    Auto-computes ancestors + level from parent_entity_id if provided."""
+async def create_entity(entity_data: EntityCreate, current_user: dict = Depends(get_current_user)):
+    """Create a new entity. Super Admin: full access. Branch Admin: can only create
+    entities under their own subtree (parent_entity_id must be self or a descendant)."""
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    # Branch admin scope check: their entity_id must be in the ancestors chain of the new entity
+    if role == "branch_admin":
+        if not entity_data.parent_entity_id:
+            raise HTTPException(status_code=403, detail="Branch admins must create entities under their own institute")
+        own_id = current_user.get("entity_id")
+        if not own_id:
+            raise HTTPException(status_code=403, detail="No entity scope assigned")
+        from helpers.entity_tree import get_descendant_entity_ids
+        allowed = await get_descendant_entity_ids(own_id)
+        if entity_data.parent_entity_id not in allowed:
+            raise HTTPException(status_code=403, detail="Cannot create entity outside your institute's subtree")
+
     # Resolve ancestors + level from parent
     ancestors: list = []
     level = 0

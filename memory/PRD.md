@@ -246,10 +246,18 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 47)
+## Upcoming Tasks (post Iter 48)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) "Policy Comparison" view for HR
+
+### Iteration 48 (Feb 2026) — Master Directory Add + extra filters + Institute Admin can add branches
+- **Backend** `POST /api/admin/master-directory` (super_admin) — creates Employee + linked User atomically, seeds leave balances, returns `temp_password`. 409 on duplicate email, 400 on missing email/name.
+- **Backend** `GET /api/admin/master-directory` now accepts `designation`, `category`, `appointment_type` query params in addition to existing `entity_id`, `department`, `role`, `status`, `search`.
+- **Backend** `POST /api/entities` now allows `branch_admin` callers to create entities — but only when `parent_entity_id` is inside their assigned subtree. Cross-scope creation returns 403.
+- **Frontend** `MasterDirectory.js` — three new filter Selects (Designation, Category, Appointment) + a red "Add Employee" CTA + a new Add dialog with First/Last/Email/Phone/Dept/Designation/Category/Appointment/Institute/Role/Temp-Password fields and a success state that shows credentials with a Copy button.
+- **Frontend** `Branches.js` — `canEdit` now includes `branch_admin`. When an Institute Admin clicks "Add Branch", the form auto-prefills `parent_entity_id` with their institute so the new branch is created inside their subtree (no cross-scope leakage).
+- **Testing**: 6/6 new pytest in `test_iter48_md_add_and_branch_admin.py` PASS (create + login with temp password, duplicate-email 409, missing-email 400, new filters return 200, branch_admin can create child + cannot escape subtree 403, non-super cannot call MD create 403). Combined regression 29/29 across iter 39+40+45+47+48 suites + smoke screenshot confirms all three filter Selects + Add Employee CTA render at `/admin-panel → Directory`.
 
 ### Iteration 47 (Feb 2026) — Settings Inheritance + Staff-wise Leave Analytics filter + Permissions UI cleanup
 - **Backend** `/app/backend/helpers/settings_inheritance.py` — new helper. Walks ancestors of a child entity to find the nearest one that has any of `leave_policies`, `approval_hierarchies`, `geofence_configs` and copies a snapshot to the child (idempotent — skips collections the child already has).

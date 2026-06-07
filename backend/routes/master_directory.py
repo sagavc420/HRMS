@@ -38,11 +38,127 @@ _EMP_EDITABLE = {
 _USER_EDITABLE = {"email", "name", "entity_id", "department", "role", "is_active", "custom_permissions"}
 
 
+@router.post("/admin/master-directory")
+async def md_create(request: Request, current_user: dict = Depends(get_current_user)):
+    """Create a brand-new employee (and matching user account) from the Master Directory.
+
+    Body: {
+      "first_name", "last_name", "email", "phone"?,
+      "department"?, "designation"?, "category"?, "appointment_type"?,
+      "entity_id"?, "date_of_joining"?, "role"? (default 'employee'),
+      "password"? (auto-generated if omitted), "custom_permissions"?: [...]
+    }
+    Returns: { employee_id, user_id, email, temp_password }
+    Super Admin only.
+    """
+    _require_super(current_user)
+    body = await request.json() if request.headers.get("content-length") else {}
+
+    first = (body.get("first_name") or "").strip()
+    last = (body.get("last_name") or "").strip()
+    email = (body.get("email") or "").strip().lower()
+    if not first or not email:
+        raise HTTPException(status_code=400, detail="first_name and email are required")
+    if not _re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        raise HTTPException(status_code=400, detail="Invalid email format")
+
+    # Duplicate check on email or employee_id
+    existing_user = await db.users.find_one(
+        {"email": {"$regex": f"^{_re.escape(email)}$", "$options": "i"}}, {"_id": 0}
+    )
+    if existing_user:
+        raise HTTPException(status_code=409, detail=f"User with email {email} already exists")
+    existing_emp = await db.employees.find_one(
+        {"email": {"$regex": f"^{_re.escape(email)}$", "$options": "i"}}, {"_id": 0}
+    )
+    if existing_emp:
+        raise HTTPException(status_code=409, detail=f"Employee with email {email} already exists")
+
+    import uuid as _uu
+    import secrets
+    import string as _s
+    from auth import hash_password
+    from config import LEAVE_TYPES
+
+    role = (body.get("role") or "employee").strip().lower()
+    employee_id = body.get("employee_id") or f"EMP{_uu.uuid4().hex[:8].upper()}"
+    user_id = f"user_{_uu.uuid4().hex[:12]}"
+
+    alpha = _s.ascii_letters + _s.digits
+    temp_password = body.get("password") or ("Emp@" + "".join(secrets.choice(alpha) for _ in range(8)))
+
+    now = datetime.now(timezone.utc).isoformat()
+    emp_doc = {
+        "employee_id": employee_id,
+        "user_id": user_id,
+        "first_name": first,
+        "last_name": last,
+        "email": email,
+        "phone": (body.get("phone") or "").strip(),
+        "department": (body.get("department") or "").strip(),
+        "designation": (body.get("designation") or "").strip(),
+        "category": (body.get("category") or "Teaching").strip(),
+        "appointment_type": (body.get("appointment_type") or "Permanent").strip(),
+        "entity_id": (body.get("entity_id") or "").strip() or None,
+        "date_of_joining": (body.get("date_of_joining") or datetime.now(timezone.utc).strftime("%Y-%m-%d")),
+        "salary_type": "breakdown",
+        "consolidated_salary": 0,
+        "basic_salary": 0,
+        "gross_salary": 0,
+        "is_active": True,
+        "created_by": current_user.get("user_id"),
+        "created_at": now,
+    }
+    await db.employees.insert_one(emp_doc)
+    emp_doc.pop("_id", None)
+
+    user_doc = {
+        "user_id": user_id,
+        "employee_id": employee_id,
+        "email": email,
+        "name": f"{first} {last}".strip(),
+        "role": role,
+        "entity_id": emp_doc["entity_id"],
+        "department": emp_doc["department"],
+        "password_hash": hash_password(temp_password),
+        "is_active": True,
+        "is_approved": True,
+        "approval_status": "approved",
+        "must_change_password": True,
+        "custom_permissions": list(body.get("custom_permissions") or []),
+        "revoked_permissions": [],
+        "created_at": now,
+    }
+    await db.users.insert_one(user_doc)
+
+    # Seed leave balances
+    try:
+        bals = [{"employee_id": employee_id, "leave_type": lt, "total": 0, "used": 0, "balance": 0} for lt in LEAVE_TYPES]
+        if bals:
+            await db.leave_balances.insert_many(bals)
+    except Exception:
+        pass
+
+    await log_audit(current_user, "create", "employee", employee_id,
+                    f"Created employee {first} {last} ({email}) via Master Directory")
+
+    return {
+        "employee_id": employee_id,
+        "user_id": user_id,
+        "email": email,
+        "temp_password": temp_password,
+        "role": role,
+    }
+
+
 @router.get("/admin/master-directory")
 async def md_list(
     search: Optional[str] = None,
     entity_id: Optional[str] = None,
     department: Optional[str] = None,
+    designation: Optional[str] = None,
+    category: Optional[str] = None,
+    appointment_type: Optional[str] = None,
     role: Optional[str] = None,
     status: Optional[str] = None,  # active | inactive | all
     current_user: dict = Depends(get_current_user),
@@ -55,6 +171,12 @@ async def md_list(
         q["entity_id"] = entity_id
     if department:
         q["department"] = department
+    if designation:
+        q["designation"] = designation
+    if category:
+        q["category"] = category
+    if appointment_type:
+        q["appointment_type"] = appointment_type
     if status == "active":
         q["is_active"] = True
     elif status == "inactive":

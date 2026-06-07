@@ -15,7 +15,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
 import {
-  Users, RefreshCw, Pencil, Trash2, Search, Loader2, Filter, ShieldAlert, Building2
+  Users, RefreshCw, Pencil, Trash2, Search, Loader2, Filter, ShieldAlert, Building2, UserPlus, Copy
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API } from '../lib/apiBase';
@@ -37,6 +37,9 @@ export default function MasterDirectory() {
   const [search, setSearch] = useState('');
   const [filterEntity, setFilterEntity] = useState('all');
   const [filterDept, setFilterDept] = useState('all');
+  const [filterDesignation, setFilterDesignation] = useState('all');
+  const [filterCategory, setFilterCategory] = useState('all');
+  const [filterApptType, setFilterApptType] = useState('all');
   const [filterRole, setFilterRole] = useState('all');
   const [filterStatus, setFilterStatus] = useState('active');
 
@@ -47,6 +50,16 @@ export default function MasterDirectory() {
   const [editRow, setEditRow] = useState(null);
   const [editForm, setEditForm] = useState({});
   const [saving, setSaving] = useState(false);
+
+  // Add dialog
+  const [addOpen, setAddOpen] = useState(false);
+  const [addForm, setAddForm] = useState({
+    first_name: '', last_name: '', email: '', phone: '',
+    department: '', designation: '', category: 'Teaching',
+    appointment_type: 'Permanent', entity_id: '', role: 'employee',
+    password: '',
+  });
+  const [addResult, setAddResult] = useState(null);
 
   // Bulk dialog
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -73,6 +86,9 @@ export default function MasterDirectory() {
       if (search) qs.set('search', search);
       if (filterEntity !== 'all') qs.set('entity_id', filterEntity);
       if (filterDept !== 'all') qs.set('department', filterDept);
+      if (filterDesignation !== 'all') qs.set('designation', filterDesignation);
+      if (filterCategory !== 'all') qs.set('category', filterCategory);
+      if (filterApptType !== 'all') qs.set('appointment_type', filterApptType);
       if (filterRole !== 'all') qs.set('role', filterRole);
       if (filterStatus !== 'all') qs.set('status', filterStatus);
       const res = await fetch(`${API}/api/admin/master-directory?${qs.toString()}`, { headers: headers() });
@@ -84,7 +100,7 @@ export default function MasterDirectory() {
     } finally {
       setLoading(false);
     }
-  }, [search, filterEntity, filterDept, filterRole, filterStatus]);
+  }, [search, filterEntity, filterDept, filterDesignation, filterCategory, filterApptType, filterRole, filterStatus]);
 
   const fetchMeta = useCallback(async () => {
     try {
@@ -143,6 +159,47 @@ export default function MasterDirectory() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const openAdd = () => {
+    setAddResult(null);
+    setAddForm({
+      first_name: '', last_name: '', email: '', phone: '',
+      department: '', designation: '', category: 'Teaching',
+      appointment_type: 'Permanent', entity_id: '', role: 'employee',
+      password: '',
+    });
+    setAddOpen(true);
+  };
+
+  const submitAdd = async () => {
+    if (!addForm.first_name.trim() || !addForm.email.trim()) {
+      toast.error('First name and email are required');
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = { ...addForm, entity_id: addForm.entity_id || undefined };
+      const res = await fetch(`${API}/api/admin/master-directory`, {
+        method: 'POST', headers: jheaders(), body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Create failed');
+      setAddResult(data);
+      toast.success('Employee created');
+      await fetchRows();
+    } catch (e) {
+      toast.error(e.message || 'Create failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const copyAddCreds = () => {
+    if (!addResult) return;
+    const txt = `Login: ${window.location.origin}/login\nEmail: ${addResult.email}\nPassword: ${addResult.temp_password}`;
+    navigator.clipboard?.writeText(txt);
+    toast.success('Credentials copied');
   };
 
   const submitBulk = async () => {
@@ -271,6 +328,36 @@ export default function MasterDirectory() {
                 </SelectContent>
               </Select>
             </div>
+            <div className="min-w-[160px]">
+              <Label className="text-xs">Designation</Label>
+              <Select value={filterDesignation} onValueChange={setFilterDesignation}>
+                <SelectTrigger data-testid="md-filter-designation"><SelectValue /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  <SelectItem value="all">All</SelectItem>
+                  {(meta.designations || []).map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="min-w-[150px]">
+              <Label className="text-xs">Category</Label>
+              <Select value={filterCategory} onValueChange={setFilterCategory}>
+                <SelectTrigger data-testid="md-filter-category"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All</SelectItem>
+                  {(meta.categories || []).map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="min-w-[160px]">
+              <Label className="text-xs">Appointment</Label>
+              <Select value={filterApptType} onValueChange={setFilterApptType}>
+                <SelectTrigger data-testid="md-filter-appt"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All</SelectItem>
+                  {(meta.appointment_types || []).map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="min-w-[140px]">
               <Label className="text-xs">Role</Label>
               <Select value={filterRole} onValueChange={setFilterRole}>
@@ -294,6 +381,9 @@ export default function MasterDirectory() {
             </div>
             <Button variant="outline" onClick={fetchRows} disabled={loading} data-testid="md-refresh">
               <RefreshCw className={`h-4 w-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            </Button>
+            <Button onClick={openAdd} data-testid="md-add-employee" className="bg-[#DC2626] hover:bg-[#B91C1C] text-white">
+              <UserPlus className="h-4 w-4 mr-1.5" /> Add Employee
             </Button>
           </div>
 
@@ -368,6 +458,107 @@ export default function MasterDirectory() {
           </div>
         </CardContent>
       </Card>
+
+
+      {/* Add Employee dialog */}
+      <Dialog open={addOpen} onOpenChange={(o) => { if (!o) { setAddOpen(false); setAddResult(null); } }}>
+        <DialogContent className="max-w-xl" data-testid="md-add-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><UserPlus className="h-5 w-5 text-[#DC2626]" /> Add New Employee</DialogTitle>
+            <DialogDescription>Creates the Employee record + matching User login + seeds leave balances. Returns a temporary password to share.</DialogDescription>
+          </DialogHeader>
+          {addResult ? (
+            <div className="space-y-3" data-testid="md-add-result">
+              <div className="rounded-lg border border-green-200 bg-green-50 dark:bg-green-950 dark:border-green-900 p-4 text-sm">
+                <div className="font-semibold text-green-900 dark:text-green-100 mb-2">Employee created — share these credentials once</div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="text-slate-500">Employee ID</div><div className="col-span-2 font-mono break-all">{addResult.employee_id}</div>
+                  <div className="text-slate-500">Email</div><div className="col-span-2 font-mono break-all" data-testid="md-add-result-email">{addResult.email}</div>
+                  <div className="text-slate-500">Password</div><div className="col-span-2 font-mono select-all font-bold" data-testid="md-add-result-password">{addResult.temp_password}</div>
+                  <div className="text-slate-500">Role</div><div className="col-span-2"><Badge>{addResult.role}</Badge></div>
+                </div>
+                <div className="flex gap-2 mt-3">
+                  <Button size="sm" variant="outline" onClick={copyAddCreds} data-testid="md-add-copy"><Copy className="h-3.5 w-3.5 mr-1" /> Copy</Button>
+                  <Button size="sm" onClick={() => { setAddResult(null); setAddOpen(false); }} data-testid="md-add-done">Done</Button>
+                  <Button size="sm" variant="outline" onClick={() => { setAddResult(null); setAddForm((f) => ({ ...f, first_name: '', last_name: '', email: '', phone: '', password: '' })); }} data-testid="md-add-another">Create another</Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label>First Name *</Label><Input value={addForm.first_name} onChange={(e) => setAddForm((f) => ({ ...f, first_name: e.target.value }))} data-testid="md-add-fname" /></div>
+              <div><Label>Last Name</Label><Input value={addForm.last_name} onChange={(e) => setAddForm((f) => ({ ...f, last_name: e.target.value }))} data-testid="md-add-lname" /></div>
+              <div><Label>Email *</Label><Input type="email" value={addForm.email} onChange={(e) => setAddForm((f) => ({ ...f, email: e.target.value }))} data-testid="md-add-email" /></div>
+              <div><Label>Phone</Label><Input value={addForm.phone} onChange={(e) => setAddForm((f) => ({ ...f, phone: e.target.value }))} data-testid="md-add-phone" /></div>
+              <div>
+                <Label>Department</Label>
+                <Input list="md-add-dept-list" value={addForm.department} onChange={(e) => setAddForm((f) => ({ ...f, department: e.target.value }))} data-testid="md-add-dept" />
+                <datalist id="md-add-dept-list">{(meta.departments || []).map((d) => <option key={d} value={d} />)}</datalist>
+              </div>
+              <div>
+                <Label>Designation</Label>
+                <Input list="md-add-desig-list" value={addForm.designation} onChange={(e) => setAddForm((f) => ({ ...f, designation: e.target.value }))} data-testid="md-add-desig" />
+                <datalist id="md-add-desig-list">{(meta.designations || []).map((d) => <option key={d} value={d} />)}</datalist>
+              </div>
+              <div>
+                <Label>Category</Label>
+                <Select value={addForm.category} onValueChange={(v) => setAddForm((f) => ({ ...f, category: v }))}>
+                  <SelectTrigger data-testid="md-add-category"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {['Teaching', 'Non-Teaching', 'Technical', 'Admin'].map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                    {(meta.categories || []).filter((c) => !['Teaching', 'Non-Teaching', 'Technical', 'Admin'].includes(c)).map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Appointment Type</Label>
+                <Select value={addForm.appointment_type} onValueChange={(v) => setAddForm((f) => ({ ...f, appointment_type: v }))}>
+                  <SelectTrigger data-testid="md-add-appt"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {['Permanent', 'Contractual', 'Temporary', 'Visiting', 'Probation', 'Ad-hoc', '11-Month Contract'].map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Institute / Branch</Label>
+                <Select value={addForm.entity_id || 'NONE'} onValueChange={(v) => setAddForm((f) => ({ ...f, entity_id: v === 'NONE' ? '' : v }))}>
+                  <SelectTrigger data-testid="md-add-entity"><SelectValue placeholder="— select —" /></SelectTrigger>
+                  <SelectContent className="max-h-72">
+                    <SelectItem value="NONE">— None —</SelectItem>
+                    {(meta.entities || []).map((e) => (
+                      <SelectItem key={e.entity_id} value={e.entity_id}>
+                        {'\u00A0\u00A0'.repeat(Math.max(0, e.level || 0))}{e.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Role</Label>
+                <Select value={addForm.role} onValueChange={(v) => setAddForm((f) => ({ ...f, role: v }))}>
+                  <SelectTrigger data-testid="md-add-role"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {['employee', 'hod', 'principal', 'director', 'hr', 'finance', 'finance_head', 'branch_admin', 'admin'].map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="col-span-2">
+                <Label>Temp Password <span className="text-xs text-slate-400">(auto-generated if blank)</span></Label>
+                <Input value={addForm.password} onChange={(e) => setAddForm((f) => ({ ...f, password: e.target.value }))} placeholder="Leave blank to auto-generate" data-testid="md-add-password" />
+              </div>
+            </div>
+          )}
+          {!addResult && (
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
+              <Button onClick={submitAdd} disabled={saving} data-testid="md-add-submit" className="bg-[#DC2626] hover:bg-[#B91C1C] text-white">
+                {saving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <UserPlus className="h-4 w-4 mr-1" />}
+                Create Employee
+              </Button>
+            </DialogFooter>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Single-row edit dialog */}
       <Dialog open={!!editRow} onOpenChange={(o) => { if (!o) setEditRow(null); }}>

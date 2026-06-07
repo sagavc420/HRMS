@@ -76,8 +76,9 @@ function descendantsOf(flat, entityId) {
 
 export default function Branches() {
   const { user } = useAuth();
-  const canEdit = ['super_admin', 'admin'].includes(user?.role);
+  const canEdit = ['super_admin', 'admin', 'branch_admin'].includes(user?.role);
   const isSuperAdmin = user?.role === 'super_admin';
+  const isInstituteAdmin = user?.role === 'branch_admin';
 
   const [loading, setLoading] = useState(true);
   const [tree, setTree] = useState({ roots: [] });
@@ -159,7 +160,12 @@ export default function Branches() {
 
   const handleAddRoot = () => {
     setEditing(null);
-    setForm({ name: '', type: 'Trust / Holding', code: '', city: '', state: '', contact_email: '', contact_phone: '', address: '', parent_entity_id: '' });
+    // Branch admin (Institute Admin) creates branches under their OWN institute, not at root
+    if (isInstituteAdmin && user?.entity_id) {
+      setForm({ name: '', type: 'Branch', code: '', city: '', state: '', contact_email: '', contact_phone: '', address: '', parent_entity_id: user.entity_id });
+    } else {
+      setForm({ name: '', type: 'Trust / Holding', code: '', city: '', state: '', contact_email: '', contact_phone: '', address: '', parent_entity_id: '' });
+    }
     setShowForm(true);
   };
 
