@@ -16,6 +16,7 @@ SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
 
 # All available permissions in the system
 ALL_PERMISSIONS = [
+    # Core
     "users.view", "users.add", "users.edit", "users.delete", "users.approve",
     "roles.view", "roles.add", "roles.edit", "roles.delete", "roles.assign",
     "entities.view", "entities.add", "entities.edit", "entities.delete",
@@ -26,7 +27,20 @@ ALL_PERMISSIONS = [
     "leaves.approve_l3", "leaves.reject", "leaves.view_all",
     "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
     "reports.view", "reports.export", "reports.compliance",
-    "settings.view", "settings.edit", "settings.system"
+    "settings.view", "settings.edit", "settings.system",
+    # Extended modules (sidebar features)
+    "recruitment.view", "recruitment.add", "recruitment.edit", "recruitment.delete",
+    "recruitment.score", "recruitment.approve", "recruitment.hire",
+    "performance.view", "performance.add", "performance.edit", "performance.delete", "performance.review",
+    "documents.view", "documents.add", "documents.edit", "documents.delete", "documents.view_all",
+    "notices.view", "notices.add", "notices.edit", "notices.delete",
+    "lnd.view", "lnd.add", "lnd.edit", "lnd.delete", "lnd.enroll",
+    "audit.view", "audit.export",
+    "data_integrity.view", "data_integrity.repair",
+    "salary_revision.view", "salary_revision.add", "salary_revision.approve",
+    "branches.view", "branches.manage",
+    "leave_policy.view", "leave_policy.edit",
+    "ai_report.view",
 ]
 
 DEFAULT_ROLES = {

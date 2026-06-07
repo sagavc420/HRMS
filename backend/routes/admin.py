@@ -136,7 +136,18 @@ async def get_all_permissions(current_user: dict = Depends(get_current_user)):
         "leaves": "Leave Management",
         "payroll": "Payroll Management",
         "reports": "Reports & Analytics",
-        "settings": "Settings"
+        "settings": "Settings",
+        "recruitment": "Recruitment / ATS",
+        "performance": "Performance Reviews",
+        "documents": "Documents",
+        "notices": "Notices / Announcements",
+        "lnd": "Learning & Development",
+        "audit": "Audit Trail",
+        "data_integrity": "Data Integrity",
+        "salary_revision": "Salary Revisions",
+        "branches": "Branches / Multi-City",
+        "leave_policy": "Leave Policies",
+        "ai_report": "AI Reports",
     }
     
     for perm in ALL_PERMISSIONS:
