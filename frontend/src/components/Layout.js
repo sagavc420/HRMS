@@ -46,6 +46,14 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
   const isRole = (...roles) => roles.includes(userRole);
   const baseItems = [
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  ];
+
+  // Institute & Branches — second position right after Dashboard for Super Admin / admin / branch_admin
+  if (userRole === 'super_admin' || isRole('admin', 'hr', 'branch_admin') || has('branches.view')) {
+    baseItems.push({ path: '/branches', label: 'Institute & Branches', icon: GitBranch });
+  }
+
+  baseItems.push(
     { path: '/employees', label: 'Employees', icon: Users },
     { path: '/attendance', label: 'Attendance', icon: Calendar },
     { path: '/leaves', label: 'Leaves', icon: FileText },
@@ -54,11 +62,11 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
     { path: '/documents', label: 'Documents', icon: FolderOpen },
     { path: '/notices', label: 'Notices', icon: Megaphone },
     { path: '/learning-development', label: 'L&D', icon: BookOpen },
-  ];
+  );
 
-  // Reports for non-employee roles (HR, HOD, Principal, Admin, Finance) OR users with reports.view permission
-  if (!isRole('employee') || has('reports.view')) {
-    baseItems.push({ path: '/reports', label: 'Reports', icon: BarChart3 });
+  // Reports (merged with AI Report — both are accessed inside /reports as tabs)
+  if (!isRole('employee') || has('reports.view') || has('ai_report.view')) {
+    baseItems.push({ path: '/reports', label: 'Reports & AI', icon: BarChart3 });
   }
 
   // User management — folded into Admin Panel for super_admin. For finance/HR, keep the standalone page.
@@ -73,22 +81,9 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
     baseItems.push({ path: '/leave-policy', label: 'Leave Policy', icon: Shield });
   }
 
-  // Recruitment for HR, HOD, Principal, Admin OR recruitment.view permission
+  // Recruitment
   if (isRole('super_admin', 'admin', 'hr', 'hod', 'principal') || has('recruitment.view')) {
     baseItems.push({ path: '/recruitment', label: 'Recruitment', icon: UserPlus });
-  }
-
-  // AI Report
-  if (isRole('super_admin', 'admin', 'hr', 'principal') || has('ai_report.view')) {
-    baseItems.push({ path: '/ai-report', label: 'AI Report', icon: BarChart3 });
-  }
-
-  // Audit Trail + Data Integrity
-  if (isRole('super_admin', 'admin', 'hr') || has('audit.view')) {
-    baseItems.push({ path: '/audit-trail', label: 'Audit Trail', icon: ClipboardList });
-  }
-  if (isRole('super_admin', 'admin', 'hr') || has('data_integrity.view')) {
-    baseItems.push({ path: '/data-integrity', label: 'Data Integrity', icon: ShieldAlert });
   }
 
   // Salary Revisions
@@ -96,25 +91,12 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
     baseItems.push({ path: '/salary-revisions', label: 'Salary Revisions', icon: TrendingUp });
   }
 
-  // Super Admin Panel
+  // Super Admin Panel — now also contains Roles, Data Integrity (moved out of sidebar)
   if (userRole === 'super_admin') {
     baseItems.push({ path: '/admin-panel', label: 'Admin Panel', icon: Shield });
-    baseItems.push({ path: '/branches', label: 'Branches', icon: GitBranch });
-  } else if (isRole('admin', 'hr', 'branch_admin') || has('branches.view')) {
-    baseItems.push({ path: '/branches', label: 'Branches', icon: GitBranch });
   }
 
-  // Add role management for super_admin only (Roles + Approval Flow — Institutes folded into Branches)
-  if (userRole === 'super_admin') {
-    baseItems.push({ path: '/roles', label: 'Roles', icon: Shield });
-    baseItems.push({ path: '/approval-hierarchy', label: 'Approval Flow', icon: GitBranch });
-  }
-  
-  // Approval hierarchy view for everyone (read-only for non-admins)
-  if (!['super_admin'].includes(userRole)) {
-    baseItems.push({ path: '/approval-hierarchy', label: 'Approval Flow', icon: GitBranch });
-  }
-  
+  // Settings — contains Approval Flow + Audit Trail (moved out of sidebar)
   baseItems.push({ path: '/user-manual', label: 'Help & Guide', icon: HelpCircle });
   baseItems.push({ path: '/settings', label: 'Settings', icon: Settings });
 
@@ -221,7 +203,13 @@ export default function Layout() {
         credentials: 'include'
       });
       if (response.ok) {
-        const data = await response.json();
+        const raw = await response.json();
+        // Sort by hierarchy: Trust (L0) first, then institutes, then branches (alphabetic within level)
+        const data = [...raw].sort((a, b) => {
+          const la = a.level ?? 0, lb = b.level ?? 0;
+          if (la !== lb) return la - lb;
+          return (a.name || '').localeCompare(b.name || '');
+        });
         setEntities(data);
         if (data.length > 0 && !selectedEntity && user?.role !== 'super_admin') {
           setSelectedEntity(data[0]);

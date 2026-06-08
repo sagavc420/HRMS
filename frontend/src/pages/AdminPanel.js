@@ -12,6 +12,8 @@ import { CorrectionRequestsAdmin } from '../components/CorrectionRequestsAdmin';
 import MasterDirectory from '../components/MasterDirectory';
 import CreateUser from '../components/CreateUser';
 import DepartmentsManager from '../components/DepartmentsManager';
+import RoleManagement from './RoleManagement';
+import DataIntegrity from './DataIntegrity';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
@@ -1046,12 +1048,15 @@ export default function AdminPanel() {
 
       <Tabs defaultValue="directory" className="w-full">
         <div className="overflow-x-auto">
-        <TabsList className="grid w-full min-w-[600px] md:min-w-0 grid-cols-6">
+        <TabsList className="grid w-full min-w-[800px] md:min-w-0 grid-cols-8">
           <TabsTrigger value="directory" data-testid="tab-directory" className="flex items-center gap-1.5">
             <Users className="w-4 h-4" /> Directory
           </TabsTrigger>
           <TabsTrigger value="new-user" data-testid="tab-new-user" className="flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4" /> New User
+          </TabsTrigger>
+          <TabsTrigger value="roles" data-testid="tab-roles" className="flex items-center gap-1.5">
+            <Shield className="w-4 h-4" /> Roles
           </TabsTrigger>
           <TabsTrigger value="face" data-testid="tab-face" className="flex items-center gap-1.5">
             <Camera className="w-4 h-4" /> Face ID
@@ -1062,6 +1067,9 @@ export default function AdminPanel() {
           <TabsTrigger value="departments" data-testid="tab-departments" className="flex items-center gap-1.5">
             <Building2 className="w-4 h-4" /> Departments
           </TabsTrigger>
+          <TabsTrigger value="integrity" data-testid="tab-integrity" className="flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4" /> Data Integrity
+          </TabsTrigger>
           <TabsTrigger value="data" data-testid="tab-data" className="flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4" /> Data Mgmt
           </TabsTrigger>
@@ -1070,9 +1078,11 @@ export default function AdminPanel() {
 
         <TabsContent value="directory" className="mt-6"><MasterDirectory /></TabsContent>
         <TabsContent value="new-user" className="mt-6"><CreateUser /></TabsContent>
+        <TabsContent value="roles" className="mt-6"><RoleManagement embedded /></TabsContent>
         <TabsContent value="face" className="mt-6"><FaceRegistrationManagement /></TabsContent>
         <TabsContent value="corrections" className="mt-6"><CorrectionRequestsAdmin isSuperAdmin={true} /></TabsContent>
         <TabsContent value="departments" className="mt-6"><DepartmentsManager /></TabsContent>
+        <TabsContent value="integrity" className="mt-6"><DataIntegrity embedded /></TabsContent>
         <TabsContent value="data" className="mt-6"><DataManagement /></TabsContent>
       </Tabs>
     </div>

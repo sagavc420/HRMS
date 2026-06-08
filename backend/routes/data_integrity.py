@@ -406,6 +406,165 @@ async def promote_user_to_employee(user_id: str, request: Request, current_user:
     return {"message": f"Employee record created for {email}", "employee_id": employee_id, "created": True}
 
 
+@router.get("/data-integrity/orphan-users/{user_id}/suggestions")
+async def orphan_user_match_suggestions(user_id: str, current_user: dict = Depends(get_current_user)):
+    """Find existing Employee records that LOOK like duplicates of this orphan user
+    so the operator can choose to merge instead of delete. Matches on:
+      - exact name (case-insensitive)
+      - fuzzy first+last name match
+      - email local-part (before the @)
+      - phone number
+    Returns the top 10 candidates sorted by match score.
+    """
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="HR / Super Admin only")
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    name = (user.get("name") or "").strip().lower()
+    parts = name.split()
+    first = parts[0] if parts else ""
+    last = parts[-1] if len(parts) > 1 else ""
+    email = (user.get("email") or "").lower()
+    local = email.split("@")[0] if "@" in email else email
+    phone = (user.get("phone") or "").strip()
+
+    # Build a broad candidate set first
+    candidates = await db.employees.find({"is_active": True}, {"_id": 0}).to_list(5000)
+
+    def score(emp):
+        s = 0
+        en = f"{(emp.get('first_name') or '').lower()} {(emp.get('last_name') or '').lower()}".strip()
+        if name and en == name:
+            s += 100
+        if first and (emp.get("first_name") or "").lower() == first:
+            s += 40
+        if last and (emp.get("last_name") or "").lower() == last:
+            s += 40
+        if local and local in (emp.get("email") or "").lower():
+            s += 30
+        if phone and emp.get("phone") and phone == emp.get("phone"):
+            s += 50
+        # Fuzzy: name appears inside emp name or vice versa
+        if name and len(name) > 3 and (name in en or en in name):
+            s += 20
+        return s
+
+    scored = [(score(e), e) for e in candidates]
+    top = [e for sc, e in sorted(scored, key=lambda x: -x[0]) if sc > 0][:10]
+    return {
+        "user": {"user_id": user_id, "name": user.get("name"), "email": user.get("email"), "role": user.get("role")},
+        "matches": [
+            {
+                "employee_id": e.get("employee_id"),
+                "first_name": e.get("first_name"),
+                "last_name": e.get("last_name"),
+                "email": e.get("email"),
+                "phone": e.get("phone"),
+                "department": e.get("department"),
+                "designation": e.get("designation"),
+                "entity_id": e.get("entity_id"),
+                "match_score": score(e),
+            } for e in top
+        ],
+    }
+
+
+@router.post("/data-integrity/orphan-users/{user_id}/merge-into/{employee_id}")
+async def merge_orphan_into_employee(user_id: str, employee_id: str, current_user: dict = Depends(get_current_user)):
+    """Merge an orphan user into an existing employee record. The user's login is
+    re-pointed to the target employee_id; the orphan user account is then deleted
+    (the existing employee's login is preserved). Use this when the same person has
+    two accounts under different emails."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="HR / Super Admin only")
+    orphan = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not orphan:
+        raise HTTPException(status_code=404, detail="Orphan user not found")
+    target = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="Target employee not found")
+
+    # Re-point any historical references from the orphan user_id to the target's user_id
+    target_user = await db.users.find_one({"employee_id": employee_id}, {"_id": 0, "user_id": 1})
+    target_user_id = target_user.get("user_id") if target_user else None
+
+    moved_counts = {}
+    if target_user_id:
+        for coll, field in [
+            ("attendance", "user_id"), ("leaves", "user_id"),
+            ("documents", "user_id"), ("notifications", "user_id"),
+            ("notice_reads", "user_id"),
+        ]:
+            try:
+                r = await db[coll].update_many({field: user_id}, {"$set": {field: target_user_id}})
+                moved_counts[coll] = r.modified_count
+            except Exception:
+                moved_counts[coll] = "skipped"
+
+    # Delete the orphan user account
+    await db.users.delete_one({"user_id": user_id})
+    await log_audit(
+        current_user, "merge_orphan_user", "user", user_id,
+        f"Merged orphan {orphan.get('email')} into Employee {employee_id} ({target.get('first_name','')} {target.get('last_name','')})",
+    )
+    return {
+        "merged": True,
+        "orphan_user_id": user_id,
+        "target_employee_id": employee_id,
+        "moved_references": moved_counts,
+    }
+
+
+@router.delete("/data-integrity/orphan-users/{user_id}")
+async def delete_orphan_user(user_id: str, current_user: dict = Depends(get_current_user)):
+    """Hard-delete an orphan user account (no Employee record exists for them).
+    Useful when the same person uses multiple email-based logins and one of them
+    should be removed. Cascades to user_corrections, password_resets, etc."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="HR / Super Admin only")
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    # Safety: refuse if an Employee actually exists with this user's email
+    email = (user.get("email") or "").lower()
+    if email:
+        emp = await db.employees.find_one({"email": email}, {"_id": 0, "employee_id": 1})
+        if emp:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This user is linked to Employee {emp['employee_id']}. Use the regular Employee delete flow, not orphan delete.",
+            )
+    # Wipe orphan account + its corrections/reset tokens
+    await db.users.delete_one({"user_id": user_id})
+    for coll in ("password_resets", "user_corrections", "user_sessions", "notifications"):
+        try:
+            await db[coll].delete_many({"user_id": user_id})
+        except Exception:
+            pass
+    await log_audit(current_user, "delete_orphan_user", "user", user_id, f"Deleted orphan user {email or user_id}")
+    return {"deleted": True, "user_id": user_id, "email": email}
+
+
+@router.put("/data-integrity/orphan-users/{user_id}/change-department")
+async def change_orphan_user_department(user_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """Update the department on an orphan user's account. Body: {department: str}.
+    Useful when the orphan should later be promoted-to-employee and you want to
+    set their dept first."""
+    if not _is_hr_or_admin(current_user):
+        raise HTTPException(status_code=403, detail="HR / Super Admin only")
+    body = await request.json() if request.headers.get("content-length") and int(request.headers.get("content-length", "0") or 0) > 0 else {}
+    new_dept = (body.get("department") or "").strip()
+    if not new_dept:
+        raise HTTPException(status_code=400, detail="department is required")
+    r = await db.users.update_one({"user_id": user_id}, {"$set": {"department": new_dept}})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+    await log_audit(current_user, "update_orphan_department", "user", user_id, f"Set department={new_dept}")
+    return {"updated": True, "user_id": user_id, "department": new_dept}
+
+
 # ---------- helper: distinct values for filter dropdowns ----------
 
 @router.get("/data-integrity/lookups")

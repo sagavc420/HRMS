@@ -7,12 +7,15 @@ import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Switch } from '../components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import ApprovalHierarchy from './ApprovalHierarchy';
+import AuditTrail from './AuditTrail';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { FaceRegistrationPanel } from '../components/FaceAttendance';
 import { ProfileCorrections } from '../components/ProfileCorrections';
 import { Badge } from '../components/ui/badge';
 import {
-  User, Lock, Bell, Palette, Shield, Database, Save, Upload
+  User, Lock, Bell, Palette, Shield, Database, Save, Upload,
+  GitBranch, ClipboardList
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -169,6 +172,14 @@ export default function Settings() {
           <TabsTrigger value="security" data-testid="tab-security">
             <Shield className="w-4 h-4 mr-2" />
             Security
+          </TabsTrigger>
+          <TabsTrigger value="approval" data-testid="tab-approval">
+            <GitBranch className="w-4 h-4 mr-2" />
+            Approval Flow
+          </TabsTrigger>
+          <TabsTrigger value="audit" data-testid="tab-audit">
+            <ClipboardList className="w-4 h-4 mr-2" />
+            Audit Trail
           </TabsTrigger>
         </TabsList>
 
@@ -497,6 +508,16 @@ export default function Settings() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        {/* Approval Flow Tab (moved from sidebar) */}
+        <TabsContent value="approval" className="space-y-6">
+          <ApprovalHierarchy embedded />
+        </TabsContent>
+
+        {/* Audit Trail Tab (moved from sidebar) */}
+        <TabsContent value="audit" className="space-y-6">
+          <AuditTrail embedded />
         </TabsContent>
       </Tabs>
     </div>

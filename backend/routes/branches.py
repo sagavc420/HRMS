@@ -227,6 +227,7 @@ async def cleanup_test_data(request: Request, current_user: dict = Depends(get_c
         r"^InstWalk_", r"^AtigreBr_", r"^InhParent_", r"^InhChild_", r"^BareChild_",
         r"^WBr[0-9]_", r"^FT[0-9]", r"^Test-", r"^E2E\b", r"^MDTest", r"^Test_",
         r"^TEST_BULK_", r"^CHBR_", r"^OUT_", r"^Pytest Trust", r"^Test_Trust",
+        r"^ModInst_", r"^ModBr_", r"^PI_",
     ]
     user_patterns = body.get("patterns") or []
     all_patterns = DEFAULT_PATTERNS + list(user_patterns)

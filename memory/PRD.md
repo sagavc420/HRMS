@@ -246,10 +246,27 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 50)
+## Upcoming Tasks (post Iter 51)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) "Policy Comparison" view for HR
+
+### Iteration 51 (Feb 2026) — Sidebar/Tabs reorg + Orphan-user lifecycle (Find/Merge/Delete/Change-Dept)
+- **Frontend** `Layout.js`:
+  - Sidebar item **renamed** "Branches" → **"Institute & Branches"** and moved to position 2 (right after Dashboard) for super_admin / admin / branch_admin / cross-org viewers.
+  - Sidebar items **Reports** and **AI Report** merged into a single **"Reports & AI"** entry (the existing `/reports` page now hosts AI Report as a tab — `AIReport` accepts `embedded` prop).
+  - Sidebar items **Audit Trail, Data Integrity, Roles, Approval Flow** removed from the sidebar — they're now Admin Panel and Settings tabs (see below).
+  - Entity dropdown header now sorts entities by `level` ascending (Trust L0 first), then alphabetically — Trust appears first in the picker and on Dashboard's institute-wise list.
+- **Frontend** `AdminPanel.js` — tabs reshuffled (8 tabs): Directory, New User, **Roles** (new — embeds `RoleManagement`), Face ID, Corrections, Departments, **Data Integrity** (new — embeds `DataIntegrity`), Data Mgmt.
+- **Frontend** `Settings.js` — new tabs added: **Approval Flow** (embeds `ApprovalHierarchy`), **Audit Trail** (embeds `AuditTrail`).
+- **Backend** `routes/data_integrity.py` — four new endpoints to handle orphan users (login exists but no Employee record):
+  - `GET /data-integrity/orphan-users/{user_id}/suggestions` — scored fuzzy match (name / first / last / email-local / phone) against existing Employee records.
+  - `POST /data-integrity/orphan-users/{user_id}/merge-into/{employee_id}` — re-points attendance/leaves/documents/notification refs from the orphan to the target user_id then hard-deletes the orphan account.
+  - `DELETE /data-integrity/orphan-users/{user_id}` — hard-deletes the login + cascades to password_resets / user_corrections / user_sessions / notifications. Returns 409 if the user is actually linked to an Employee (safety).
+  - `PUT /data-integrity/orphan-users/{user_id}/change-department` — updates the orphan's department before promotion.
+- **Frontend** `DataIntegrity.js` — orphan-row buttons replaced with a 4-button action group: **Find Match** (opens a scored suggestions dialog), **Promote** (existing), **Change Department** (prompt), **Delete** (hard-delete with confirmation). New `<Dialog>` shows top-10 candidate matches with score badges and a per-row "Merge here" button.
+- **Backend** `cleanup-test-data` default patterns extended to also catch `^ModInst_`, `^ModBr_`, `^PI_` accumulated from earlier iterations. 5 leftover test entities purged.
+- **Testing**: 6/6 new pytest in `test_iter51_orphan_lifecycle.py` PASS (orphan visible, suggestions endpoint, change-dept, delete works, delete refuses when linked to employee → 409, merge end-to-end finds A as top match and removes B). Combined regression: 29/29 across iter 47+48+49+50+51 suites.
 
 ### Iteration 50 (Feb 2026) — Hierarchy reorg, Module toggle per institute, Sidebar/Admin consolidation, Department CRUD
 - **Backend** `POST /api/branches/cleanup-test-data` — hard-deletes every entity whose name matches accumulated pytest/E2E patterns (Pytest*, PytestInst_, PI_, TEST_ENT*, WizInst_, BAInst_, InstWalk_, FT[0-9], InhParent_, etc.) **plus** their employees / users / attendance / leaves / payroll / face_registrations / leave_balances / leave_policies / approval_hierarchies / geofence_configs / departments. Supports `dry_run: true` for preview.

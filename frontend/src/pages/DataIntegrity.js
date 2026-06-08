@@ -15,7 +15,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
 import {
-  ShieldAlert, Wrench, Download, Loader2, CheckCircle2, AlertTriangle, Search, RefreshCw
+  ShieldAlert, Wrench, Download, Loader2, CheckCircle2, AlertTriangle, Search, RefreshCw,
+  Trash2, Link2, GitMerge
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API } from '../lib/apiBase';
@@ -50,6 +51,8 @@ export default function DataIntegrity() {
   const [bulkForm, setBulkForm] = useState({ department: '', category: '', appointment_type: '' });
   const [busy, setBusy] = useState(false);
   const [orphans, setOrphans] = useState([]);
+  const [matchOrphan, setMatchOrphan] = useState(null); // {user, matches}
+  const [matchLoading, setMatchLoading] = useState(false);
 
   const fetchOrphans = useCallback(async () => {
     try {
@@ -100,6 +103,70 @@ export default function DataIntegrity() {
       if (!res.ok) throw new Error(data.detail || 'Promote failed');
       toast.success(`Employee record created: ${data.employee_id}`);
       fetchAudit(); fetchOrphans();
+    } catch (e) { toast.error(e.message); }
+    setBusy(false);
+  };
+
+  const findMatches = async (u) => {
+    setMatchLoading(true);
+    setMatchOrphan({ user: u, matches: [] });
+    try {
+      const res = await fetch(`${API}/api/data-integrity/orphan-users/${u.user_id}/suggestions`, { headers: headers(), credentials: 'include' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Lookup failed');
+      setMatchOrphan({ user: data.user, matches: data.matches || [] });
+    } catch (e) {
+      toast.error(e.message);
+      setMatchOrphan(null);
+    } finally {
+      setMatchLoading(false);
+    }
+  };
+
+  const mergeInto = async (user_id, employee_id) => {
+    if (!window.confirm(`Merge this orphan login into employee ${employee_id}? The orphan account will be DELETED — only the existing employee's login remains.`)) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`${API}/api/data-integrity/orphan-users/${user_id}/merge-into/${employee_id}`, {
+        method: 'POST', headers: jheaders(), credentials: 'include',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Merge failed');
+      toast.success('Merged. Orphan login removed.');
+      setMatchOrphan(null);
+      fetchOrphans();
+    } catch (e) { toast.error(e.message); }
+    setBusy(false);
+  };
+
+  const deleteOrphan = async (u) => {
+    if (!window.confirm(`Permanently DELETE the login for ${u.email}? This cannot be undone.\n\nUse this when the same person uses another account with a different email.`)) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`${API}/api/data-integrity/orphan-users/${u.user_id}`, {
+        method: 'DELETE', headers: headers(), credentials: 'include',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Delete failed');
+      toast.success(`Deleted ${u.email}`);
+      fetchOrphans();
+    } catch (e) { toast.error(e.message); }
+    setBusy(false);
+  };
+
+  const changeOrphanDept = async (u) => {
+    const newDept = window.prompt(`Set department for ${u.email}:`, u.department || '');
+    if (!newDept || !newDept.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`${API}/api/data-integrity/orphan-users/${u.user_id}/change-department`, {
+        method: 'PUT', headers: jheaders(), credentials: 'include',
+        body: JSON.stringify({ department: newDept.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Update failed');
+      toast.success(`Department updated to ${newDept.trim()}`);
+      fetchOrphans();
     } catch (e) { toast.error(e.message); }
     setBusy(false);
   };
@@ -307,9 +374,20 @@ export default function DataIntegrity() {
                     <TableCell><Badge variant="outline" className="text-[10px]">{u.role}</Badge></TableCell>
                     <TableCell>{u.department || '—'}</TableCell>
                     <TableCell className="text-right">
-                      <Button size="sm" className="bg-orange-600 hover:bg-orange-700 text-white" onClick={() => promoteUser(u.user_id)} disabled={busy} data-testid={`promote-${u.user_id}`}>
-                        <Wrench className="w-3.5 h-3.5 mr-1" /> Promote to Employee
-                      </Button>
+                      <div className="flex items-center justify-end gap-1 flex-wrap">
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-blue-700 border-blue-300" onClick={() => findMatches(u)} disabled={busy} data-testid={`match-${u.user_id}`} title="Find existing employee that matches">
+                          <Search className="w-3.5 h-3.5 mr-1" /> Find Match
+                        </Button>
+                        <Button size="sm" className="h-7 px-2 bg-orange-600 hover:bg-orange-700 text-white" onClick={() => promoteUser(u.user_id)} disabled={busy} data-testid={`promote-${u.user_id}`} title="Create a new Employee record">
+                          <Wrench className="w-3.5 h-3.5 mr-1" /> Promote
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7 px-2" onClick={() => changeOrphanDept(u)} disabled={busy} data-testid={`chdept-${u.user_id}`} title="Change department">
+                          <Link2 className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-red-600 border-red-300" onClick={() => deleteOrphan(u)} disabled={busy} data-testid={`del-${u.user_id}`} title="Delete this orphan login">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -500,6 +578,50 @@ export default function DataIntegrity() {
           </form>
         </DialogContent>
       </Dialog>
+
+
+      {/* Match-suggestion dialog: pick an existing employee to merge an orphan into */}
+      <Dialog open={!!matchOrphan} onOpenChange={(o) => { if (!o) setMatchOrphan(null); }}>
+        <DialogContent className="max-w-3xl" data-testid="orphan-match-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><GitMerge className="w-5 h-5 text-blue-600" /> Find existing employee for this login</DialogTitle>
+            <DialogDescription>
+              Orphan login: <strong>{matchOrphan?.user?.name}</strong> ({matchOrphan?.user?.email}). Pick the existing employee record this person actually is — we will merge the login and delete the orphan account.
+            </DialogDescription>
+          </DialogHeader>
+          {matchLoading ? (
+            <div className="flex items-center justify-center py-8 text-slate-500"><Loader2 className="w-5 h-5 mr-2 animate-spin" />Searching for matches…</div>
+          ) : (
+            <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+              {(matchOrphan?.matches || []).length === 0 ? (
+                <div className="text-sm text-slate-500 py-6 text-center">
+                  No similar employee record found.
+                  <div className="mt-3">
+                    Use <strong>Promote</strong> to create a fresh employee record, <strong>Change Department</strong> to update the dept, or <strong>Delete</strong> if this login is a duplicate.
+                  </div>
+                </div>
+              ) : (
+                matchOrphan.matches.map((m) => (
+                  <div key={m.employee_id} className="flex items-center justify-between gap-3 border rounded-md p-3 hover:bg-slate-50 dark:hover:bg-slate-900" data-testid={`match-row-${m.employee_id}`}>
+                    <div className="flex-1">
+                      <div className="font-medium">{m.first_name} {m.last_name} <span className="text-xs text-slate-400 ml-2">({m.employee_id})</span></div>
+                      <div className="text-xs text-slate-500">{m.email} · {m.phone || '—'}</div>
+                      <div className="text-xs text-slate-500">{m.designation || '—'} · {m.department || '—'}</div>
+                    </div>
+                    <Badge className={m.match_score >= 100 ? 'bg-green-100 text-green-700' : m.match_score >= 60 ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-700'}>
+                      score {m.match_score}
+                    </Badge>
+                    <Button size="sm" onClick={() => mergeInto(matchOrphan.user.user_id, m.employee_id)} disabled={busy} data-testid={`merge-into-${m.employee_id}`} className="bg-blue-600 hover:bg-blue-700 text-white">
+                      <GitMerge className="w-3.5 h-3.5 mr-1" /> Merge here
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
     </div>
   );
 }

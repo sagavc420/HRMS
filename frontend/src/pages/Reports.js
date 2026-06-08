@@ -5,6 +5,7 @@ import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Progress } from '../components/ui/progress';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import AIReport from './AIReport';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
@@ -165,6 +166,9 @@ export default function Reports() {
           <TabsTrigger value="attendance" data-testid="tab-attendance">Attendance</TabsTrigger>
           <TabsTrigger value="compliance" data-testid="tab-compliance">Compliance</TabsTrigger>
           <TabsTrigger value="custom" data-testid="tab-custom">Custom Reports</TabsTrigger>
+          <TabsTrigger value="ai" data-testid="tab-ai">
+            <span className="inline-flex items-center gap-1">AI Report <Badge className="bg-purple-600 text-white text-[10px] px-1.5 py-0">AI</Badge></span>
+          </TabsTrigger>
         </TabsList>
 
         {/* Overview Tab */}
@@ -564,6 +568,11 @@ export default function Reports() {
               </div>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        {/* AI Report Tab (merged from /ai-report) */}
+        <TabsContent value="ai" className="space-y-6">
+          <AIReport embedded />
         </TabsContent>
 
       </Tabs>

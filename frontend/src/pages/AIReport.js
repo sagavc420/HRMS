@@ -163,8 +163,9 @@ function SuccessionCard({ plan }) {
   );
 }
 
-export default function AIReport() {
-  const { selectedEntity } = useOutletContext() || {};
+export default function AIReport({ embedded = false }) {
+  const ctx = useOutletContext() || {};
+  const { selectedEntity } = ctx;
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
