@@ -246,10 +246,23 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 49)
+## Upcoming Tasks (post Iter 50)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) "Policy Comparison" view for HR
+
+### Iteration 50 (Feb 2026) — Hierarchy reorg, Module toggle per institute, Sidebar/Admin consolidation, Department CRUD
+- **Backend** `POST /api/branches/cleanup-test-data` — hard-deletes every entity whose name matches accumulated pytest/E2E patterns (Pytest*, PytestInst_, PI_, TEST_ENT*, WizInst_, BAInst_, InstWalk_, FT[0-9], InhParent_, etc.) **plus** their employees / users / attendance / leaves / payroll / face_registrations / leave_balances / leave_policies / approval_hierarchies / geofence_configs / departments. Supports `dry_run: true` for preview.
+- **Backend** `POST /api/branches/seed-real-trust` — idempotent. Creates or renames the single Trust root, merges every other Level-0 trust into it, re-parents orphan entities under the trust, recomputes ancestors + level for every entity downstream.
+- **Backend** `enabled_modules: List[str]` is now persisted on entity docs (institutes + branches). The institute-with-branches wizard accepts it and branches inherit the institute's list unless overridden.
+- **Backend** `DELETE /api/departments/{id}` (with `?force=true` override) + `POST /api/departments/cleanup-unused` for bulk-deleting zero-staff departments. Both audit-logged.
+- **One-shot DB cleanup applied on preview**: 87 + 24 = **111 test entities purged** (95 employees / 131 users / 1045+253 leave balances) and the real Trust "**Sou. Sushila Dhanchand Ghodawat Charitable Trust**" (code: SSDGCT) seeded as the single Level-0 root. Real tree is now: Trust → SGI + SGI Junior College.
+- **Frontend** `Branches.js` — Create-Institute wizard Step 1 has a new "Modules to enable" section (11 module checkboxes + "Tick all/Uncheck all" toggle). Choice persists on the institute and cascades to its branches.
+- **Frontend** `Layout.js` — sidebar items now filter by the user's institute `enabled_modules` (super_admin and users without an entity_id are never filtered).
+- **Frontend** `AdminPanel.js` — tabs reduced from 8 → 6. **Removed**: Users tab (use Directory + New User), Institutes tab (use Branches sidebar item), Records tab (use Audit Trail). **Added**: Departments tab with full CRUD + "Cleanup Unused" button.
+- **Frontend** `Layout.js` — sidebar items "Users" and "Institutes" hidden for super_admin (consolidated into Admin Panel / Branches respectively).
+- **Frontend** New `components/DepartmentsManager.js` — list every department with active-staff count badge, filter by institute, add new, delete one (force when in use), bulk-cleanup unused.
+- **Testing**: 5/5 new pytest in `test_iter50_cleanup_modules_departments.py` PASS (dry-run is non-destructive, seed-real-trust is idempotent, wizard stores enabled_modules + cascades to branches, dept-delete blocks when in use → 409 + ?force=true unblocks, cleanup-unused removes zero-staff depts). Combined regression: 29/29 across iter 45+47+48+49+50 suites.
 
 ### Iteration 49 (Feb 2026) — Cross-Institute viewer (Chairman / Trustee / Auditor) provisionable from UI
 - **Backend** `routes/branches.py` — `/branches/tree` and `/branches/consolidated-dashboard` no longer hard-block non-system roles; they now also accept any user whose `permissions` set contains `branches.view`. Lets a Chairman / Trustee with the granted permission see the institute tree + roll-up dashboard.

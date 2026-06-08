@@ -200,6 +200,254 @@ async def seed_trust_root(request: Request, current_user: dict = Depends(get_cur
     return {"message": f"Trust root created — {res.modified_count} entities re-parented", "entity": trust, "created": True, "reparented": res.modified_count}
 
 
+@router.post("/branches/cleanup-test-data")
+async def cleanup_test_data(request: Request, current_user: dict = Depends(get_current_user)):
+    """Hard-delete every entity whose name matches a test-data pattern, along with all
+    of its dependent records (employees, users, attendance, leaves, payroll, etc.).
+
+    Body (optional): {
+      "patterns": [<regex>, ...],   # additional name patterns to delete (regex)
+      "dry_run": bool               # default false; when true returns the matches WITHOUT deleting
+    }
+
+    Default patterns target accumulated pytest/E2E pollution:
+      Pytest, PytestInst_, TEST_ENT, WizInst_, BAInst_, InstWalk_, AtigreBr_,
+      InhParent_, InhChild_, BareChild_, WBr1_, WBr2_, BAInst_, FT[0-9], Test-,
+      E2E\\b, MDTest, Test_, TEST_BULK_
+
+    Super Admin only.
+    """
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    body = await request.json() if request.headers.get("content-length") and int(request.headers.get("content-length", "0") or 0) > 0 else {}
+
+    import re as _re
+    DEFAULT_PATTERNS = [
+        r"^Pytest", r"^PytestInst_", r"^TEST_ENT", r"^WizInst_", r"^BAInst_",
+        r"^InstWalk_", r"^AtigreBr_", r"^InhParent_", r"^InhChild_", r"^BareChild_",
+        r"^WBr[0-9]_", r"^FT[0-9]", r"^Test-", r"^E2E\b", r"^MDTest", r"^Test_",
+        r"^TEST_BULK_", r"^CHBR_", r"^OUT_", r"^Pytest Trust", r"^Test_Trust",
+    ]
+    user_patterns = body.get("patterns") or []
+    all_patterns = DEFAULT_PATTERNS + list(user_patterns)
+    dry_run = bool(body.get("dry_run", False))
+
+    # Find every entity whose name matches any pattern
+    or_clauses = [{"name": {"$regex": p, "$options": "i"}} for p in all_patterns]
+    matches = await db.entities.find({"$or": or_clauses}, {"_id": 0}).to_list(2000)
+    match_ids = [m["entity_id"] for m in matches]
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "would_delete": len(matches),
+            "entities": [{"entity_id": m["entity_id"], "name": m["name"], "code": m.get("code"), "level": m.get("level")} for m in matches],
+        }
+
+    if not match_ids:
+        return {"deleted_entities": 0, "deleted_employees": 0, "deleted_users": 0}
+
+    # Find employees that belong to these entities (so we can wipe their dependent records too)
+    emp_docs = await db.employees.find({"entity_id": {"$in": match_ids}}, {"_id": 0, "employee_id": 1, "email": 1}).to_list(5000)
+    emp_ids = [e["employee_id"] for e in emp_docs]
+    emp_emails = [e.get("email", "") for e in emp_docs if e.get("email")]
+
+    # Find users with matching entity_id OR matching email of test employees
+    user_query = {"$or": [{"entity_id": {"$in": match_ids}}]}
+    if emp_emails:
+        user_query["$or"].append({"email": {"$in": emp_emails}})
+    test_users = await db.users.find(user_query, {"_id": 0, "user_id": 1}).to_list(5000)
+    user_ids = [u["user_id"] for u in test_users]
+
+    # Delete dependent records first
+    summary = {}
+    for coll in ("attendance", "leaves", "leave_balances", "payroll", "face_registrations",
+                 "performance_reviews", "documents", "salary_revisions",
+                 "employee_corrections", "lnd_activities", "service_book_entries"):
+        try:
+            if emp_ids:
+                r = await db[coll].delete_many({"employee_id": {"$in": emp_ids}})
+                summary[coll] = r.deleted_count
+        except Exception:
+            summary[coll] = "skipped"
+
+    # Settings tied to the entities
+    for coll in ("leave_policies", "approval_hierarchies", "geofence_configs", "departments"):
+        try:
+            r = await db[coll].delete_many({"entity_id": {"$in": match_ids}})
+            summary[coll] = r.deleted_count
+        except Exception:
+            summary[coll] = "skipped"
+
+    # Recruitment artefacts tied to entities
+    try:
+        await db.recruitment_jobs.delete_many({"entity_id": {"$in": match_ids}})
+    except Exception:
+        pass
+
+    # Now delete the employees and users themselves
+    del_emps = 0
+    if emp_ids:
+        r = await db.employees.delete_many({"employee_id": {"$in": emp_ids}})
+        del_emps = r.deleted_count
+
+    del_users = 0
+    if user_ids:
+        r = await db.users.delete_many({"user_id": {"$in": user_ids}})
+        del_users = r.deleted_count
+
+    # Finally, delete the entities
+    r = await db.entities.delete_many({"entity_id": {"$in": match_ids}})
+    del_entities = r.deleted_count
+
+    await log_audit(
+        current_user, "cleanup_test_data", "entity", "BULK",
+        f"Deleted {del_entities} test entities, {del_emps} employees, {del_users} users"
+    )
+
+    return {
+        "deleted_entities": del_entities,
+        "deleted_employees": del_emps,
+        "deleted_users": del_users,
+        "deleted_dependents": summary,
+    }
+
+
+@router.post("/branches/seed-real-trust")
+async def seed_real_trust(request: Request, current_user: dict = Depends(get_current_user)):
+    """Reorganise: ensure exactly one Trust root with the requested name. Re-parent
+    every TRULY ORPHAN entity (no parent OR parent doesn't exist anymore) under this
+    Trust. Then promote every direct child of the Trust to Level 1, recompute the
+    ancestors chain for every entity downstream.
+
+    Body: {
+      "name": "Sou. Sushila Dhanchand Ghodawat Charitable Trust",
+      "code": "SSDGCT",
+      "city": "Kolhapur",
+      "state": "Maharashtra",
+      "merge_existing_trusts": bool   # default true: collapse all other Level-0 trusts into this one
+    }
+    Idempotent. Super Admin only.
+    """
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+    body = await request.json() if request.headers.get("content-length") and int(request.headers.get("content-length", "0") or 0) > 0 else {}
+
+    name = (body.get("name") or "Sou. Sushila Dhanchand Ghodawat Charitable Trust").strip()
+    code = (body.get("code") or "SSDGCT").strip().upper()
+    city = (body.get("city") or "Kolhapur").strip()
+    state = (body.get("state") or "Maharashtra").strip()
+    merge_existing = bool(body.get("merge_existing_trusts", True))
+
+    import uuid as _u
+
+    # 1) Find or create THE Trust (matched by name OR code, level 0)
+    trust = await db.entities.find_one(
+        {"$or": [{"code": code}, {"name": name}], "level": 0}, {"_id": 0}
+    )
+    created = False
+    if not trust:
+        trust = {
+            "entity_id": f"entity_{_u.uuid4().hex[:8]}",
+            "name": name,
+            "type": "Trust / Holding",
+            "code": code,
+            "city": city,
+            "state": state,
+            "parent_entity_id": None,
+            "ancestors": [],
+            "level": 0,
+            "is_active": True,
+            "created_by": current_user.get("user_id"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.entities.insert_one(trust)
+        trust.pop("_id", None)
+        created = True
+    else:
+        # Patch name/code/city/state on the existing trust to match the desired identity
+        await db.entities.update_one(
+            {"entity_id": trust["entity_id"]},
+            {"$set": {"name": name, "code": code, "city": city, "state": state, "level": 0,
+                      "parent_entity_id": None, "ancestors": []}}
+        )
+
+    trust_id = trust["entity_id"]
+    merged = 0
+
+    # 2) If asked, collapse every OTHER Level-0 "Trust" entity into this one
+    if merge_existing:
+        other_trusts = await db.entities.find(
+            {"level": 0, "entity_id": {"$ne": trust_id}}, {"_id": 0}
+        ).to_list(50)
+        for ot in other_trusts:
+            ot_id = ot["entity_id"]
+            # Re-parent every direct child of ot to the real trust
+            await db.entities.update_many(
+                {"parent_entity_id": ot_id},
+                {"$set": {"parent_entity_id": trust_id}}
+            )
+            # Delete the now-orphan old trust
+            await db.entities.delete_one({"entity_id": ot_id})
+            merged += 1
+
+    # 3) Re-parent any TRULY ORPHAN entity (parent missing) under the real Trust
+    all_entities = await db.entities.find({}, {"_id": 0, "entity_id": 1, "parent_entity_id": 1}).to_list(5000)
+    valid_ids = {e["entity_id"] for e in all_entities}
+    orphan_ids = [
+        e["entity_id"] for e in all_entities
+        if e["entity_id"] != trust_id and (
+            not e.get("parent_entity_id") or e.get("parent_entity_id") not in valid_ids
+        )
+    ]
+    if orphan_ids:
+        await db.entities.update_many(
+            {"entity_id": {"$in": orphan_ids}},
+            {"$set": {"parent_entity_id": trust_id}}
+        )
+
+    # 4) Rebuild ancestors + level for EVERY entity from scratch
+    parent_map = {}
+    for e in await db.entities.find({}, {"_id": 0, "entity_id": 1, "parent_entity_id": 1}).to_list(5000):
+        parent_map[e["entity_id"]] = e.get("parent_entity_id")
+
+    def chain(eid):
+        c = []
+        cur = parent_map.get(eid)
+        guard = 0
+        while cur and guard < 50:
+            c.append(cur)
+            cur = parent_map.get(cur)
+            guard += 1
+        return list(reversed(c))
+
+    bulk_updates = 0
+    for eid in parent_map:
+        ancestors = chain(eid)
+        level = len(ancestors)
+        await db.entities.update_one(
+            {"entity_id": eid},
+            {"$set": {"ancestors": ancestors, "level": level}}
+        )
+        bulk_updates += 1
+
+    await log_audit(
+        current_user, "seed_real_trust", "entity", trust_id,
+        f"Seeded '{name}' (code={code}). Created={created}, merged={merged} other trusts, reparented_orphans={len(orphan_ids)}, recomputed={bulk_updates} ancestors."
+    )
+
+    refreshed_trust = await db.entities.find_one({"entity_id": trust_id}, {"_id": 0})
+    return {
+        "trust": refreshed_trust,
+        "created": created,
+        "merged_other_trusts": merged,
+        "reparented_orphans": len(orphan_ids),
+        "ancestors_recomputed": bulk_updates,
+    }
+
+
+
+
 @router.post("/branches/rebuild-ancestors")
 async def rebuild_ancestors(current_user: dict = Depends(get_current_user)):
     """Walk the parent chain for every entity and rebuild ancestors + level fields.
@@ -393,6 +641,7 @@ async def create_institute_with_branches(request: Request, current_user: dict = 
 
     # ----- Build institute doc -----
     inst_id = f"entity_{_uu.uuid4().hex[:8]}"
+    enabled_modules = list(inst.get("enabled_modules") or [])
     inst_doc = {
         "entity_id": inst_id,
         "name": name,
@@ -407,6 +656,7 @@ async def create_institute_with_branches(request: Request, current_user: dict = 
         "parent_entity_id": parent_id,
         "ancestors": inst_ancestors,
         "level": inst_level,
+        "enabled_modules": enabled_modules,
         "is_active": True,
         "created_by": current_user.get("user_id"),
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -442,6 +692,8 @@ async def create_institute_with_branches(request: Request, current_user: dict = 
             "parent_entity_id": inst_id,
             "ancestors": inst_ancestors + [inst_id],
             "level": inst_level + 1,
+            # Branches inherit the institute's enabled_modules unless explicitly overridden
+            "enabled_modules": list(b.get("enabled_modules") or enabled_modules),
             "is_active": True,
             "created_by": current_user.get("user_id"),
             "created_at": datetime.now(timezone.utc).isoformat(),

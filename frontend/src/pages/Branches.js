@@ -5,6 +5,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Badge } from '../components/ui/badge';
+import { Checkbox } from '../components/ui/checkbox';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from '../components/ui/dialog';
@@ -91,7 +92,7 @@ export default function Branches() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState(1);
   const [wizardForm, setWizardForm] = useState({
-    institute: { name: '', type: 'Engineering (AICTE)', code: '', city: '', state: 'Maharashtra', contact_email: '', contact_phone: '', address: '', parent_entity_id: '' },
+    institute: { name: '', type: 'Engineering (AICTE)', code: '', city: '', state: 'Maharashtra', contact_email: '', contact_phone: '', address: '', parent_entity_id: '', enabled_modules: [] },
     branches: [{ name: '', code: '', type: 'Branch', city: '', state: '' }],
     admin: { name: '', email: '', phone: '', password: '' }
   });
@@ -101,9 +102,34 @@ export default function Branches() {
     contact_email: '', contact_phone: '', address: '', parent_entity_id: ''
   });
   const [seedForm, setSeedForm] = useState({
-    name: 'Sanjay Ghodawat Trust', code: 'SGT', city: 'Kolhapur', state: 'Maharashtra'
+    name: 'Sou. Sushila Dhanchand Ghodawat Charitable Trust', code: 'SSDGCT', city: 'Kolhapur', state: 'Maharashtra'
   });
   const [submitting, setSubmitting] = useState(false);
+
+  // List of toggle-able modules at institute creation time (matches sidebar items + functional modules)
+  const INSTITUTE_MODULES = [
+    { key: 'attendance', label: 'Attendance' },
+    { key: 'leaves', label: 'Leaves' },
+    { key: 'payroll', label: 'Payroll' },
+    { key: 'recruitment', label: 'Recruitment' },
+    { key: 'performance', label: 'Performance' },
+    { key: 'lnd', label: 'Learning & Development' },
+    { key: 'documents', label: 'Documents' },
+    { key: 'notices', label: 'Notices' },
+    { key: 'reports', label: 'Reports & Analytics' },
+    { key: 'ai_report', label: 'AI Report' },
+    { key: 'audit', label: 'Audit Trail' },
+  ];
+  const toggleModule = (key) => setWizardForm((f) => {
+    const cur = new Set(f.institute.enabled_modules || []);
+    if (cur.has(key)) cur.delete(key); else cur.add(key);
+    return { ...f, institute: { ...f.institute, enabled_modules: Array.from(cur) } };
+  });
+  const allModulesOn = (wizardForm.institute.enabled_modules || []).length === INSTITUTE_MODULES.length;
+  const toggleAllModules = () => setWizardForm((f) => ({
+    ...f,
+    institute: { ...f.institute, enabled_modules: allModulesOn ? [] : INSTITUTE_MODULES.map((m) => m.key) },
+  }));
 
   const fetchTree = useCallback(async () => {
     try {
@@ -792,6 +818,28 @@ export default function Branches() {
                   <div className="col-span-2">
                     <Label>Address</Label>
                     <Input value={wizardForm.institute.address} onChange={(e) => setWizardForm((f) => ({ ...f, institute: { ...f.institute, address: e.target.value } }))} data-testid="wizard-institute-address" />
+                  </div>
+                  <div className="col-span-2 border-t pt-3 mt-1">
+                    <div className="flex items-center justify-between mb-2">
+                      <div>
+                        <Label className="text-sm font-semibold">Modules to enable</Label>
+                        <p className="text-xs text-slate-500">Only ticked modules will appear in the sidebar for users of this institute and its branches. Tick all if unsure — you can change this later.</p>
+                      </div>
+                      <Button size="sm" variant="outline" type="button" onClick={toggleAllModules} data-testid="wizard-toggle-all-modules">
+                        {allModulesOn ? 'Uncheck all' : 'Tick all'}
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                      {INSTITUTE_MODULES.map((m) => {
+                        const on = (wizardForm.institute.enabled_modules || []).includes(m.key);
+                        return (
+                          <label key={m.key} className={'flex items-center gap-2 rounded-md border p-2 cursor-pointer text-sm ' + (on ? 'bg-blue-50 dark:bg-blue-950 border-blue-300' : 'border-slate-200 dark:border-slate-800')} data-testid={'wizard-module-' + m.key}>
+                            <Checkbox checked={on} onCheckedChange={() => toggleModule(m.key)} />
+                            <span>{m.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               ) : null}

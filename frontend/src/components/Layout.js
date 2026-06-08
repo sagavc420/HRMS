@@ -23,7 +23,24 @@ import BirthdayNotification from './BirthdayNotification';
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
-const getNavItems = (userRole, userPerms = []) => {
+
+// Maps each sidebar path to the enabled_modules key the institute must have ticked.
+// Items NOT in this map are always shown (Dashboard, Employees, Settings, etc.).
+const PATH_TO_MODULE_KEY = {
+  '/attendance': 'attendance',
+  '/leaves': 'leaves',
+  '/payroll': 'payroll',
+  '/recruitment': 'recruitment',
+  '/performance': 'performance',
+  '/learning-development': 'lnd',
+  '/documents': 'documents',
+  '/notices': 'notices',
+  '/reports': 'reports',
+  '/ai-report': 'ai_report',
+  '/audit-trail': 'audit',
+};
+
+const getNavItems = (userRole, userPerms = [], institute = null) => {
   const perms = new Set(userPerms || []);
   const has = (p) => perms.has(p);
   const isRole = (...roles) => roles.includes(userRole);
@@ -44,9 +61,11 @@ const getNavItems = (userRole, userPerms = []) => {
     baseItems.push({ path: '/reports', label: 'Reports', icon: BarChart3 });
   }
 
-  // User management for HR and above OR users.view permission
-  if (isRole('super_admin', 'admin', 'hr', 'finance') || has('users.view')) {
-    baseItems.push({ path: '/users', label: 'Users', icon: UserCog });
+  // User management — folded into Admin Panel for super_admin. For finance/HR, keep the standalone page.
+  if (isRole('admin', 'hr', 'finance') || has('users.view')) {
+    if (userRole !== 'super_admin') {
+      baseItems.push({ path: '/users', label: 'Users', icon: UserCog });
+    }
   }
 
   // Leave Policy for HR and Super Admin
@@ -85,10 +104,9 @@ const getNavItems = (userRole, userPerms = []) => {
     baseItems.push({ path: '/branches', label: 'Branches', icon: GitBranch });
   }
 
-  // Add role management for super_admin only
+  // Add role management for super_admin only (Roles + Approval Flow — Institutes folded into Branches)
   if (userRole === 'super_admin') {
     baseItems.push({ path: '/roles', label: 'Roles', icon: Shield });
-    baseItems.push({ path: '/institutes', label: 'Institutes', icon: Building2 });
     baseItems.push({ path: '/approval-hierarchy', label: 'Approval Flow', icon: GitBranch });
   }
   
@@ -99,7 +117,17 @@ const getNavItems = (userRole, userPerms = []) => {
   
   baseItems.push({ path: '/user-manual', label: 'Help & Guide', icon: HelpCircle });
   baseItems.push({ path: '/settings', label: 'Settings', icon: Settings });
-  
+
+  // Filter by institute enabled_modules — only if the institute has explicitly defined them.
+  // Super Admin and users without an entity (Chairman / Trustee / cross-org viewers) are never filtered.
+  const enabled = institute && Array.isArray(institute.enabled_modules) ? institute.enabled_modules : null;
+  if (userRole !== 'super_admin' && enabled && enabled.length > 0) {
+    return baseItems.filter((item) => {
+      const requiredModule = PATH_TO_MODULE_KEY[item.path];
+      if (!requiredModule) return true; // always show items not tied to a toggle-able module
+      return enabled.includes(requiredModule);
+    });
+  }
   return baseItems;
 };
 
@@ -292,7 +320,7 @@ export default function Layout() {
 
           {/* Navigation */}
           <nav className="flex-1 overflow-y-auto py-4 custom-scrollbar">
-            {getNavItems(user?.role, user?.permissions).map(item => (
+            {getNavItems(user?.role, user?.permissions, entities.find((e) => e.entity_id === user?.entity_id)).map(item => (
               <NavLink
                 key={item.path}
                 to={item.path}

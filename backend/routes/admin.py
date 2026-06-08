@@ -485,6 +485,44 @@ async def assign_hod(department_id: str, hod_user_id: str, current_user: dict = 
     return {"message": "HOD assigned successfully"}
 
 
+@router.delete("/departments/{department_id}")
+async def delete_department(department_id: str, force: bool = False, current_user: dict = Depends(require_permission("employees.delete"))):
+    """Delete a department. By default refuses if any employee is assigned to it.
+    Pass ?force=true to bypass the safety check (mostly for super admin cleanup)."""
+    dept = await db.departments.find_one({"department_id": department_id}, {"_id": 0})
+    if not dept:
+        raise HTTPException(status_code=404, detail="Department not found")
+    in_use = await db.employees.count_documents({"department": dept.get("name"), "is_active": True})
+    if in_use > 0 and not force:
+        raise HTTPException(status_code=409, detail=f"{in_use} active employee(s) are assigned to '{dept.get('name')}'. Reassign them first, or pass force=true.")
+    await db.departments.delete_one({"department_id": department_id})
+    await log_audit(current_user, "delete_department", "department", department_id, f"Deleted department: {dept.get('name')}")
+    return {"deleted": True, "department_id": department_id, "name": dept.get("name"), "had_employees": in_use}
+
+
+@router.post("/departments/cleanup-unused")
+async def cleanup_unused_departments(entity_id: Optional[str] = None, current_user: dict = Depends(require_permission("employees.delete"))):
+    """Bulk-delete every department record that has ZERO active employees.
+    If entity_id is provided, scope the cleanup to that institute."""
+    q = {}
+    if entity_id:
+        q["entity_id"] = entity_id
+    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
+        q["entity_id"] = current_user["entity_id"]
+    depts = await db.departments.find(q, {"_id": 0}).to_list(500)
+    deleted, kept = 0, 0
+    for d in depts:
+        cnt = await db.employees.count_documents({"department": d.get("name"), "is_active": True})
+        if cnt == 0:
+            await db.departments.delete_one({"department_id": d["department_id"]})
+            deleted += 1
+        else:
+            kept += 1
+    await log_audit(current_user, "cleanup_departments", "department", "BULK",
+                    f"Deleted {deleted} unused departments, kept {kept}")
+    return {"deleted": deleted, "kept": kept}
+
+
 # ==================== FINANCE MANAGER ACCOUNT SETUP ====================
 
 @router.post("/setup-finance-manager")
