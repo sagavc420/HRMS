@@ -376,8 +376,8 @@ export default function PublicApplication() {
             </CardContent>
           </Card>
 
-          <div className="flex justify-end">
-            <Button type="submit" disabled={submitting} className="bg-[#DC2626] hover:bg-[#B91C1C] text-white px-8" data-testid="submit-application-btn">
+          <div className="flex justify-center sm:justify-end pb-20 sm:pb-4">
+            <Button type="submit" disabled={submitting} className="bg-[#DC2626] hover:bg-[#B91C1C] text-white px-8 py-6 text-base w-full sm:w-auto max-w-xs shadow-lg" data-testid="submit-application-btn">
               {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null} Submit Application
             </Button>
           </div>
