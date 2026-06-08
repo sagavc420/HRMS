@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import ExecutiveDashboard from './ExecutiveDashboard';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -107,6 +108,7 @@ const CHART_COLORS = ['#DC2626', '#3B82F6', '#10B981', '#F59E0B', '#8B5CF6', '#E
 export default function Dashboard() {
   const { selectedEntity, entities } = useOutletContext() || {};
   const { user, hasPermission } = useAuth();
+
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [myLeaves, setMyLeaves] = useState([]);
@@ -1292,6 +1294,14 @@ export default function Dashboard() {
       </div>
     );
   };
+
+  // Executive Dashboard for super-admin, chairman, trustee, and any cross-institute viewer.
+  // Rendered AFTER all hooks to honor the Rules of Hooks.
+  const isExecutive = ['super_admin', 'chairman', 'trustee'].includes(user?.role) ||
+    (!user?.entity_id && !['employee', 'hod'].includes(user?.role));
+  if (isExecutive) {
+    return <ExecutiveDashboard />;
+  }
 
   if (loading) {
     return (

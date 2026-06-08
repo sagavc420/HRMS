@@ -246,10 +246,27 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 53)
+## Upcoming Tasks (post Iter 54)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) "Policy Comparison" view for HR
+
+### Iteration 54 (Feb 2026) — Executive Dashboard (51 widgets for Super Admin / Chairman / Trustee)
+- **Backend** new `routes/dashboard_executive.py` with `GET /api/dashboard/executive` — single consolidated endpoint returning data for all 51 widgets in one round-trip. Respects role scope: super_admin / users without entity_id see ALL institutes; branch_admin / scoped users see their subtree only. Sensitive fields (Top 10 Paid) are role-gated and return `top_10_paid_restricted: true` for non-admin viewers.
+  - Sections: `headcount`, `attendance`, `leaves`, `payroll`, `recruitment`, `performance`, `compliance`, `engagement`. Each section returns the chart-ready data shape (label+value pairs for pies/bars, month-series for line/area, top-N lists, etc.).
+- **Frontend** new `pages/ExecutiveDashboard.js` — 51-widget grid with:
+  - **9 sections, 6 hero KPI gradient cards** at top (headcount / attendance / pending leaves / payroll / open roles / risk alerts) with trend deltas + sub-text.
+  - **Group A — People & Headcount** (9 widgets): by institute donut, top departments bar, teaching/non-teaching pie, wing split, appointment types bar, tenure histogram, gender ratio, 12-month joiners-vs-exits area chart.
+  - **Group B — Attendance Live** (5 KPIs + 3 charts): present/absent/leave/late/geofence counters, 30-day attendance trend area, punctual top-5, per-institute attendance bar.
+  - **Group C — Leaves** (4 widgets): types pie, 6-month stacked-area trend, top 5 takers, avg approval days.
+  - **Group D — Payroll & Finance** (4 widgets, admin-gated): payroll by institute, salary band histogram, top 10 paid (admin-only), revisions KPI.
+  - **Group E — Recruitment** (5 widgets): hiring funnel (custom), open roles by department, pipeline by wing donut, avg time-to-hire KPI, 6-month applications trend.
+  - **Group F — Performance & L&D** (4 widgets): reviews donut, avg score by dept, top 5 performers, trainings KPI.
+  - **Group G — Compliance & Risk** (4 KPIs + 2 widgets): docs expiring, orphans, inactive, audit events, 24h audit spark line, compliance status per institute.
+  - **Group H — Engagement & Culture** (3 widgets): birthdays this week, work anniversaries, active notices KPI.
+- **Vibrant palette** — 10-color rotating palette (Indigo, Pink, Amber, Emerald, Red, Sky, Violet, Teal, Orange, Lime) so every widget pops visually. Each KPI card uses a gradient background with role-appropriate color.
+- **Dashboard auto-route** — Dashboard.js detects `role ∈ {super_admin, chairman, trustee}` OR `entity_id` empty AND role NOT in {employee, hod} and renders ExecutiveDashboard instead of the operational dashboard. Honors Rules of Hooks (check happens after all useState calls).
+- **Smoke screenshot** confirms 15 KPI cards + 32 chart widgets render correctly at 1920x800. 3 leftover test entities purged.
 
 ### Iteration 53 (Feb 2026) — Teaching recruitment with wing-aware designations + mobile submit-button fix
 - **Backend** `routes/recruitment.py` — `POST /recruitment/jobs` now requires `wing ∈ {"Diploma (Polytechnic)", "Degree"}` for Teaching category, and strictly enforces designation per wing:

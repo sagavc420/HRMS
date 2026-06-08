@@ -17,6 +17,7 @@ from routes.payroll import router as payroll_router
 from routes.performance import router as performance_router
 from routes.recruitment import router as recruitment_router
 from routes.dashboard import router as dashboard_router
+from routes.dashboard_executive import router as dashboard_exec_router
 from routes.reports import router as reports_router
 from routes.documents import router as documents_router
 from routes.notices import router as notices_router
@@ -53,6 +54,7 @@ api_router.include_router(payroll_router)
 api_router.include_router(performance_router)
 api_router.include_router(recruitment_router)
 api_router.include_router(dashboard_router)
+api_router.include_router(dashboard_exec_router)
 api_router.include_router(reports_router)
 api_router.include_router(documents_router)
 api_router.include_router(notices_router)
