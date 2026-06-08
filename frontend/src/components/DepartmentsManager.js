@@ -11,9 +11,12 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from './ui/select';
 import {
-  Building2, Trash2, RefreshCw, Loader2, Plus, Sparkles,
+  Building2, Trash2, RefreshCw, Loader2, Plus, Sparkles, Pencil,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from './ui/dialog';
 import { API_BASE as API } from '../lib/apiBase';
 
 const headers = () => {
@@ -30,6 +33,9 @@ export default function DepartmentsManager() {
   const [loading, setLoading] = useState(false);
   const [newDept, setNewDept] = useState({ name: '', code: '', entity_id: '' });
   const [adding, setAdding] = useState(false);
+  const [editDept, setEditDept] = useState(null);
+  const [editForm, setEditForm] = useState({ name: '', code: '', entity_id: '' });
+  const [saving, setSaving] = useState(false);
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -107,6 +113,39 @@ export default function DepartmentsManager() {
       await fetchAll();
     } catch (e) {
       toast.error(e.message);
+    }
+  };
+
+  const openEdit = (dept) => {
+    setEditDept(dept);
+    setEditForm({ name: dept.name || '', code: dept.code || '', entity_id: dept.entity_id || '' });
+  };
+
+  const saveEdit = async () => {
+    if (!editDept) return;
+    if (!editForm.name.trim()) { toast.error('Department name is required'); return; }
+    setSaving(true);
+    try {
+      const payload = {
+        name: editForm.name.trim(),
+        code: editForm.code.trim().toUpperCase(),
+        entity_id: editForm.entity_id || null,
+      };
+      const res = await fetch(`${API}/api/departments/${editDept.department_id}`, {
+        method: 'PUT', headers: jheaders(), body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'Update failed');
+      const renamed = data.employees_renamed || 0;
+      toast.success(renamed > 0
+        ? `Updated. ${renamed} employee record${renamed === 1 ? '' : 's'} also renamed.`
+        : 'Department updated');
+      setEditDept(null);
+      await fetchAll();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -217,9 +256,14 @@ export default function DepartmentsManager() {
                         {cnt === 0 ? <Badge className="bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300">Unused</Badge> : <Badge className="bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">{cnt}</Badge>}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button size="sm" variant="ghost" className="text-red-600" onClick={() => deleteDept(d)} data-testid={`dept-delete-${d.department_id}`}>
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button size="sm" variant="ghost" className="text-blue-600" onClick={() => openEdit(d)} data-testid={`dept-edit-${d.department_id}`} title="Edit / rename">
+                            <Pencil className="h-4 w-4" />
+                          </Button>
+                          <Button size="sm" variant="ghost" className="text-red-600" onClick={() => deleteDept(d)} data-testid={`dept-delete-${d.department_id}`} title={cnt > 0 ? 'Force-delete (still in use)' : 'Hard delete'}>
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -229,6 +273,53 @@ export default function DepartmentsManager() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Edit Department dialog */}
+      <Dialog open={!!editDept} onOpenChange={(o) => { if (!o) setEditDept(null); }}>
+        <DialogContent className="max-w-md" data-testid="dept-edit-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Pencil className="w-5 h-5 text-blue-600" /> Edit Department</DialogTitle>
+            <DialogDescription>
+              Renaming will also rename every existing employee currently in <strong>{editDept?.name}</strong> so payroll, leave-policy and reporting keep working.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label className="text-xs">Department Name *</Label>
+              <Input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} data-testid="dept-edit-name" />
+            </div>
+            <div>
+              <Label className="text-xs">Code</Label>
+              <Input value={editForm.code} onChange={(e) => setEditForm({ ...editForm, code: e.target.value.toUpperCase() })} data-testid="dept-edit-code" />
+            </div>
+            <div>
+              <Label className="text-xs">Institute / Branch</Label>
+              <Select value={editForm.entity_id || 'NONE'} onValueChange={(v) => setEditForm({ ...editForm, entity_id: v === 'NONE' ? '' : v })}>
+                <SelectTrigger data-testid="dept-edit-entity"><SelectValue placeholder="— none —" /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  <SelectItem value="NONE">— None —</SelectItem>
+                  {entities.map((e) => (
+                    <SelectItem key={e.entity_id} value={e.entity_id}>
+                      {'\u00A0\u00A0'.repeat(Math.max(0, e.level || 0))}{e.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {editDept && (employeeCounts[editDept.name] || 0) > 0 && (
+              <div className="text-xs text-amber-700 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-900 p-2 rounded">
+                {employeeCounts[editDept.name]} active employee(s) will be moved to the new name automatically.
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditDept(null)}>Cancel</Button>
+            <Button onClick={saveEdit} disabled={saving} data-testid="dept-edit-save" className="bg-blue-600 hover:bg-blue-700 text-white">
+              {saving ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Pencil className="w-4 h-4 mr-1" />} Save Changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

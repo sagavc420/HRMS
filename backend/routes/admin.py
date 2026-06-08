@@ -5,6 +5,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone, timedelta
 import uuid
 import logging
+import re as _re
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
@@ -467,6 +468,57 @@ async def get_departments(entity_id: Optional[str] = None, current_user: dict = 
         query["entity_id"] = current_user["entity_id"]
     departments = await db.departments.find(query, {"_id": 0}).to_list(100)
     return departments
+
+@router.put("/departments/{department_id}")
+async def update_department(department_id: str, request: Request, current_user: dict = Depends(require_permission("employees.edit"))):
+    """Update a department's name / code / entity. If the name changes, every
+    Employee currently using the old name is renamed to the new one so payroll,
+    leave-policy and reporting joins keep working."""
+    body = await request.json() if request.headers.get("content-length") and int(request.headers.get("content-length", "0") or 0) > 0 else {}
+    dept = await db.departments.find_one({"department_id": department_id}, {"_id": 0})
+    if not dept:
+        raise HTTPException(status_code=404, detail="Department not found")
+
+    old_name = dept.get("name")
+    update = {}
+    new_name = (body.get("name") or "").strip()
+    new_code = (body.get("code") or "").strip()
+    new_entity = body.get("entity_id")
+    if new_name and new_name != old_name:
+        # Refuse duplicate name within the same entity
+        scope_q = {"name": {"$regex": f"^{_re.escape(new_name)}$", "$options": "i"}, "department_id": {"$ne": department_id}}
+        if dept.get("entity_id"):
+            scope_q["entity_id"] = dept.get("entity_id")
+        dup = await db.departments.find_one(scope_q, {"_id": 0})
+        if dup:
+            raise HTTPException(status_code=409, detail=f"Another department named '{new_name}' already exists in this institute.")
+        update["name"] = new_name
+    if new_code and new_code != dept.get("code"):
+        update["code"] = new_code.upper()
+    if new_entity is not None and new_entity != dept.get("entity_id"):
+        update["entity_id"] = new_entity or None
+
+    if not update:
+        return {"updated": False, "message": "Nothing to update"}
+
+    await db.departments.update_one({"department_id": department_id}, {"$set": update})
+
+    # Cascade rename so Employees still match
+    employees_renamed = 0
+    if "name" in update:
+        r = await db.employees.update_many({"department": old_name}, {"$set": {"department": update["name"]}})
+        employees_renamed = r.modified_count
+        # Also update Users' cached department field
+        await db.users.update_many({"department": old_name}, {"$set": {"department": update["name"]}})
+
+    await log_audit(
+        current_user, "update_department", "department", department_id,
+        f"Updated {old_name}: {update}. {employees_renamed} employee(s) renamed."
+    )
+
+    new_doc = await db.departments.find_one({"department_id": department_id}, {"_id": 0})
+    return {"updated": True, "department": new_doc, "employees_renamed": employees_renamed}
+
 
 @router.put("/departments/{department_id}/assign-hod")
 async def assign_hod(department_id: str, hod_user_id: str, current_user: dict = Depends(require_permission("roles.assign"))):
