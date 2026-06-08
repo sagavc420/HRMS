@@ -135,11 +135,18 @@ export default function Recruitment() {
   const [jobDialogOpen, setJobDialogOpen] = useState(false);
   const [creatingJob, setCreatingJob] = useState(false);
   const blankForm = {
-    title: '', category: 'Teaching', departments: [], designation: '',
+    title: '', category: 'Teaching', wing: 'Degree', departments: [], designation: '',
+    designation_custom: false,
     vacancies: 1, min_experience_years: 0, pay_scale: '', eligibility: '',
     description: '', deadline: '', assigned_hod_employee_id: ''
   };
   const [jobForm, setJobForm] = useState(blankForm);
+
+  // Wing → designation catalog (matches /recruitment/teaching-meta backend)
+  const TEACHING_WINGS = {
+    'Degree': ['Professor', 'Associate Professor', 'Assistant Professor'],
+    'Diploma (Polytechnic)': ['Lecturer'],
+  };
   const [qrJob, setQrJob] = useState(null);
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [purgeConfirm, setPurgeConfirm] = useState('');
@@ -533,6 +540,7 @@ export default function Recruitment() {
                   <CardContent className="space-y-2">
                     <div className="flex flex-wrap gap-1.5 text-[11px]">
                       <Badge variant="outline">{j.category}</Badge>
+                      {j.wing && <Badge variant="outline" className="ml-1 text-[10px] bg-purple-50 border-purple-200 text-purple-700">{j.wing}</Badge>}
                       <Badge variant="outline">Code: {j.job_code}</Badge>
                       <Badge variant="outline">{j.vacancies} vac.</Badge>
                       {j.min_experience_years > 0 && <Badge variant="outline">{j.min_experience_years}+ yrs</Badge>}
@@ -652,12 +660,40 @@ export default function Recruitment() {
               <div><Label>Title *</Label><Input value={jobForm.title} onChange={(e) => setJobForm({ ...jobForm, title: e.target.value })} placeholder="e.g. Assistant Professor — Computer Science" data-testid="job-title-input" /></div>
               <div>
                 <Label>Category *</Label>
-                <Select value={jobForm.category} onValueChange={(v) => setJobForm({ ...jobForm, category: v })}>
+                <Select value={jobForm.category} onValueChange={(v) => {
+                  // Reset wing + designation when category flips
+                  const next = { ...jobForm, category: v };
+                  if (v === 'Teaching') {
+                    next.wing = jobForm.wing || 'Degree';
+                    next.designation = TEACHING_WINGS[next.wing]?.[0] || '';
+                    next.designation_custom = false;
+                  } else {
+                    next.wing = '';
+                    next.designation_custom = false;
+                  }
+                  setJobForm(next);
+                }}>
                   <SelectTrigger data-testid="job-category-select"><SelectValue /></SelectTrigger>
                   <SelectContent>{CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
                 </Select>
                 <p className="text-[11px] text-slate-500 mt-1">{jobForm.category === 'Teaching' ? 'Uses Teaching biodata format.' : 'Uses Non-Teaching biodata format.'}</p>
               </div>
+              {jobForm.category === 'Teaching' && (
+                <div>
+                  <Label>Wing *</Label>
+                  <Select value={jobForm.wing} onValueChange={(v) => setJobForm({
+                    ...jobForm, wing: v,
+                    designation: TEACHING_WINGS[v]?.[0] || '',
+                    designation_custom: false,
+                  })}>
+                    <SelectTrigger data-testid="job-wing-select"><SelectValue placeholder="Select wing" /></SelectTrigger>
+                    <SelectContent>
+                      {Object.keys(TEACHING_WINGS).map((w) => <SelectItem key={w} value={w}>{w}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-slate-500 mt-1">{jobForm.wing === 'Diploma (Polytechnic)' ? 'Diploma wing — only Lecturer posts.' : 'Degree wing — Professor / Associate / Assistant.'}</p>
+                </div>
+              )}
               <div className="md:col-span-2">
                 <Label>Departments <span className="text-xs text-slate-500">(comma- or Enter-separated; leave blank if institute-wide)</span></Label>
                 <DepartmentTagInput
@@ -672,7 +708,36 @@ export default function Recruitment() {
                     : 'Add multiple departments to avoid creating a separate post for each.'}
                 </p>
               </div>
-              <div><Label>Designation</Label><Input value={jobForm.designation} onChange={(e) => setJobForm({ ...jobForm, designation: e.target.value })} placeholder="Assistant Professor / Lecturer / Clerk" data-testid="job-designation-input" /></div>
+              <div className="md:col-span-2">
+                <Label className="flex items-center justify-between">
+                  Designation
+                  {jobForm.category === 'Teaching' && (
+                    <span className="text-[11px] font-normal flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={!!jobForm.designation_custom}
+                        onChange={(e) => setJobForm({
+                          ...jobForm,
+                          designation_custom: e.target.checked,
+                          designation: e.target.checked ? jobForm.designation : (TEACHING_WINGS[jobForm.wing]?.[0] || ''),
+                        })}
+                        data-testid="job-designation-custom-toggle"
+                      />
+                      Custom designation
+                    </span>
+                  )}
+                </Label>
+                {jobForm.category === 'Teaching' && !jobForm.designation_custom ? (
+                  <Select value={jobForm.designation} onValueChange={(v) => setJobForm({ ...jobForm, designation: v })}>
+                    <SelectTrigger data-testid="job-designation-select"><SelectValue placeholder="Select designation" /></SelectTrigger>
+                    <SelectContent>
+                      {(TEACHING_WINGS[jobForm.wing] || []).map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input value={jobForm.designation} onChange={(e) => setJobForm({ ...jobForm, designation: e.target.value })} placeholder="Sr. Assistant Professor / Adjunct Faculty / Visiting Lecturer / Clerk" data-testid="job-designation-input" />
+                )}
+              </div>
               <div><Label>Vacancies</Label><Input type="number" min="1" value={jobForm.vacancies} onChange={(e) => setJobForm({ ...jobForm, vacancies: e.target.value })} data-testid="job-vacancies-input" /></div>
               <div><Label>Min. Experience (yrs)</Label><Input type="number" min="0" step="0.5" value={jobForm.min_experience_years} onChange={(e) => setJobForm({ ...jobForm, min_experience_years: e.target.value })} data-testid="job-exp-input" /></div>
               <div><Label>Pay Scale</Label><Input value={jobForm.pay_scale} onChange={(e) => setJobForm({ ...jobForm, pay_scale: e.target.value })} placeholder="As per AICTE/DBATU norms" data-testid="job-pay-input" /></div>

@@ -211,7 +211,10 @@ export default function PublicApplication() {
                 <p className="text-sm opacity-90 mt-1">{job.title}</p>
                 {headerSubtitle && <p className="text-xs opacity-80">{headerSubtitle}</p>}
               </div>
-              <Badge className="bg-white/20 text-white border-white/40">{job.schema === 'teaching' ? 'Teaching' : 'Non-Teaching'}</Badge>
+              <div className="flex flex-col items-end gap-1">
+                <Badge className="bg-white/20 text-white border-white/40">{job.schema === 'teaching' ? 'Teaching' : 'Non-Teaching'}</Badge>
+                {job.wing && <Badge className="bg-white/20 text-white border-white/40 text-[10px]">{job.wing}</Badge>}
+              </div>
             </div>
           </CardHeader>
           <CardContent className="pt-4 space-y-1 text-sm">

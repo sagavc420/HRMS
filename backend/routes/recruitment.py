@@ -104,6 +104,18 @@ async def rc_meta_hods(current_user: dict = Depends(get_current_user)):
 
 ATS_PIPELINE_STAGES = ["Applied", "Screening", "Credential_Review", "Demo_Lecture", "Interview", "Offer", "Hired"]
 
+
+@router.get("/recruitment/teaching-meta")
+async def rc_teaching_meta(current_user: dict = Depends(get_current_user)):
+    """Returns the wing → designation catalog used by the Create Teaching Job form."""
+    return {
+        "wings": [
+            {"value": "Diploma (Polytechnic)", "designations": ["Lecturer"]},
+            {"value": "Degree", "designations": ["Professor", "Associate Professor", "Assistant Professor"]},
+        ],
+        "allow_custom_designation": True,
+    }
+
 @router.post("/ats/positions")
 async def create_ats_position(request: Request, current_user: dict = Depends(get_current_user)):
     """Create a new job posting position"""
@@ -664,6 +676,27 @@ async def rc_create_job(request: Request, current_user: dict = Depends(get_curre
     if not title or category not in ("Teaching", "Non-Teaching", "Technical", "Admin"):
         raise HTTPException(status_code=400, detail="title and category (Teaching/Non-Teaching/Technical/Admin) are required")
 
+    # Wing — only used for Teaching category
+    ALLOWED_WINGS = {"Diploma (Polytechnic)", "Degree"}
+    DIPLOMA_DESIGNATIONS = {"Lecturer"}
+    DEGREE_DESIGNATIONS = {"Professor", "Associate Professor", "Assistant Professor"}
+    wing = (body.get("wing") or "").strip() or None
+    designation = (body.get("designation") or "").strip()
+    designation_custom = bool(body.get("designation_custom", False))
+    if category == "Teaching":
+        if wing not in ALLOWED_WINGS:
+            raise HTTPException(status_code=400, detail=f"Teaching jobs require wing to be one of: {sorted(ALLOWED_WINGS)}")
+        # Strict designation check unless designation_custom flag is set
+        if not designation_custom:
+            allowed = DIPLOMA_DESIGNATIONS if wing == "Diploma (Polytechnic)" else DEGREE_DESIGNATIONS
+            if designation not in allowed:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"For Teaching / {wing}, designation must be one of {sorted(allowed)} OR set designation_custom=true for a custom value.",
+                )
+    else:
+        wing = None  # never store wing on non-teaching jobs
+
     # Determine biodata schema:
     # Teaching → 'teaching' schema. All others → 'non_teaching' schema.
     schema = "teaching" if category == "Teaching" else "non_teaching"
@@ -694,11 +727,13 @@ async def rc_create_job(request: Request, current_user: dict = Depends(get_curre
         "job_code": code,
         "title": title,
         "category": category,
+        "wing": wing,
         "schema": schema,
         "entity_id": body.get("entity_id") or current_user.get("entity_id", ""),
         "department": department,
         "departments": departments,
-        "designation": (body.get("designation") or "").strip(),
+        "designation": designation,
+        "designation_custom": designation_custom,
         "vacancies": int(body.get("vacancies") or 1),
         "min_experience_years": float(body.get("min_experience_years") or 0),
         "pay_scale": (body.get("pay_scale") or "").strip(),
@@ -782,7 +817,8 @@ async def rc_update_job(job_id: str, request: Request, current_user: dict = Depe
     if not _is_hr_or_admin(current_user):
         raise HTTPException(status_code=403, detail="Only HR / Super Admin can edit job postings")
     body = await request.json()
-    allowed = {"title", "category", "department", "departments", "designation", "vacancies", "min_experience_years",
+    allowed = {"title", "category", "department", "departments", "designation", "designation_custom",
+               "wing", "vacancies", "min_experience_years",
                "pay_scale", "eligibility", "description", "deadline", "assigned_hod_employee_id", "status"}
     updates = {k: v for k, v in body.items() if k in allowed}
     if not updates:

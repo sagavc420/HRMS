@@ -246,10 +246,28 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 51)
+## Upcoming Tasks (post Iter 53)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) "Policy Comparison" view for HR
+
+### Iteration 53 (Feb 2026) — Teaching recruitment with wing-aware designations + mobile submit-button fix
+- **Backend** `routes/recruitment.py` — `POST /recruitment/jobs` now requires `wing ∈ {"Diploma (Polytechnic)", "Degree"}` for Teaching category, and strictly enforces designation per wing:
+  - `Diploma (Polytechnic)` → only `Lecturer`
+  - `Degree` → `Professor` / `Associate Professor` / `Assistant Professor`
+  - Optional `designation_custom: true` bypasses the strict list (for "Adjunct Faculty", "Visiting Lecturer", etc.).
+  - Non-teaching jobs: wing is never required, never stored.
+- **Backend** new `GET /recruitment/teaching-meta` returns the wing → designation catalog for the form to consume dynamically.
+- **Backend** `PUT /recruitment/jobs/{id}` also accepts wing / designation_custom updates.
+- **Frontend** `Recruitment.js` Create-Job dialog now shows:
+  - A **Wing** Select (only when category=Teaching) with helper text describing the designation set
+  - A **Designation Select** auto-filtered by wing (changes when wing flips)
+  - A **Custom designation** checkbox that swaps the Select for a free-text Input
+  - Job list rows now show a purple Wing badge next to the Category badge
+- **Frontend** `PublicApplication.js`:
+  - **Mobile submit-button bug fixed** — was right-aligned and hidden behind the "Made with Emergent" badge on mobile. Now full-width centered on mobile with `pb-20 sm:pb-4` bottom padding to clear the badge area, larger tap target (`py-6 text-base`).
+  - Wing badge shown in the job header so candidates can see whether they're applying to Diploma or Degree wing.
+- **Testing**: 7/7 new pytest in `test_iter53_teaching_wings.py` PASS (meta catalog exposes the right wings, Degree accepts Associate Professor, Diploma accepts Lecturer + rejects Professor, unknown wing 400, missing wing 400, custom designation override works, non-teaching jobs don't store wing). Combined regression: still green. Smoke screenshot confirms Create Job dialog renders wing + filtered designation + custom toggle.
 
 ### Iteration 51 (Feb 2026) — Sidebar/Tabs reorg + Orphan-user lifecycle (Find/Merge/Delete/Change-Dept)
 - **Frontend** `Layout.js`:
