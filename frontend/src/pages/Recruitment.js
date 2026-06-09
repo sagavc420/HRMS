@@ -26,6 +26,7 @@ import {
 import { toast } from 'sonner';
 
 import { API_BASE as API } from '../lib/apiBase';
+import { fetchWithRetry } from '../lib/fetchWithRetry';
 
 const headers = () => {
   const t = localStorage.getItem('hrms-token');
@@ -167,7 +168,7 @@ export default function Recruitment() {
 
   const fetchJobs = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/api/recruitment/jobs`, { headers: headers(), credentials: 'include' });
+      const res = await fetchWithRetry(`${API}/api/recruitment/jobs`, { headers: headers(), credentials: 'include' });
       if (res.ok) setJobs(await res.json());
     } catch (e) { console.error(e); }
   }, []);
@@ -179,7 +180,7 @@ export default function Recruitment() {
       if (filters.department) q.set('department', filters.department);
       if (filters.category) q.set('category', filters.category);
       if (filters.status) q.set('status', filters.status);
-      const res = await fetch(`${API}/api/recruitment/applications?${q}`, { headers: headers(), credentials: 'include' });
+      const res = await fetchWithRetry(`${API}/api/recruitment/applications?${q}`, { headers: headers(), credentials: 'include' });
       if (res.ok) setApplications(await res.json());
     } catch (e) { console.error(e); }
   }, [filters]);
@@ -208,7 +209,7 @@ export default function Recruitment() {
   const fetchHodQueue = useCallback(async () => {
     if (!isHOD) return;
     try {
-      const res = await fetch(`${API}/api/recruitment/queue/hod`, { headers: headers(), credentials: 'include' });
+      const res = await fetchWithRetry(`${API}/api/recruitment/queue/hod`, { headers: headers(), credentials: 'include' });
       if (res.ok) setHodQueue(await res.json());
     } catch (e) { console.error(e); }
   }, [isHOD]);
@@ -216,7 +217,7 @@ export default function Recruitment() {
   const fetchDirectorQueue = useCallback(async () => {
     if (!isDirector) return;
     try {
-      const res = await fetch(`${API}/api/recruitment/queue/director`, { headers: headers(), credentials: 'include' });
+      const res = await fetchWithRetry(`${API}/api/recruitment/queue/director`, { headers: headers(), credentials: 'include' });
       if (res.ok) setDirectorQueue(await res.json());
     } catch (e) { console.error(e); }
   }, [isDirector]);
@@ -224,7 +225,7 @@ export default function Recruitment() {
   const fetchHireQueue = useCallback(async () => {
     if (!isHRorAdmin) return;
     try {
-      const res = await fetch(`${API}/api/recruitment/queue/hr-approval`, { headers: headers(), credentials: 'include' });
+      const res = await fetchWithRetry(`${API}/api/recruitment/queue/hr-approval`, { headers: headers(), credentials: 'include' });
       if (res.ok) setHireQueue(await res.json());
     } catch (e) { console.error(e); }
   }, [isHRorAdmin]);

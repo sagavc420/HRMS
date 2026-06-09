@@ -35,17 +35,31 @@ export default function ProtectedRoute() {
             headers: { 'Authorization': `Bearer ${token}` },
             credentials: 'include'
           });
-          
-          if (!response.ok) throw new Error('Not authenticated');
-          
-          const userData = await response.json();
-          setUser(userData);
-          setIsAuthenticated(true);
+
+          if (response.ok) {
+            const userData = await response.json();
+            setUser(userData);
+            setIsAuthenticated(true);
+            return;
+          }
+
+          // Only force logout for genuine auth failures (401 expired, 403 deactivated).
+          // 5xx / 502 / 503 from the ingress and other transient errors must NOT log
+          // the user out — keep the cached token and let the next request retry.
+          if (response.status === 401 || response.status === 403) {
+            setIsAuthenticated(false);
+            setToken(null);
+            localStorage.removeItem('hrms-token');
+          } else {
+            // Transient server error — stay authenticated optimistically.
+            console.warn('Auth check transient error', response.status, '— keeping session');
+            setIsAuthenticated(true);
+          }
         } catch (error) {
-          console.error('Auth check failed:', error);
-          setIsAuthenticated(false);
-          setToken(null);
-          localStorage.removeItem('hrms-token');
+          // Network error (offline, CORS hiccup, ingress timeout) — keep the session.
+          // Forcing a logout here is what was causing random logouts in production.
+          console.warn('Auth check network error — keeping session:', error?.message || error);
+          setIsAuthenticated(true);
         }
       };
       checkAuth();

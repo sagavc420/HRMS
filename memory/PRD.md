@@ -45,7 +45,16 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
 - **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
 
-### Iteration 54 (Feb 6, 2026) — Recruitment HOD visibility + Dashboard recruitment widget fix
+### Iteration 55 (Feb 6, 2026) — Production auth-resilience + transient-error retry
+- **Root cause** Production users (super_admin) reported random auto-logouts + intermittent "data not showing" with a "Server is busy" toast. Diagnosed: `ProtectedRoute.js` treated **any** non-OK response from `/api/auth/me` (including ingress 502/503 and network blips) as "not authenticated", wiping the token and redirecting to `/login`. Recruitment fetches had the same problem (silently blanked the table on transient errors).
+- **Fix 1 — `ProtectedRoute.js`** Only log the user out when `/api/auth/me` returns **401 / 403** (genuine auth failure). 5xx, network errors, and other transient failures now keep the cached session intact and let the next request retry. The user no longer gets bounced to /login on a single failed health check.
+- **Fix 2 — New `lib/fetchWithRetry.js`** Lightweight wrapper that retries GETs on `429/502/503/504` and network errors (3 attempts total, 350ms → 900ms backoff). Wired into the 5 critical Recruitment fetches: `fetchJobs`, `fetchApplications`, `fetchHodQueue`, `fetchDirectorQueue`, `fetchHireQueue`. The Applications tab no longer shows an empty table on a transient ingress hiccup.
+- **JWT lifetime confirmed** `JWT_EXPIRATION_HOURS = 720` (30 days) — so the auto-logout was definitely not token-expiry related.
+- **Backend tests** `test_iter55_auth_resilience.py` 4/4 PASS (`/auth/me` returns 200 with valid token, 401 with invalid/missing token, token TTL > 1 hour).
+- **Smoke test** Logged in as super_admin → navigated /recruitment → /dashboard repeatedly, no logout, applications render. Lint output for Recruitment.js shows pre-existing errors unrelated to this iteration's changes.
+- **Production deploy required** This fix is in preview only; user needs to redeploy to `hrms.sginstitute.in` for it to take effect for production users.
+
+
 - **Bug** Reported by user: "Recruitment data is not showing and when HOD rejects application the error". Two distinct root causes identified.
 - **Bug Fix 1 — HOD couldn't see /api/recruitment/applications (403)**. `rc_list_applications` only allowed `_is_hr_or_admin`. Now also accepts `hod / principal / director` and scopes the query to that HOD's department + pinned `assigned_hod_employee_id` jobs (mirrors `/queue/hod` logic). HODs only see their own department's apps; cross-dept apps stay hidden.
 - **Bug Fix 2 — Executive Dashboard recruitment widget always showed `applications_this_month: 0`**. `routes/dashboard_executive.py` queried a non-existent `submitted_at` field; applications actually store `created_at`. Changed 5 references (`submitted_at` → `created_at`) in lines 302, 303, 309, 321, 330. After fix: applications_this_month, trend_6m, time_to_hire_days all populate correctly.
