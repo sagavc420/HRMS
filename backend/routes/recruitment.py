@@ -1120,14 +1120,18 @@ async def rc_export_applications(
 
 @router.put("/recruitment/applications/{application_id}/status")
 async def rc_set_application_status(application_id: str, request: Request, current_user: dict = Depends(get_current_user)):
-    if not _is_hr_or_admin(current_user):
-        raise HTTPException(status_code=403, detail="Only HR / Super Admin can update application status")
     body = await request.json()
     new_status = (body.get("status") or "").strip()
     allowed_status = {"submitted", "shortlisted", "hod_review", "forwarded_to_director",
                       "recommended", "approved", "hired", "rejected"}
     if new_status not in allowed_status:
         raise HTTPException(status_code=400, detail=f"Invalid status. Allowed: {sorted(allowed_status)}")
+    # Permission policy: HR / Super Admin can move to ANY status. HOD / Principal / Director
+    # can REJECT or move to hod_review (their own queue actions). Other roles forbidden.
+    role = current_user.get("role")
+    if not (_is_hr_or_admin(current_user)
+            or (role in ("hod", "principal", "director") and new_status in ("rejected", "hod_review", "shortlisted"))):
+        raise HTTPException(status_code=403, detail="Not authorized to set this status")
     note = (body.get("note") or "").strip()
     res = await db.recruitment_applications.update_one(
         {"application_id": application_id},

@@ -246,10 +246,18 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Delete + Bulk Delete dialogs with checkboxes: "Hard delete" + (nested) "Also delete history".
 - **Testing**: 6/6 new pytest in `test_iter45_master_directory.py` PASS (list enrichment, single-update propagates to user, bulk-update across multiple, soft→hard delete chain, meta endpoint, non-super-admin 403). Combined 23/23 across recent suites. Frontend e2e smoke verified (98 rows render, filters/bulk bar/edit dialog all functional).
 
-## Upcoming Tasks (post Iter 54)
+## Upcoming Tasks (post Iter 55)
 - (P1) Integrate with CBCS for subject and credit hour tracking
 - (P2) Salary budget forecasting in Reporting module
 - (P2) "Policy Comparison" view for HR
+
+### Iteration 55 (Feb 2026) — HOD can reject applications + Dashboard recruitment collection fix
+- **Bug fix** `PUT /api/recruitment/applications/{id}/status` previously allowed only `hr` / `super_admin`. HODs hitting Reject got 403 — surfacing as "Server is busy" toast in production. Now permits:
+  - HR / Super Admin / Admin → any status transition
+  - HOD / Principal / Director → `rejected`, `shortlisted`, `hod_review` only (cannot mark `hired` / `approved` / `recommended`)
+  - All other roles → 403
+- **Bug fix** `routes/dashboard_executive.py` was reading from the wrong collection `db.applications` (which never had data) — now correctly reads from `db.recruitment_applications` so the Executive Dashboard's Recruitment funnel + monthly-applications KPI populate.
+- **Testing**: 3/3 new pytest in `test_iter55_hod_reject.py` PASS (HOD can reject + cannot mark hired/approved/recommended + super_admin retains full control).
 
 ### Iteration 54 (Feb 2026) — Executive Dashboard (51 widgets for Super Admin / Chairman / Trustee)
 - **Backend** new `routes/dashboard_executive.py` with `GET /api/dashboard/executive` — single consolidated endpoint returning data for all 51 widgets in one round-trip. Respects role scope: super_admin / users without entity_id see ALL institutes; branch_admin / scoped users see their subtree only. Sensitive fields (Top 10 Paid) are role-gated and return `top_10_paid_restricted: true` for non-admin viewers.

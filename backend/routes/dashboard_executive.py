@@ -299,14 +299,14 @@ async def executive_dashboard(current_user: dict = Depends(get_current_user)):
             pipeline_by_wing[j["wing"]] += int(j.get("vacancies") or 1)
 
     # Applications this month
-    app_this_month = await db.applications.count_documents({"submitted_at": {"$gte": month_start}})
-    app_last_month = await db.applications.count_documents({
+    app_this_month = await db.recruitment_applications.count_documents({"submitted_at": {"$gte": month_start}})
+    app_last_month = await db.recruitment_applications.count_documents({
         "submitted_at": {"$gte": last_month_start, "$lt": month_start}
     })
     app_delta_pct = ((app_this_month - app_last_month) / app_last_month * 100) if app_last_month else 0
 
     # Funnel
-    all_apps = await db.applications.find({}, {"_id": 0, "status": 1, "submitted_at": 1}).to_list(5000)
+    all_apps = await db.recruitment_applications.find({}, {"_id": 0, "status": 1, "submitted_at": 1}).to_list(5000)
     funnel = {
         "Applied": len(all_apps),
         "Shortlisted": sum(1 for a in all_apps if a.get("status") in ("shortlisted", "Shortlisted")),
