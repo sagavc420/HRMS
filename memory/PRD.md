@@ -45,6 +45,14 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
 - **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
 
+### Iteration 54 (Feb 6, 2026) — Recruitment HOD visibility + Dashboard recruitment widget fix
+- **Bug** Reported by user: "Recruitment data is not showing and when HOD rejects application the error". Two distinct root causes identified.
+- **Bug Fix 1 — HOD couldn't see /api/recruitment/applications (403)**. `rc_list_applications` only allowed `_is_hr_or_admin`. Now also accepts `hod / principal / director` and scopes the query to that HOD's department + pinned `assigned_hod_employee_id` jobs (mirrors `/queue/hod` logic). HODs only see their own department's apps; cross-dept apps stay hidden.
+- **Bug Fix 2 — Executive Dashboard recruitment widget always showed `applications_this_month: 0`**. `routes/dashboard_executive.py` queried a non-existent `submitted_at` field; applications actually store `created_at`. Changed 5 references (`submitted_at` → `created_at`) in lines 302, 303, 309, 321, 330. After fix: applications_this_month, trend_6m, time_to_hire_days all populate correctly.
+- **Backend tests** `test_iter54_hod_recruitment_visibility.py` — 4/4 PASS (HOD list 200, dept scoping holds, dashboard reflects real apps, HOD reject 200).
+- **Testing agent** Iter56 run — 19/20 PASS (1 legacy skip). Permission boundary verified: HOD gets 403 for `approved`/`hired`/`recommended`, 200 for `rejected`/`hod_review`/`shortlisted`. Super Admin regressions intact.
+- **Seeded** `hod.cse@sginstitute.in / hod123` (role=hod, dept=CSE) + linked employee `emp_test_hodcse` for permanent regression coverage.
+
 ## Bug Fixes (Feb 5, 2026 — Session 2: Face Registration & Attendance Flow)
 - **Face registration: prevent duplicate submissions**
   - Backend: `POST /api/face/register` now returns 409 with clear message ("A face registration request is already submitted. Please wait for HR approval.") if a pending request exists for that employee. HR auto-approve path still works and overrides any prior pending requests.
