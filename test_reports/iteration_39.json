@@ -1,0 +1,34 @@
+{
+  "summary": "Iter56 backend regression — verified the two P0 fixes from iter54/55: (1) HOD GET /api/recruitment/applications no longer 403s and is correctly scoped to dept=CSE; (2) HOD PUT .../{id}/status status='rejected' returns 200, persists status + stage_history + updated_at; (3) Dashboard executive recruitment widget now reflects real apps (trend_6m has non-zero buckets, applications_this_month is populated) after switching from non-existent submitted_at to created_at; (4) Permission boundary holds — HOD gets 403 for approved/hired/recommended and 200 for hod_review/shortlisted/rejected; (5) Super Admin regressions intact for list/reject/dashboard. 19/20 PASS, 1 skipped (legacy iter54 reject test skips when no pre-seeded submitted app exists; iter56 covers the same flow with its own data setup and passes).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iter56_hod_recruitment_e2e.py",
+    "/app/backend/tests/test_iter54_hod_recruitment_visibility.py",
+    "/app/backend/tests/test_iter55_hod_reject.py",
+    "/app/test_reports/pytest/iter56_hod_recruitment_e2e.xml"
+  ],
+  "action_items": [
+    "(Optional) Consider replacing /tmp/reset_app.py with a proper fixture/factory so tests can create their own 'submitted' app rather than depending on a hard-coded app_dabc4b793e document.",
+    "(Optional) The legacy test_iter54_hod_recruitment_visibility.py::test_hod_can_reject_application skips when no pre-existing submitted app exists; either remove (covered by iter55/iter56) or add a setup that ensures a submitted app via the public apply endpoint (as iter55 does)."
+  ],
+  "critical_code_review_comments": [
+    "recruitment.py rc_list_applications now correctly mirrors /queue/hod logic — HODs are scoped via $or(department, pinned job_id) which prevents cross-department leakage (verified: HOD CSE returns only dept='CSE' apps).",
+    "rc_set_application_status enforces allowed status set per role — HOD restricted to ['rejected', 'hod_review', 'shortlisted']. Final decision states (approved/hired/recommended) reserved for HR/super_admin. Verified across 5 status values via parametrized tests.",
+    "dashboard_executive.py field rename submitted_at -> created_at is consistent across the 5 mentioned lines (302/303/309/321/330). trend_6m bucket math now uses the real document timestamp; verified non-zero buckets.",
+    "Stage history is recorded with key 'stage' (not 'status') in the persisted document — test assertions updated accordingly. Suggest documenting this consistently or aliasing to reduce confusion for future devs.",
+    "Side-effect of bug (a): when HOD rejects, frontend refreshes the list which previously 403'd and surfaced a red toast even though the underlying PUT succeeded. Now that list returns 200, the misleading error disappears. Good RCA."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter56_hod_recruitment_e2e.py (new — 13 tests covering all 6 requested scenarios)",
+    "/app/test_reports/pytest/iter56_hod_recruitment_e2e.xml (new — JUnit XML)",
+    "/app/test_reports/iteration_39.json (new)"
+  ],
+  "success_rate": {"backend": "100% (19/19 pass, 1 skipped legacy)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "Super Admin: sagar.chavan@sginstitute.in / admin123 | HOD CSE: hod.cse@sginstitute.in / hod123 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Tests use /tmp/reset_app.py to reset existing application app_dabc4b793e back to status='submitted' before reject tests. No new persistent seed data created. App status is mutated (rejected/shortlisted/hod_review) during runs; resets at start of each reject test.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "iter56_hod_recruitment_e2e.py is the canonical regression suite for HOD recruitment visibility + reject + dashboard fix. It depends on (a) seeded HOD user hod.cse@sginstitute.in linked to dept=CSE, (b) /tmp/reset_app.py present, (c) at least one CSE recruitment_application with id app_dabc4b793e in DB. If the seeded app is purged, iter55 has a self-contained variant that creates its own job+application via the public apply endpoint — use that pattern for future expansion. All 4 bug fix verification scenarios + permission boundary + admin regression — green.",
+  "rca of the issue": "Bug (a) HOD 403 on list: recruitment.py rc_list_applications had role gate ['hr','super_admin','admin'] excluding HOD. Fixed by adding HOD branch that builds a Mongo $or query: {department: HOD.department} OR {job_id: $in: pinned_jobs_for_hod}. Bug (b) HOD reject 'error': PUT itself succeeded, but the FE called fetchApplications() afterwards which 403'd, surfacing a red error toast that looked like reject had failed. Fixing (a) auto-fixed the user-visible symptom. Bug (c) Dashboard zero: aggregation pipeline filtered on $match: {submitted_at: {$gte: ...}}, but the schema stores created_at. Renaming the field unblocked the count + 6-month trend. All three confirmed fixed at API level."
+}

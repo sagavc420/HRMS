@@ -6,6 +6,14 @@
 - Role: super_admin
 - Note: Admin email was updated from `admin@sgi.edu` → `sagar.chavan@sginstitute.in` on 2026-02-05 to enable end-to-end testing of the forgot-password OTP email flow against a real inbox (Resend verified domain: `sginstitute.in`).
 
+## HOD (CSE) — for recruitment visibility / rejection regression
+- Email: `hod.cse@sginstitute.in`
+- Password: `hod123`
+- Role: hod
+- Department: `CSE`
+- Linked Employee: `emp_test_hodcse`
+- Added 2026-02-06 (Iter 54) for verifying HOD ATS visibility & reject flow.
+
 ## Email / OTP
 - Provider: Resend
 - Sender: `hrms@sginstitute.in`

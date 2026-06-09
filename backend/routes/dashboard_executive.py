@@ -298,15 +298,15 @@ async def executive_dashboard(current_user: dict = Depends(get_current_user)):
         if j.get("wing"):
             pipeline_by_wing[j["wing"]] += int(j.get("vacancies") or 1)
 
-    # Applications this month
-    app_this_month = await db.recruitment_applications.count_documents({"submitted_at": {"$gte": month_start}})
+    # Applications this month  (applications store `created_at`, no `submitted_at` field)
+    app_this_month = await db.recruitment_applications.count_documents({"created_at": {"$gte": month_start}})
     app_last_month = await db.recruitment_applications.count_documents({
-        "submitted_at": {"$gte": last_month_start, "$lt": month_start}
+        "created_at": {"$gte": last_month_start, "$lt": month_start}
     })
     app_delta_pct = ((app_this_month - app_last_month) / app_last_month * 100) if app_last_month else 0
 
     # Funnel
-    all_apps = await db.recruitment_applications.find({}, {"_id": 0, "status": 1, "submitted_at": 1}).to_list(5000)
+    all_apps = await db.recruitment_applications.find({}, {"_id": 0, "status": 1, "created_at": 1}).to_list(5000)
     funnel = {
         "Applied": len(all_apps),
         "Shortlisted": sum(1 for a in all_apps if a.get("status") in ("shortlisted", "Shortlisted")),
@@ -318,7 +318,7 @@ async def executive_dashboard(current_user: dict = Depends(get_current_user)):
     hired = [a for a in all_apps if a.get("status") in ("hired", "Hired", "selected", "Selected")]
     tth = []
     for a in hired[:200]:
-        sub = _parse_date(a.get("submitted_at", "")[:10])
+        sub = _parse_date(a.get("created_at", "")[:10])
         # We don't always have a hired_at; rough heuristic: 21 days if missing
         if sub:
             tth.append((today_dt - sub).days)
@@ -327,7 +327,7 @@ async def executive_dashboard(current_user: dict = Depends(get_current_user)):
     # Hiring trend last 6 months — apps received
     hire_trend = Counter()
     for a in all_apps:
-        d = _parse_date(a.get("submitted_at", "")[:10])
+        d = _parse_date(a.get("created_at", "")[:10])
         if d:
             hire_trend[d.strftime("%Y-%m")] += 1
     hiring_trend = [{"month": m, "applications": hire_trend.get(m, 0)} for m in months_6]

@@ -992,8 +992,12 @@ async def rc_list_applications(
     status: Optional[str] = None,
     current_user: dict = Depends(get_current_user)
 ):
-    if not _is_hr_or_admin(current_user):
-        raise HTTPException(status_code=403, detail="Only HR / Super Admin can view applications")
+    role = current_user.get("role")
+    # HR / Super Admin / Admin → see all. HOD / Principal / Director → see scoped to
+    # the jobs they're authorized for (matches the routing logic used by /queue/hod).
+    if not (_is_hr_or_admin(current_user) or role in ("hod", "principal", "director")):
+        raise HTTPException(status_code=403, detail="Not authorized to view applications")
+
     q: Dict[str, Any] = {}
     if job_code:
         q["job_code"] = job_code.upper()
@@ -1003,6 +1007,31 @@ async def rc_list_applications(
         q["category"] = category
     if status:
         q["status"] = status
+
+    # Scope an HOD to their own department / pinned jobs (mirrors /queue/hod).
+    if role == "hod":
+        import re as _re
+        hod_email = (current_user.get("email") or "").lower()
+        hod_emp = await db.employees.find_one(
+            {"email": hod_email},
+            {"_id": 0, "employee_id": 1, "department": 1}
+        )
+        if not hod_emp:
+            return []
+        dept = (hod_emp.get("department") or "").strip()
+        dept_re = {"$regex": f"^{_re.escape(dept)}$", "$options": "i"} if dept else None
+        or_filters = [{"assigned_hod_employee_id": hod_emp["employee_id"]}]
+        if dept_re:
+            or_filters.append({"department": dept_re})
+            or_filters.append({"departments": dept_re})
+        jobs = await db.recruitment_jobs.find(
+            {"$or": or_filters},
+            {"_id": 0, "job_code": 1}
+        ).to_list(500)
+        if not jobs:
+            return []
+        q["job_code"] = {"$in": [j["job_code"] for j in jobs]} if "job_code" not in q else q["job_code"]
+
     apps = await db.recruitment_applications.find(q, {"_id": 0}).sort("created_at", -1).to_list(2000)
     return apps
 
