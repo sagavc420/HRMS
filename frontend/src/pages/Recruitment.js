@@ -27,6 +27,7 @@ import { toast } from 'sonner';
 
 import { API_BASE as API } from '../lib/apiBase';
 import { fetchWithRetry } from '../lib/fetchWithRetry';
+import { safeJson } from '../lib/safeJson';
 
 const headers = () => {
   const t = localStorage.getItem('hrms-token');
@@ -381,7 +382,7 @@ export default function Recruitment() {
         method: 'PUT', headers: jheaders(), credentials: 'include',
         body: JSON.stringify({ status, note })
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Update failed');
       toast.success(`Status -> ${status}`); refreshAllQueues();
       if (appDetail?.application_id === application_id) setAppDetail(data);
@@ -395,7 +396,7 @@ export default function Recruitment() {
         method: 'PUT', headers: jheaders(), credentials: 'include',
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Score failed');
       toast.success(`Score saved (${data.hod_score?.total}/${data.hod_score?.max_total})`);
       setAppDetail(data); refreshAllQueues();
@@ -408,7 +409,7 @@ export default function Recruitment() {
         method: 'PUT', headers: jheaders(), credentials: 'include',
         body: JSON.stringify({ note })
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Forward failed');
       toast.success('Forwarded to Director');
       setAppDetail(data); refreshAllQueues();
@@ -421,7 +422,7 @@ export default function Recruitment() {
         method: 'PUT', headers: jheaders(), credentials: 'include',
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Review failed');
       toast.success(`Director ${payload.recommendation === 'recommend' ? 'recommended' : 'rejected'} the candidate`);
       setAppDetail(data); refreshAllQueues();
@@ -434,7 +435,7 @@ export default function Recruitment() {
         method: 'PUT', headers: jheaders(), credentials: 'include',
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Offer failed');
       toast.success('Offer saved'); setAppDetail(data); refreshAllQueues();
     } catch (e) { toast.error(e.message); }
@@ -446,12 +447,12 @@ export default function Recruitment() {
       const res = await fetch(`${API}/api/recruitment/applications/${application_id}/hire-approve`, {
         method: 'PUT', headers: jheaders(), credentials: 'include', body: JSON.stringify({})
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Hire failed');
       toast.success(`Hired! Employee ID: ${data.employee_id} · temp password: ${data.temp_password}`);
       // refetch detail
       const detailRes = await fetch(`${API}/api/recruitment/applications/${application_id}`, { headers: headers(), credentials: 'include' });
-      if (detailRes.ok) setAppDetail(await detailRes.json());
+      if (detailRes.ok) setAppDetail(await safeJson(detailRes));
       refreshAllQueues();
     } catch (e) { toast.error(e.message); }
   };

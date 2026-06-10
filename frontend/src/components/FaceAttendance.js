@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { Camera, Check, Loader2, RefreshCw, X, ShieldCheck, AlertTriangle, CheckCircle } from 'lucide-react';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { safeJson } from '../lib/safeJson';
 const h = () => {
   const t = localStorage.getItem('hrms-token');
   return t ? { 'Authorization': `Bearer ${t}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
@@ -371,7 +372,7 @@ export function FaceRegistrationPanel({ employeeId, isHR = false }) {
         method: 'POST', headers: h(), credentials: 'include',
         body: JSON.stringify({ employee_id: employeeId, descriptor, face_snapshot: snapshot }),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Face registration failed. Please try again.');
       toast.success(data.message || 'Face registration submitted. Please wait for HR approval.');
       setShowCapture(false);
@@ -641,7 +642,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
         method: 'POST', headers: h(), credentials: 'include',
         body: JSON.stringify({ descriptor, latitude: location.lat, longitude: location.lng, action }),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
         // Track face mismatch failures so we can offer a Re-register path after repeated failures
         const detail = data.detail || 'Attendance marking failed. Please try again.';
