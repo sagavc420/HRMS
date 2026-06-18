@@ -17,7 +17,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import {
-  Play, Search, Download, Eye, CheckCircle,
+  Play, Search, Download, Eye, CheckCircle, Check,
   Loader2, IndianRupee, FileText, Calculator, Building2,
   TrendingUp, Shield, Clock, Users, BarChart3, ChevronDown,
   XCircle, Banknote, Printer, MessageSquare, RotateCcw, UserX, Trash2
@@ -108,13 +108,25 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     finally { setGenerating(false); }
   };
 
+  const handleVerify = async (payrollId) => {
+    try {
+      const res = await fetch(`${API_URL}/api/payroll/${payrollId}/verify`, {
+        method: 'PUT', headers: getHeaders(), credentials: 'include'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) { toast.success('Payroll verified'); fetchPayroll(); }
+      else toast.error(data.detail || 'Failed to verify');
+    } catch { toast.error('Failed to verify'); }
+  };
+
   const handleApprove = async (payrollId) => {
     try {
       const res = await fetch(`${API_URL}/api/payroll/${payrollId}/approve`, {
         method: 'PUT', headers: getHeaders(), credentials: 'include'
       });
-      if (res.ok) { toast.success('Payroll approved'); fetchPayroll(); }
-      else toast.error('Failed to approve');
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) { toast.success('Payroll approved — employee can now view their report'); fetchPayroll(); }
+      else toast.error(data.detail || 'Failed to approve');
     } catch { toast.error('Failed to approve'); }
   };
 
@@ -308,8 +320,11 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                         <div className="flex justify-end gap-1.5">
                           <Button size="sm" variant="outline" onClick={() => setSelectedPayroll(pay)} data-testid={`view-payroll-${pay.payroll_id}`}><Eye className="w-3.5 h-3.5" /></Button>
                           <Button size="sm" variant="outline" className="text-blue-600" onClick={() => downloadSlip(pay)} data-testid={`download-slip-${pay.payroll_id}`}><Download className="w-3.5 h-3.5" /></Button>
-                          {pay.status === 'processed' && canApprovePayroll && (
-                            <Button size="sm" variant="outline" className="text-emerald-600" onClick={() => handleApprove(pay.payroll_id)} data-testid={`approve-payroll-${pay.payroll_id}`}><CheckCircle className="w-3.5 h-3.5" /></Button>
+                          {pay.status === 'processed' && !pay.verified && canApprovePayroll && (
+                            <Button size="sm" variant="outline" className="text-blue-600" onClick={() => handleVerify(pay.payroll_id)} title="Verify (HR step 1)" data-testid={`verify-payroll-${pay.payroll_id}`}><Check className="w-3.5 h-3.5" /></Button>
+                          )}
+                          {pay.status === 'processed' && pay.verified && !pay.approved && canApprovePayroll && (
+                            <Button size="sm" variant="outline" className="text-emerald-600" onClick={() => handleApprove(pay.payroll_id)} title="Approve & release to employee (HR step 2)" data-testid={`approve-payroll-${pay.payroll_id}`}><CheckCircle className="w-3.5 h-3.5" /></Button>
                           )}
                           {(pay.status === 'approved' || pay.status === 'processed') && isFinance && (
                             <>

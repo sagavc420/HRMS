@@ -1,0 +1,45 @@
+{
+  "summary": "Tested Iter56 admin modules — Academic Year, Backup, Payroll verify/approve, Employee Comprehensive Report, plus frontend smoke. 6/6 original iter56 pytest + 15/16 of the new extended pytest pass. Frontend AY badge, sidebar 'My Report', AdminPanel 'System' tab (with academic-year-card + backup-card + history) and /my-report all render correctly. Found one CRITICAL backend bug: duplicate payroll generation produces multiple rows for same (employee_id, month) causing the comprehensive-report endpoint to non-deterministically return 403 'pending HR verification' even after verify+approve, because find_one picks an unapproved duplicate. Also two minor data/UI inconsistencies around Academic Year `is_current` flag (no row is ever flagged in seed data; topbar AY badge is derived from today's date instead of from /academic-year/current).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/payroll/generate", "issue": "Not idempotent on (employee_id, month) — creates duplicate payroll rows on repeated calls. Confirmed 2 rows existed for emp EMP2F99DE90 / month 2026-06 after the test suite. Downstream impact: GET /api/payroll/employee/{id}/comprehensive-report uses find_one and may return an unapproved duplicate, leading to 403 'pending HR verification' even when a verified+approved record for the same month exists. Reproduction: call /payroll/generate twice for same emp+month → two records inserted.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/system-settings/academic-year (and /current)", "issue": "After POST without is_current=true, no row ever has is_current=true. /current still returns a year via fallback logic, but the UI table shows '—' under Current column. Recommend: server should auto-flag the first inserted AY as current, OR /current should return null with a flag indicating no AY is set."},
+      {"endpoint": "PUT /api/payroll/{id}/verify", "issue": "Return body does not include the persisted boolean fields (only {message, payroll_id, verified_at}). Consider including verified:true so clients don't need a second GET."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Academic Year display", "issue": "Topbar AY badge shows 'AY 2026-27' but System → Academic Year card shows current AY as 2025-26 (the only record). Sources disagree — badge appears to compute from today's date (Jun 2026) instead of reading /api/system-settings/academic-year/current.", "affected_selectors": ["[data-testid='ay-badge']"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter56_extended.py",
+    "/app/backend/tests/test_iter56_admin_modules.py",
+    "/app/test_reports/pytest/iter56_extended.xml"
+  ],
+  "action_items": [
+    "Make POST /api/payroll/generate idempotent: if a payroll row already exists for (employee_id, month), update it in place instead of inserting a new one — or upsert with a unique index.",
+    "Add a unique compound index on (employee_id, month) in db.payroll to prevent duplicates at the DB level.",
+    "Decide on Academic Year truth source — either auto-flag the first AY as current on insert OR have the frontend AY badge always call /api/system-settings/academic-year/current (avoid client-side date math).",
+    "Optional: include verified/approved boolean fields in the response bodies of /verify and /approve endpoints."
+  ],
+  "critical_code_review_comments": [
+    "payroll.py: /payroll/generate inserts unconditionally — no de-dup check or unique index. This is the root cause of the comprehensive-report flakiness.",
+    "system_settings.py: /academic-year POST allows multiple rows with is_current=False and no row with True; consumers fall back to 'first available' which is fragile.",
+    "payroll comprehensive-report uses db.payroll.find_one(...) — once duplicates exist, the returned record is non-deterministic. Even after a unique index is added, the query should sort by 'created_at desc' as a defensive measure."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter56_extended.py (NEW — 16 tests covering permission boundaries, AY date validation, backup history, verify-before-approve, duplicate-tolerant flow assertions, finance-review regression, report auth isolation)"
+  ],
+  "success_rate": {"backend": "94% (15/16 extended + 6/6 original = 21/22)", "frontend": "100% (all listed smoke checks passed)"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in/admin123, HOD hod.cse@sginstitute.in/hod123",
+  "seed_data_creation": "Created+cleaned-up test academic years 2090-91, 2091-92, 2098-99, 2099-00. Created payroll records for 2026-05/06/07/08 for first available employee — these may persist (no cleanup since payroll module has no DELETE endpoint).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "If you regenerate payroll for the same employee+month and observe report 403 errors despite verify+approve, check db.payroll for duplicate rows for that (employee_id, month) — the existing /generate endpoint does NOT deduplicate. Use /app/backend/tests/test_iter56_extended.py as the regression baseline. Frontend AY badge text is computed from today's date (not from /academic-year/current) — confirmed by mismatch with System tab Current AY value.",
+  "rca of the issue": "Comprehensive-report 403-after-approve RCA: 1) POST /api/payroll/generate inserts a new document every call without checking for existing (employee_id, month). 2) Earlier test runs left an older payroll row for the same key with verified/approved=False. 3) The latest run verified+approved a DIFFERENT inserted row. 4) /comprehensive-report calls db.payroll.find_one({employee_id, month}) which returns the OLDER unapproved duplicate first → 403 'pending HR verification'. Fix: add unique index on (employee_id, month) + change /generate to upsert; OR change /verify, /approve and report to operate against the latest-created row (sort -created_at). Reproducible: hit /payroll/generate twice for same emp+month, then verify the SECOND payroll_id and approve it, then hit /comprehensive-report — returns 403."
+}

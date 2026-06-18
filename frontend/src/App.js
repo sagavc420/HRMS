@@ -34,6 +34,7 @@ import SalaryRevision from './pages/SalaryRevision';
 import AdminPanel from './pages/AdminPanel';
 import Branches from './pages/Branches';
 import UserManual from './pages/UserManual';
+import MyPayrollReport from './pages/MyPayrollReport';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
@@ -93,6 +94,7 @@ function AppRouter() {
           <Route path="/admin-panel" element={<RoleGuard roles={['super_admin']}><AdminPanel /></RoleGuard>} />
           <Route path="/branches" element={<RoleGuard roles={['super_admin','admin','hr','branch_admin']}><Branches /></RoleGuard>} />
           <Route path="/user-manual" element={<UserManual />} />
+          <Route path="/my-report" element={<MyPayrollReport />} />
           <Route path="/ai-report" element={<AIReport />} />
           <Route path="/settings" element={<Settings />} />
         </Route>

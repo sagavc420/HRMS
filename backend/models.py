@@ -480,8 +480,19 @@ class PayrollRecord(BaseModel):
     attendance_percentage: float = 0
     working_days: int = 0
     present_days: int = 0
+    approved_leave_days: float = 0           # Paid leaves (CL/SL/EL/CompOff) — count as present
+    unapproved_absent_days: float = 0        # Unauthorised / unapproved absent → LOP
+    payable_days: float = 0                  # = present_days + approved_leave_days
+    lop_amount: float = 0                    # Salary deducted for unapproved absences
     status: str = "draft"
     processed_date: Optional[str] = None
+    # Verification & approval workflow (employee can view report only when both true)
+    verified: bool = False
+    verified_by: Optional[str] = None
+    verified_date: Optional[str] = None
+    approved: bool = False
+    approved_by: Optional[str] = None
+    approved_date: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class PayrollCreate(BaseModel):

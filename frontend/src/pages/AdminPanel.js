@@ -12,6 +12,7 @@ import { CorrectionRequestsAdmin } from '../components/CorrectionRequestsAdmin';
 import MasterDirectory from '../components/MasterDirectory';
 import CreateUser from '../components/CreateUser';
 import DepartmentsManager from '../components/DepartmentsManager';
+import SystemConfig from '../components/SystemConfig';
 import RoleManagement from './RoleManagement';
 import DataIntegrity from './DataIntegrity';
 import {
@@ -26,7 +27,7 @@ import {
 import {
   Shield, Users, Building2, Trash2, Edit, Key, Database,
   RefreshCw, Loader2, AlertTriangle, Search, Check, X,
-  Plus, ChevronDown, ChevronRight, Eye, Download, FileText, Camera, ShieldCheck, UserX
+  Plus, ChevronDown, ChevronRight, Eye, Download, FileText, Camera, ShieldCheck, UserX, Settings
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -1048,7 +1049,7 @@ export default function AdminPanel() {
 
       <Tabs defaultValue="directory" className="w-full">
         <div className="overflow-x-auto">
-        <TabsList className="grid w-full min-w-[800px] md:min-w-0 grid-cols-8">
+        <TabsList className="grid w-full min-w-[900px] md:min-w-0 grid-cols-9">
           <TabsTrigger value="directory" data-testid="tab-directory" className="flex items-center gap-1.5">
             <Users className="w-4 h-4" /> Directory
           </TabsTrigger>
@@ -1073,6 +1074,9 @@ export default function AdminPanel() {
           <TabsTrigger value="data" data-testid="tab-data" className="flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4" /> Data Mgmt
           </TabsTrigger>
+          <TabsTrigger value="system" data-testid="tab-system" className="flex items-center gap-1.5">
+            <Settings className="w-4 h-4" /> System
+          </TabsTrigger>
         </TabsList>
         </div>
 
@@ -1084,6 +1088,7 @@ export default function AdminPanel() {
         <TabsContent value="departments" className="mt-6"><DepartmentsManager /></TabsContent>
         <TabsContent value="integrity" className="mt-6"><DataIntegrity embedded /></TabsContent>
         <TabsContent value="data" className="mt-6"><DataManagement /></TabsContent>
+        <TabsContent value="system" className="mt-6"><SystemConfig /></TabsContent>
       </Tabs>
     </div>
   );

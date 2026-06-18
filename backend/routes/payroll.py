@@ -19,6 +19,70 @@ from helpers.audit import log_audit
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# Leave types that count as PAID — employee gets full salary, no LOP
+PAID_LEAVE_TYPES = {"CL", "Casual Leave", "SL", "Sick Leave", "EL", "Earned Leave",
+                    "CompOff", "Comp Off", "Compensatory Off", "Half Day", "Maternity Leave",
+                    "Paternity Leave", "Bereavement Leave"}
+
+
+async def _count_approved_leave_days(employee_id: str, month: str) -> float:
+    """Count approved-leave days falling within the given YYYY-MM.
+
+    Only PAID leave types count toward payable days. LOP/Unpaid leaves are excluded.
+    Handles half-days correctly (days field already accounts for 0.5).
+    """
+    month_start = f"{month}-01"
+    # Naive end-of-month boundary — sufficient for date-string overlap
+    next_month_first = f"{month[:4]}-{int(month[5:])+1:02d}-01" if int(month[5:]) < 12 else f"{int(month[:4])+1}-01-01"
+    leaves = await db.leave_requests.find({
+        "employee_id": employee_id,
+        "status": "approved",
+        # overlap: leave starts before next month and ends on/after this month's start
+        "start_date": {"$lt": next_month_first},
+        "end_date": {"$gte": month_start},
+    }, {"_id": 0}).to_list(200)
+
+    total_paid = 0.0
+    for lv in leaves:
+        if lv.get("leave_type") not in PAID_LEAVE_TYPES:
+            continue
+        # If leave spans into adjacent months, prorate days that fall inside `month`
+        s = max(lv["start_date"], month_start)
+        e = min(lv["end_date"], next_month_first)
+        # Inclusive day count between s and e (strings YYYY-MM-DD)
+        try:
+            from datetime import date
+            sd = date.fromisoformat(s)
+            ed = date.fromisoformat(e[:10])
+            if e == next_month_first:
+                ed = date.fromisoformat(next_month_first) - timedelta(days=0)
+                # End boundary is exclusive (next month) so subtract 1 day
+                days_in_month = (ed - sd).days
+            else:
+                days_in_month = (ed - sd).days + 1
+            if lv.get("half_day"):
+                total_paid += 0.5
+            else:
+                total_paid += max(0, days_in_month)
+        except Exception:
+            # Fallback: trust the recorded `days` field
+            total_paid += float(lv.get("days") or 0)
+    return round(total_paid, 1)
+
+
+def _compute_payable_breakdown(working_days: int, present_days: int, approved_leave_days: float,
+                                gross: float):
+    """Returns (payable_days, unapproved_absent_days, lop_amount).
+
+    Rule: Payable Days = Present Days + Approved Leave Days
+    LOP applies only to unauthorised/unapproved absences.
+    """
+    payable_days = present_days + approved_leave_days
+    unapproved_absent = max(0.0, working_days - payable_days)
+    per_day = (gross / working_days) if working_days > 0 else 0
+    lop_amount = round(unapproved_absent * per_day, 2)
+    return round(payable_days, 1), round(unapproved_absent, 1), lop_amount
+
 # ==================== PAYROLL ENDPOINTS ====================
 
 @router.post("/payroll/generate")
@@ -38,6 +102,7 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
     present_days = sum(1 for a in attendance_records if a.get("status") == "present")
     working_days = len(attendance_records) if attendance_records else 26
     attendance_percentage = (present_days / working_days * 100) if working_days > 0 else 100
+    approved_leave_days = await _count_approved_leave_days(payroll_data.employee_id, payroll_data.month)
 
     salary_type = (emp.get("salary_type") or "breakdown").lower()
     if salary_type == "consolidated":
@@ -47,8 +112,11 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
         da = hra = ta = 0
         gross = consolidated
         pf = esi_employee = professional_tax = tds = late_penalty = 0
-        total_deductions = 0
-        net_salary = consolidated
+        payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
+            working_days, present_days, approved_leave_days, gross
+        )
+        total_deductions = lop_amount
+        net_salary = round(consolidated - lop_amount, 2)
     else:
         basic = emp.get("basic_salary", 0)
         da = basic * 0.17
@@ -64,8 +132,11 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
         
         late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
         late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
-        
-        total_deductions = pf + esi_employee + professional_tax + tds + late_penalty
+
+        payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
+            working_days, present_days, approved_leave_days, gross
+        )
+        total_deductions = pf + esi_employee + professional_tax + tds + late_penalty + lop_amount
         net_salary = gross - total_deductions
 
     payroll = PayrollRecord(
@@ -89,6 +160,10 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
         attendance_percentage=round(attendance_percentage, 2),
         working_days=working_days,
         present_days=present_days,
+        approved_leave_days=approved_leave_days,
+        unapproved_absent_days=unapproved_absent_days,
+        payable_days=payable_days,
+        lop_amount=lop_amount,
         status="processed",
         processed_date=datetime.now(timezone.utc).strftime("%Y-%m-%d")
     )
@@ -152,10 +227,46 @@ async def get_payroll_records(
     payrolls = await db.payroll.find(query, {"_id": 0}).to_list(5000)
     return payrolls
 
+@router.put("/payroll/{payroll_id}/verify")
+async def verify_payroll(payroll_id: str, current_user: dict = Depends(require_permission("payroll.process"))):
+    """Mark a payroll as verified. Required step before approval. Idempotent."""
+    p = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll record not found")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    await db.payroll.update_one(
+        {"payroll_id": payroll_id},
+        {"$set": {
+            "verified": True,
+            "verified_by": current_user.get("email") or current_user.get("user_id"),
+            "verified_date": now,
+            "status": "verified" if not p.get("approved") else p.get("status", "verified"),
+        }}
+    )
+    await log_audit(current_user, "verify", "payroll", payroll_id, f"Verified payroll {payroll_id}")
+    return {"message": "Payroll verified", "payroll_id": payroll_id, "verified_at": now}
+
+
 @router.put("/payroll/{payroll_id}/approve")
 async def approve_payroll(payroll_id: str, current_user: dict = Depends(require_permission("payroll.approve"))):
-    await db.payroll.update_one({"payroll_id": payroll_id}, {"$set": {"status": "approved"}})
-    return {"message": "Payroll approved"}
+    """Approve a verified payroll — unlocks the employee comprehensive report."""
+    p = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll record not found")
+    if not p.get("verified"):
+        raise HTTPException(status_code=400, detail="Payroll must be verified before approval")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    await db.payroll.update_one(
+        {"payroll_id": payroll_id},
+        {"$set": {
+            "approved": True,
+            "approved_by": current_user.get("email") or current_user.get("user_id"),
+            "approved_date": now,
+            "status": "approved",
+        }}
+    )
+    await log_audit(current_user, "approve", "payroll", payroll_id, f"Approved payroll {payroll_id}")
+    return {"message": "Payroll approved", "payroll_id": payroll_id, "approved_at": now}
 
 @router.put("/payroll/{payroll_id}")
 async def update_payroll_record(payroll_id: str, request: Request, current_user: dict = Depends(get_current_user)):
@@ -257,6 +368,7 @@ async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict =
             present_days = sum(1 for a in attendance_records if a.get("status") == "present")
             working_days = len(attendance_records) if attendance_records else 26
             attendance_percentage = (present_days / working_days * 100) if working_days > 0 else 100
+            approved_leave_days = await _count_approved_leave_days(emp["employee_id"], month)
             
             salary_type = (emp.get("salary_type") or "breakdown").lower()
             if salary_type == "consolidated":
@@ -268,8 +380,11 @@ async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict =
                 da = hra = ta = 0
                 gross = consolidated
                 pf = esi_employee = professional_tax = tds = late_penalty = 0
-                total_deductions = 0
-                net_salary = consolidated
+                payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
+                    working_days, present_days, approved_leave_days, gross
+                )
+                total_deductions = lop_amount
+                net_salary = round(consolidated - lop_amount, 2)
             else:
                 basic = emp.get("basic_salary", 0)
                 if basic <= 0:
@@ -285,7 +400,10 @@ async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict =
                 tds = gross * 0.10 if gross > 50000 else 0
                 late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
                 late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
-                total_deductions = pf + esi_employee + professional_tax + tds + late_penalty
+                payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
+                    working_days, present_days, approved_leave_days, gross
+                )
+                total_deductions = pf + esi_employee + professional_tax + tds + late_penalty + lop_amount
                 net_salary = gross - total_deductions
             
             payroll = PayrollRecord(
@@ -298,6 +416,9 @@ async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict =
                 late_penalty=round(late_penalty, 2), total_deductions=round(total_deductions, 2),
                 net_salary=round(net_salary, 2), attendance_percentage=round(attendance_percentage, 2),
                 working_days=working_days, present_days=present_days,
+                approved_leave_days=approved_leave_days,
+                unapproved_absent_days=unapproved_absent_days,
+                payable_days=payable_days, lop_amount=lop_amount,
                 status="processed", processed_date=datetime.now(timezone.utc).strftime("%Y-%m-%d")
             )
             payroll_dict = payroll.model_dump()
@@ -1125,3 +1246,99 @@ async def delete_salary_structure(structure_id: str, current_user: dict = Depend
     await log_audit(current_user, "delete", "payroll", structure_id, f"Deleted salary structure {structure_id}")
     return {"message": "Salary structure deleted"}
 
+
+
+# ==================== EMPLOYEE COMPREHENSIVE REPORT ====================
+# Employee-facing endpoint — returns the consolidated payroll + leave + attendance report.
+# Visibility rule: only payrolls that are BOTH verified AND approved are returned. This
+# enforces the HR-controlled release of payslips. Self-access OR HR/admin lookup allowed.
+
+@router.get("/payroll/employee/{employee_id}/comprehensive-report")
+async def employee_comprehensive_report(
+    employee_id: str,
+    month: str,
+    current_user: dict = Depends(get_current_user)
+):
+    role = current_user.get("role")
+    # Authorisation — employee can only see their own report; HR/Admin can see anyone's
+    if role not in ("super_admin", "admin", "hr"):
+        own_emp = await find_employee_by_email(current_user.get("email"))
+        if not own_emp or own_emp.get("employee_id") != employee_id:
+            raise HTTPException(status_code=403, detail="You can only view your own report")
+
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    payroll = await db.payroll.find_one(
+        {"employee_id": employee_id, "month": month}, {"_id": 0}
+    )
+    if not payroll:
+        raise HTTPException(status_code=404, detail=f"No payroll generated for {month}")
+    if not (payroll.get("verified") and payroll.get("approved")):
+        raise HTTPException(
+            status_code=403,
+            detail="This payroll is pending HR verification & approval. You'll be notified once released."
+        )
+
+    # Attendance summary for the month
+    month_start = f"{month}-01"
+    next_month_first = f"{month[:4]}-{int(month[5:])+1:02d}-01" if int(month[5:]) < 12 else f"{int(month[:4])+1}-01-01"
+    attendance = await db.attendance.find(
+        {"employee_id": employee_id, "date": {"$gte": month_start, "$lt": next_month_first}},
+        {"_id": 0}
+    ).to_list(40)
+    att_summary = {
+        "working_days": len(attendance) if attendance else payroll.get("working_days", 26),
+        "present_days": sum(1 for a in attendance if a.get("status") == "present"),
+        "late_marks": sum(1 for a in attendance if a.get("late_mark")),
+        "half_days": sum(1 for a in attendance if a.get("status") == "half-day"),
+    }
+
+    # Leave summary for the month
+    leaves_in_month = await db.leave_requests.find({
+        "employee_id": employee_id,
+        "status": "approved",
+        "start_date": {"$lt": next_month_first},
+        "end_date": {"$gte": month_start},
+    }, {"_id": 0}).to_list(100)
+    leave_by_type: Dict[str, float] = {}
+    for lv in leaves_in_month:
+        leave_by_type[lv["leave_type"]] = leave_by_type.get(lv["leave_type"], 0) + float(lv.get("days") or 0)
+
+    # Current leave balances
+    leave_balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(20)
+
+    # YTD totals (financial year April → March)
+    year = int(month[:4])
+    fy_start = f"{year if int(month[5:]) >= 4 else year-1}-04"
+    fy_end = f"{year+1 if int(month[5:]) >= 4 else year}-03"
+    ytd_payrolls = await db.payroll.find({
+        "employee_id": employee_id,
+        "month": {"$gte": fy_start, "$lte": fy_end},
+        "approved": True,
+    }, {"_id": 0}).to_list(12)
+    ytd = {
+        "gross": round(sum(p.get("gross_salary", 0) for p in ytd_payrolls), 2),
+        "net": round(sum(p.get("net_salary", 0) for p in ytd_payrolls), 2),
+        "tds": round(sum(p.get("tds", 0) for p in ytd_payrolls), 2),
+        "pf": round(sum(p.get("pf", 0) for p in ytd_payrolls), 2),
+        "months_paid": len(ytd_payrolls),
+    }
+
+    return {
+        "employee": {
+            "employee_id": emp.get("employee_id"),
+            "name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip() or emp.get("name"),
+            "email": emp.get("email"),
+            "designation": emp.get("designation"),
+            "department": emp.get("department"),
+            "entity_id": emp.get("entity_id"),
+        },
+        "month": month,
+        "payslip": payroll,
+        "attendance": att_summary,
+        "leave_taken_in_month": leave_by_type,
+        "leave_balances": leave_balances,
+        "ytd": ytd,
+    }

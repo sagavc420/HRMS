@@ -96,6 +96,9 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
     baseItems.push({ path: '/admin-panel', label: 'Admin Panel', icon: Shield });
   }
 
+  // My comprehensive report — visible to every authenticated employee
+  baseItems.push({ path: '/my-report', label: 'My Report', icon: FileText });
+
   // Settings — contains Approval Flow + Audit Trail (moved out of sidebar)
   baseItems.push({ path: '/user-manual', label: 'Help & Guide', icon: HelpCircle });
   baseItems.push({ path: '/settings', label: 'Settings', icon: Settings });
@@ -375,6 +378,9 @@ export default function Layout() {
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-3">
+              {/* Academic Year badge */}
+              <AcademicYearBadge />
+
               {/* Theme Toggle */}
               <Button
                 variant="ghost"
@@ -484,6 +490,32 @@ export default function Layout() {
           </div>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+
+// Small badge in topbar displaying the current Academic Year (set by Super Admin).
+function AcademicYearBadge() {
+  const [label, setLabel] = useState(null);
+  useEffect(() => {
+    const token = localStorage.getItem('hrms-token');
+    if (!token) return;
+    const url = `${process.env.REACT_APP_BACKEND_URL}/api/system-settings/academic-year/current`;
+    fetch(url, { headers: { Authorization: `Bearer ${token}` }, credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d?.label) setLabel(d.label); })
+      .catch(() => {});
+  }, []);
+  if (!label) return null;
+  return (
+    <div
+      className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 text-xs font-semibold text-indigo-700 dark:text-indigo-300"
+      title="Current Academic Year"
+      data-testid="ay-badge"
+    >
+      <Calendar className="w-3 h-3" />
+      AY {label}
     </div>
   );
 }
