@@ -45,6 +45,19 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
 - **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
 
+### Iteration 56 (Feb 6, 2026) — Backup + Academic Year + Payroll Formula + Employee Report
+**Four new super-admin / HR modules in one iteration:**
+
+1. **Full Database Backup (Super Admin)** — `/api/backup/collections` lists every collection with doc counts. `/api/backup/download` streams a ZIP of all collections as JSON (plus `_backup_summary.json`). `/api/backup/history` lists past 50 downloads with timestamp, size, total docs, who ran it. UI: AdminPanel → **System** tab → "Download Full Backup" button.
+
+2. **Academic Year Settings (Super Admin)** — new module `routes/system_settings.py`. CRUD on academic years stored in `system_settings.academic_years`. Endpoints: `GET /academic-year`, `GET /academic-year/current` (public to all authenticated users), `POST /academic-year`, `PUT /academic-year/{label}/set-current`, `DELETE /academic-year/{label}`. UI: AdminPanel → System tab + **topbar `AcademicYearBadge`** showing "AY 2025-26" on every page.
+
+3. **Payroll formula — `Payable Days = Present + Approved Leave`** — extended `PayrollRecord` with `approved_leave_days`, `unapproved_absent_days`, `payable_days`, `lop_amount`. Two new helpers in `routes/payroll.py`: `_count_approved_leave_days` (counts paid leave types only — CL/SL/EL/CompOff/Half-Day/Maternity/Paternity/Bereavement; LOP/Unpaid excluded) and `_compute_payable_breakdown` (returns payable+unapproved+lop). Both `/payroll/generate` and `/payroll/generate-bulk` use this. **Bug fix**: `/payroll/generate` now refuses with 409 if a record already exists for (employee_id, month) — prevented duplicates that were shadowing approved payrolls.
+
+4. **HR Verify → Approve → Employee Comprehensive Report** — payroll now requires explicit 2-step release: HR clicks **Verify** (sets `verified=True`), then **Approve** (requires verified, sets `approved=True`). New endpoint `GET /api/payroll/employee/{emp_id}/comprehensive-report?month=YYYY-MM` returns `{employee, payslip, attendance, leave_taken_in_month, leave_balances, ytd}` — 403 if not (verified AND approved), 403 if employee tries to view someone else's. New page `/my-report` with `MyPayrollReport.js` shows it print-friendly (browser Save-as-PDF).
+
+**Regression**: `test_iter56_admin_modules.py` — 5/6 PASS, 1 skipped (payroll already exists). Testing-agent run (iter40): 21/22 PASS, 1 critical bug found (duplicate payroll generation) → **fixed** with 409 enforcement + comprehensive-report picks verified+approved candidate if duplicates exist. 5 legacy duplicates cleaned up in DB.
+
 ### Iteration 55 (Feb 6, 2026) — Production auth-resilience + transient-error retry
 - **Root cause** Production users (super_admin) reported random auto-logouts + intermittent "data not showing" with a "Server is busy" toast. Diagnosed: `ProtectedRoute.js` treated **any** non-OK response from `/api/auth/me` (including ingress 502/503 and network blips) as "not authenticated", wiping the token and redirecting to `/login`. Recruitment fetches had the same problem (silently blanked the table on transient errors).
 - **Fix 1 — `ProtectedRoute.js`** Only log the user out when `/api/auth/me` returns **401 / 403** (genuine auth failure). 5xx, network errors, and other transient failures now keep the cached session intact and let the next request retry. The user no longer gets bounced to /login on a single failed health check.

@@ -90,7 +90,20 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
     emp = await db.employees.find_one({"employee_id": payroll_data.employee_id}, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    
+
+    # Idempotency: bail out if a payroll already exists for this employee+month.
+    # Without this, repeated calls (e.g. accidental double-click) create duplicates that
+    # silently shadow approved records when comprehensive-report fetches them.
+    existing = await db.payroll.find_one(
+        {"employee_id": payroll_data.employee_id, "month": payroll_data.month}, {"_id": 0}
+    )
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Payroll for {payroll_data.month} already exists ({existing['payroll_id']}). "
+                   "Delete it first or use the Edit action to modify."
+        )
+
     month_start = f"{payroll_data.month}-01"
     month_end = f"{payroll_data.month}-31"
     
@@ -1270,11 +1283,14 @@ async def employee_comprehensive_report(
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
 
-    payroll = await db.payroll.find_one(
+    # If multiple payrolls exist for the same month (legacy data), prefer the verified+approved
+    # one, otherwise the most-recently created. This protects against historical duplicates.
+    candidates = await db.payroll.find(
         {"employee_id": employee_id, "month": month}, {"_id": 0}
-    )
-    if not payroll:
+    ).sort("created_at", -1).to_list(20)
+    if not candidates:
         raise HTTPException(status_code=404, detail=f"No payroll generated for {month}")
+    payroll = next((c for c in candidates if c.get("verified") and c.get("approved")), candidates[0])
     if not (payroll.get("verified") and payroll.get("approved")):
         raise HTTPException(
             status_code=403,
