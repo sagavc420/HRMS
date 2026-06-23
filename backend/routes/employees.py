@@ -16,12 +16,44 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
+from helpers.entity_tree import get_descendant_entity_ids
 from config import *
 from models import *
 from helpers.audit import log_audit
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _assert_employee_in_scope(current_user: dict, employee_id: str):
+    """Branch / institute admins (and HOD / principal / dean) can only mutate
+    employees that fall inside their entity subtree. Super admin / admin / hr
+    bypass this check — they manage everyone.
+
+    Raises 403 if the target employee is outside the caller's scope.
+    Raises 404 if the employee doesn't exist.
+    """
+    role = current_user.get("role")
+    if role in ("super_admin", "admin", "hr"):
+        return
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "entity_id": 1, "department": 1})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    caller_entity = current_user.get("entity_id")
+    if not caller_entity:
+        raise HTTPException(status_code=403, detail="Your account is not scoped to any institute/branch.")
+    if role == "branch_admin":
+        allowed_ids = await get_descendant_entity_ids(caller_entity)
+        if emp.get("entity_id") not in allowed_ids:
+            raise HTTPException(status_code=403, detail="This employee is outside your institute/branch scope.")
+    elif role in ("principal", "dean"):
+        if emp.get("entity_id") != caller_entity:
+            raise HTTPException(status_code=403, detail="This employee is outside your institute scope.")
+    elif role == "hod":
+        if emp.get("entity_id") != caller_entity:
+            raise HTTPException(status_code=403, detail="This employee is outside your institute scope.")
+        if emp.get("department") != current_user.get("department"):
+            raise HTTPException(status_code=403, detail="This employee is outside your department scope.")
 
 
 def parse_excel_date(value) -> Optional[str]:
@@ -87,6 +119,23 @@ def parse_excel_date(value) -> Optional[str]:
 
 @router.post("/employees")
 async def create_employee(emp_data: EmployeeCreate, current_user: dict = Depends(require_permission("employees.add"))):
+    # Branch admin / principal / dean / hod can only create employees inside their entity scope
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "hr"):
+        caller_entity = current_user.get("entity_id")
+        target_entity = emp_data.entity_id or caller_entity
+        if not caller_entity:
+            raise HTTPException(status_code=403, detail="Your account is not scoped to any institute/branch.")
+        if role == "branch_admin":
+            allowed = await get_descendant_entity_ids(caller_entity)
+            if target_entity not in allowed:
+                raise HTTPException(status_code=403, detail="Cannot add employee to an institute/branch outside your scope.")
+        else:  # principal / dean / hod — own entity only
+            if target_entity != caller_entity:
+                raise HTTPException(status_code=403, detail="Cannot add employee to an institute/branch outside your scope.")
+        # Force the target entity so the caller can't spoof another scope
+        emp_data.entity_id = target_entity
+
     emp = Employee(**emp_data.model_dump())
     emp_dict = emp.model_dump()
     emp_dict["created_at"] = emp_dict["created_at"].isoformat()
@@ -230,6 +279,7 @@ async def get_employees(
 
 @router.get("/employees/{employee_id}")
 async def get_employee(employee_id: str, current_user: dict = Depends(require_permission("employees.view"))):
+    await _assert_employee_in_scope(current_user, employee_id)
     emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
@@ -237,6 +287,7 @@ async def get_employee(employee_id: str, current_user: dict = Depends(require_pe
 
 @router.put("/employees/{employee_id}")
 async def update_employee(employee_id: str, emp_data: dict, current_user: dict = Depends(require_permission("employees.edit"))):
+    await _assert_employee_in_scope(current_user, employee_id)
     # Check salary edit permission if salary fields are being modified
     salary_fields = ["basic_salary", "pay_scale"]
     if any(f in emp_data for f in salary_fields):
@@ -254,6 +305,7 @@ async def update_employee(employee_id: str, emp_data: dict, current_user: dict =
 
 @router.delete("/employees/{employee_id}")
 async def delete_employee(employee_id: str, permanent: bool = False, current_user: dict = Depends(require_permission("employees.delete"))):
+    await _assert_employee_in_scope(current_user, employee_id)
     if permanent and current_user.get("role") == "super_admin":
         # Permanent delete - remove from all collections
         emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
@@ -373,6 +425,18 @@ async def bulk_upload_employees(
     
     # Determine entity_id
     upload_entity_id = entity_id or current_user.get("entity_id")
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "hr"):
+        caller_entity = current_user.get("entity_id")
+        if not caller_entity:
+            raise HTTPException(status_code=403, detail="Your account is not scoped to any institute/branch.")
+        if role == "branch_admin":
+            allowed = await get_descendant_entity_ids(caller_entity)
+            if upload_entity_id not in allowed:
+                raise HTTPException(status_code=403, detail="Cannot bulk-upload to an institute/branch outside your scope.")
+        else:
+            if upload_entity_id != caller_entity:
+                raise HTTPException(status_code=403, detail="Cannot bulk-upload to an institute/branch outside your scope.")
     if not upload_entity_id:
         # Get first entity as default
         first_entity = await db.entities.find_one({}, {"_id": 0, "entity_id": 1})

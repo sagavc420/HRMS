@@ -152,8 +152,8 @@ DEFAULT_ROLES = {
         "description": "Branch / sub-institute admin - read/manage data scoped to assigned entity and its descendants",
         "is_system_role": True,
         "permissions": [
-            "users.view",
-            "employees.view", "employees.add", "employees.edit", "employees.view_salary",
+            "users.view", "users.add", "users.edit",
+            "employees.view", "employees.add", "employees.edit", "employees.delete", "employees.view_salary",
             "attendance.view", "attendance.mark", "attendance.edit", "attendance.bulk_mark",
             "leaves.view", "leaves.apply", "leaves.approve_l1", "leaves.view_all",
             "payroll.view", "payroll.view_all",

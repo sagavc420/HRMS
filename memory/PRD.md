@@ -45,6 +45,14 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
 - **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
 
+### Iteration 58 (Feb 6, 2026) — Institute Admin Full Employee Management
+- **Request** When SuperAdmin creates an Institute/Branch, the assigned Institute Admin (`branch_admin` role) must be able to perform full employee management — add, update, delete (individual + bulk) — but ONLY for the institute/branch they're scoped to.
+- **Fix 1 — Permissions** Added `employees.delete`, `users.add`, `users.edit` to the `branch_admin` system role in `config.py`. Previously branch_admin was missing the delete permission entirely.
+- **Fix 2 — Scope enforcement** New helper `_assert_employee_in_scope` in `routes/employees.py` is called from GET-single, PUT, and DELETE. Branch admins can only touch employees whose `entity_id` is in their subtree (BFS via `get_descendant_entity_ids`). Principal/Dean/HOD restricted to own entity (and HOD additionally restricted by department).
+- **Fix 3 — Create / bulk-upload guard** `POST /employees` and `POST /employees/bulk-upload` now reject (403) when a branch_admin tries to write to an `entity_id` outside their subtree, even if they pass it explicitly in the payload. The target entity is forced to a scope-valid value.
+- **Tests** `test_iter58_institute_admin_employees.py` — 5/5 PASS (list scoped, create in-scope succeeds, create out-of-scope 403, update/delete out-of-scope 403, full in-scope CRUD).
+- **Seeded** `inst.admin@sginstitute.in / admin123` (branch_admin, entity_id=entity_a1b1dc51) for regression coverage in `test_credentials.md`.
+
 ### Iteration 57 (Feb 6, 2026) — Force-Delete for Branches & Institutes
 - **Bug** User reported "unable to delete branch and institute — delete button isn't visible at all" for super_admin. Two issues:
   1. `Branches.js` rendered Edit / Reset / Inherit / Add-Child buttons but no Delete button (UI gap).
