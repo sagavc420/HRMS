@@ -414,18 +414,71 @@ async def update_entity(entity_id: str, entity_data: dict, current_user: dict = 
     return await db.entities.find_one({"entity_id": entity_id}, {"_id": 0})
 
 @router.delete("/entities/{entity_id}")
-async def delete_entity(entity_id: str, current_user: dict = Depends(require_permission("entities.delete"))):
-    """Delete an entity - Super Admin only"""
-    # Check if entity has users assigned
-    user_count = await db.users.count_documents({"entity_id": entity_id})
-    if user_count > 0:
-        raise HTTPException(status_code=400, detail=f"Cannot delete entity with {user_count} users assigned. Reassign or delete users first.")
-    
-    result = await db.entities.delete_one({"entity_id": entity_id})
-    if result.deleted_count == 0:
+async def delete_entity(
+    entity_id: str,
+    force: bool = False,
+    current_user: dict = Depends(require_permission("entities.delete")),
+):
+    """Delete an entity (Super Admin only).
+
+    Default behaviour blocks deletion if the entity has any users assigned or any
+    descendant entities. Pass `force=true` to cascade-delete: the entity, every
+    descendant entity (children, grandchildren, …), every user assigned to any of
+    them, and every employee record attached. Use with care — irreversible.
+    """
+    target = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0})
+    if not target:
         raise HTTPException(status_code=404, detail="Entity not found")
-    await log_audit(current_user, "delete", "entity", entity_id, f"Deleted entity {entity_id}")
-    return {"message": "Entity deleted successfully"}
+
+    # Collect this entity + all descendants (BFS over parent_entity_id)
+    to_delete_ids = {entity_id}
+    frontier = [entity_id]
+    while frontier:
+        children = await db.entities.find(
+            {"parent_entity_id": {"$in": frontier}}, {"_id": 0, "entity_id": 1}
+        ).to_list(2000)
+        new_ids = [c["entity_id"] for c in children if c["entity_id"] not in to_delete_ids]
+        if not new_ids:
+            break
+        to_delete_ids.update(new_ids)
+        frontier = new_ids
+
+    user_count = await db.users.count_documents({"entity_id": {"$in": list(to_delete_ids)}})
+    employee_count = await db.employees.count_documents({"entity_id": {"$in": list(to_delete_ids)}})
+    child_count = len(to_delete_ids) - 1
+
+    if not force:
+        if child_count > 0 or user_count > 0 or employee_count > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot delete: {child_count} child entit{'y' if child_count == 1 else 'ies'}, "
+                    f"{user_count} user{'s' if user_count != 1 else ''}, "
+                    f"{employee_count} employee{'s' if employee_count != 1 else ''} attached. "
+                    "Pass force=true to cascade-delete everything underneath."
+                ),
+            )
+        # Safe path — no children, no users, no employees
+        await db.entities.delete_one({"entity_id": entity_id})
+        await log_audit(current_user, "delete", "entity", entity_id, f"Deleted entity {entity_id}")
+        return {"message": "Entity deleted successfully", "force": False}
+
+    # Force cascade — delete users, employees, then entities
+    ids_list = list(to_delete_ids)
+    deleted_users = (await db.users.delete_many({"entity_id": {"$in": ids_list}})).deleted_count
+    deleted_employees = (await db.employees.delete_many({"entity_id": {"$in": ids_list}})).deleted_count
+    deleted_entities = (await db.entities.delete_many({"entity_id": {"$in": ids_list}})).deleted_count
+    await log_audit(
+        current_user, "force-delete", "entity", entity_id,
+        f"Force-deleted {deleted_entities} entit(y/ies), {deleted_users} users, {deleted_employees} employees",
+    )
+    return {
+        "message": "Entity force-deleted with cascade",
+        "force": True,
+        "deleted_entities": deleted_entities,
+        "deleted_users": deleted_users,
+        "deleted_employees": deleted_employees,
+    }
 
 @router.post("/entities/{entity_id}/assign-hr")
 async def assign_hr_to_entity(entity_id: str, hr_user_id: str, current_user: dict = Depends(require_permission("entities.edit"))):

@@ -45,6 +45,15 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
 - **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
 
+### Iteration 57 (Feb 6, 2026) — Force-Delete for Branches & Institutes
+- **Bug** User reported "unable to delete branch and institute — delete button isn't visible at all" for super_admin. Two issues:
+  1. `Branches.js` rendered Edit / Reset / Inherit / Add-Child buttons but no Delete button (UI gap).
+  2. Existing `DELETE /api/entities/{id}` blocked the call whenever ANY user was attached — and didn't handle child entities at all.
+- **Fix — backend** Upgraded `DELETE /api/entities/{id}` to accept `?force=true`. Default behaviour now reports both child entity count AND user/employee count in the 400 detail. With `force=true` it BFS-collects every descendant, then deletes users + employees + entities in one cascade, and returns counts in the response. Audit log entry includes `force-delete` action with the cascade totals.
+- **Fix — frontend** Added Trash2 icon button to the tree-row actions (super_admin only, `data-testid="branch-delete-{id}"`). `handleDelete` does a two-step flow: tries safe-delete first, then on 400 shows the backend's detailed warning in a second confirmation prompt before retrying with `?force=true`. Uses `safeJson` so any non-JSON error response is shown cleanly instead of "body stream already used".
+- **Tests** `test_iter57_entity_delete_cascade.py` — 4/4 PASS (safe leaf delete, parent-with-children requires force, force cascades parent+child+grandchild and verifies all gone, non-existent → 404).
+- **Smoke test** 3 Delete buttons rendered in Branches page DOM verified via Playwright query.
+
 ### Iteration 56 (Feb 6, 2026) — Backup + Academic Year + Payroll Formula + Employee Report
 **Four new super-admin / HR modules in one iteration:**
 

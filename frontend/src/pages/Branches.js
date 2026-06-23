@@ -17,10 +17,11 @@ import {
 } from '../components/ui/table';
 import {
   GitBranch, Plus, ChevronRight, ChevronDown, Building2, Users, Calendar,
-  FileText, DollarSign, Loader2, RefreshCw, Sparkles, Pencil, MapPin, KeyRound, Wand2
+  FileText, DollarSign, Loader2, RefreshCw, Sparkles, Pencil, MapPin, KeyRound, Wand2, Trash2
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API } from '../lib/apiBase';
+import { safeJson } from '../lib/safeJson';
 
 const headers = () => {
   const t = localStorage.getItem('hrms-token');
@@ -209,6 +210,34 @@ export default function Branches() {
       parent_entity_id: node.parent_entity_id || ''
     });
     setShowForm(true);
+  };
+
+  // Delete entity — first tries safe delete; if backend returns 400 because children
+  // exist, prompts user to confirm a FORCE cascade delete.
+  const handleDelete = async (node) => {
+    if (!isSuperAdmin) return;
+    if (!window.confirm(`Delete "${node.name}"?\n\nIf it has children/users/employees you'll be asked to confirm a cascade delete.`)) return;
+    try {
+      let res = await fetch(`${API}/api/entities/${node.entity_id}`, { method: 'DELETE', headers: headers(), credentials: 'include' });
+      let data = await safeJson(res);
+      if (res.status === 400 && data.detail) {
+        const cascadeOk = window.confirm(
+          `${data.detail}\n\nDo you want to FORCE-DELETE everything underneath?\nThis cannot be undone.`
+        );
+        if (!cascadeOk) return;
+        res = await fetch(`${API}/api/entities/${node.entity_id}?force=true`, {
+          method: 'DELETE', headers: headers(), credentials: 'include',
+        });
+        data = await safeJson(res);
+      }
+      if (!res.ok) throw new Error(data.detail || 'Delete failed');
+      const msg = data.force
+        ? `Force-deleted ${data.deleted_entities} entit(y/ies), ${data.deleted_users} users, ${data.deleted_employees} employees`
+        : (data.message || 'Entity deleted');
+      toast.success(msg);
+      if (selected?.entity_id === node.entity_id) setSelected(null);
+      fetchTree();
+    } catch (e) { toast.error(e.message); }
   };
 
   const submitForm = async () => {
@@ -579,6 +608,14 @@ export default function Branches() {
                                   onClick={(e) => { e.stopPropagation(); inheritSettings(row.raw); }}
                                   data-testid={'branch-inherit-' + row.entity_id}>
                             <Wand2 className="h-3 w-3" />
+                          </Button>
+                        ) : null}
+                        {isSuperAdmin ? (
+                          <Button size="sm" variant="ghost" className="h-7 px-2 text-red-600 hover:bg-red-50"
+                                  title="Delete entity (force cascade for non-empty)"
+                                  onClick={(e) => { e.stopPropagation(); handleDelete(row.raw); }}
+                                  data-testid={'branch-delete-' + row.entity_id}>
+                            <Trash2 className="h-3 w-3" />
                           </Button>
                         ) : null}
                       </span>
