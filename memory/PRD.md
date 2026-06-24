@@ -66,6 +66,27 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
    - New `monthly_attendance_approvals` collection stores `employees_snapshot` array.
    - **Payroll generation BLOCKED (HTTP 412)** until the month is approved. Both `/payroll/generate` and `/payroll/generate-bulk` check via `_get_locked_attendance`.
 2. **Payroll model v2 (matches SGI's manual salary sheet).** `PayrollRecord` extended with: `pay`, `agp`, `gross_basic`, `cla`, `allowance`, `special_allowance`, `arrears`, `bus_charges`, `advance`, `staff_quarters`, `electricity`, `local_mart_deduction`, `attendance_approval_id`.
+3. **New unified salary calculator** `_compute_payroll_for_employee(emp, working_days, present_days, approved_leave_days, late_marks, manual_overrides)`. Breakdown vs Consolidated logic split.
+4. **Designation-level CLA defaults** + HR can edit payroll values + salary slip PDF rewritten.
+5. **Testing**: 13/13 backend pytest pass (`/app/backend/tests/test_iter60_payroll_v2.py`).
+
+### Iteration 62 (Feb 8, 2026) — Monthly Approval v2: Holiday Calendar + Per-Employee Overrides + Filters
+1. **NEW — Per-entity Holiday Calendar** (`/api/attendance/holidays` CRUD + `mark-sundays` shortcut). HR ticks dates on a visual month grid → they automatically count as PAID into every employee's `payable_days`. Sundays render blue, public/institute holidays render red. "Mark all Sundays" button bulk-adds Sundays for the chosen month.
+2. **Default working_days formula updated**: `working_days = calendar_days − approved_holiday_count` (was Mon–Sat). For Feb 2026 that's 28 − 4 Sundays = 24; HR can override per-month if needed. Unlocked previews always recompute live; locked snapshots preserve the historical working_days.
+3. **Late-marks → day deduction is configurable** per entity. `GET/PUT /api/attendance/late-mark-policy/{entity_id}` stores `late_to_day_ratio` (1–10, default 3). Snapshot now reports `late_deduction = late_marks // ratio`.
+4. **Per-employee overrides on the Monthly Approval snapshot**. The `/approve` endpoint accepts `{overrides: [{employee_id, present_days?, approved_leave_days?, late_marks?, paid_holidays?, working_days?}]}` in the request body. Overrides are persisted in the locked snapshot so payroll uses HR-edited numbers. The unlocked preview also applies persisted overrides on top of auto-computed values.
+5. **New formula** (verified in tests): `payable_days = present + approved_leaves + paid_holidays − (late_marks // ratio)`.
+6. **Frontend rewrite** (`MonthlyAttendanceApproval.js`): split into Header / Calendar / Snapshot. Visual calendar with click-to-toggle, "Mark all Sundays" button, late-mark policy editor, inline-edit dialog per row (pencil icon → modal with 5 editable fields), department + salary-type filters, "edited" badge on overridden rows, X button to clear pending overrides before locking.
+7. **Permission widened**: branch_admin / institute_admin / principal can now also view & manage Monthly Approval (previously super_admin / admin / hr only).
+8. **Bug fix**: Route collision — DELETE `/api/attendance/holidays` was being captured by `/api/attendance/{attendance_id}` (returned 404 "Attendance record not found"). Fixed in `server.py` by registering `monthly_approval_router` BEFORE `attendance_router`. Same pattern as Iter61's designation-cla bug.
+9. **Testing**: 14/14 backend pytest pass (`/app/backend/tests/test_iter62_monthly_approval.py`) + frontend testids verified (holiday-calendar, cal-day-{iso}, cal-mark-sundays-btn, ma-edit-{employee_id}, ma-edit-dialog, ma-filter-department, ma-filter-type, ma-late-ratio).
+1. **NEW — HR Monthly Attendance Approval workflow** (`/app/backend/routes/monthly_approval.py`, `/app/frontend/src/components/MonthlyAttendanceApproval.js`):
+   - GET `/api/attendance/monthly-approval/{entity_id}/{month}` — live preview of every employee's working_days / present_days / approved_leave_days / late_marks / payable_days.
+   - POST `.../approve` — HR locks the snapshot. Optional `working_days` override (default = Mon–Sat count).
+   - POST `.../unlock` — HR releases the lock (blocked if any payroll record already exists).
+   - New `monthly_attendance_approvals` collection stores `employees_snapshot` array.
+   - **Payroll generation BLOCKED (HTTP 412)** until the month is approved. Both `/payroll/generate` and `/payroll/generate-bulk` check via `_get_locked_attendance`.
+2. **Payroll model v2 (matches SGI's manual salary sheet).** `PayrollRecord` extended with: `pay`, `agp`, `gross_basic`, `cla`, `allowance`, `special_allowance`, `arrears`, `bus_charges`, `advance`, `staff_quarters`, `electricity`, `local_mart_deduction`, `attendance_approval_id`.
 3. **New unified salary calculator** `_compute_payroll_for_employee(emp, working_days, present_days, approved_leave_days, late_marks, manual_overrides)`:
    - **Breakdown (permanent)**: pay+agp=gross_basic. All monthly earnings (basic, da, hra, cla, allowance, special_allowance) are stored amounts on the Employee record and PRORATED by `payable_days / working_days`. Arrears are a manual monthly entry. CLA falls back to a designation-level default if employee.cla = 0.
    - **Consolidated**: only `consolidated_salary` exists; prorated by attendance. ONLY profession_tax + manual deductions (advance, local_mart, other) apply — NO PF, NO DA/HRA/CLA/Special.

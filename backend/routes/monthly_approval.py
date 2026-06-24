@@ -28,7 +28,10 @@ router = APIRouter()
 
 
 def _is_hr(user: dict) -> bool:
-    return (user.get("role") or "").lower() in ("super_admin", "admin", "hr")
+    """HR / Admin / Institute Admin / Branch Admin can manage monthly approval & holidays."""
+    return (user.get("role") or "").lower() in (
+        "super_admin", "admin", "hr", "institute_admin", "branch_admin", "principal"
+    )
 
 
 def _calendar_days(month: str) -> int:

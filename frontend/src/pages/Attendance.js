@@ -1520,7 +1520,7 @@ function FaceRegistrationList({ entityId }) {
 export default function Attendance() {
   const { selectedEntity } = useOutletContext() || {};
   const { user } = useAuth();
-  const isHR = ['super_admin', 'admin', 'hr'].includes(user?.role);
+  const isHR = ['super_admin', 'admin', 'hr', 'institute_admin', 'branch_admin', 'principal'].includes(user?.role);
   const isHODOrAbove = ['super_admin', 'admin', 'hr', 'hod', 'principal'].includes(user?.role);
   const entityId = selectedEntity?.entity_id;
 
