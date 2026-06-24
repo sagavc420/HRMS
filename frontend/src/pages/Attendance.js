@@ -31,6 +31,7 @@ import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { FaceGeoCheckIn, FaceRegistrationPanel } from '../components/FaceAttendance';
 import { ComprehensiveAttendanceReport } from '../components/ComprehensiveAttendanceReport';
+import { MonthlyAttendanceApproval } from '../components/MonthlyAttendanceApproval';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 /* ====================================================================
@@ -1526,10 +1527,10 @@ export default function Attendance() {
   const defaultTab = isHR ? 'team' : 'my-attendance';
 
   // Tab counts:
-  // - employee: My Attendance + My Report (2)
+  // - employee: My Attendance + Report (2)
   // - HOD/Principal: My Attendance + Team + Analytics + Report (4)
-  // - HR/Admin/SuperAdmin: My Attendance + Team + Analytics + Report + Biometric + Geo-Fence + Face = 7
-  const tabCount = isHR ? 7 : isHODOrAbove ? 4 : 2;
+  // - HR/Admin/SuperAdmin: My Attendance + Team + Analytics + Report + Monthly Approval + Biometric + Geo-Fence + Face = 8
+  const tabCount = isHR ? 8 : isHODOrAbove ? 4 : 2;
 
   return (
     <div className="space-y-6 animate-fade-in" data-testid="attendance-page">
@@ -1567,6 +1568,11 @@ export default function Attendance() {
           </TabsTrigger>
           {isHR && (
             <>
+              <TabsTrigger value="monthly-approval" data-testid="tab-monthly-approval" className="flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4" />
+                <span className="hidden sm:inline">Monthly Approval</span>
+                <span className="sm:hidden">Approve</span>
+              </TabsTrigger>
               <TabsTrigger value="biometric" data-testid="tab-biometric" className="flex items-center gap-1.5">
                 <Fingerprint className="w-4 h-4" />
                 <span className="hidden sm:inline">Mark Attendance</span>
@@ -1609,6 +1615,9 @@ export default function Attendance() {
 
         {isHR && (
           <>
+            <TabsContent value="monthly-approval" className="mt-6">
+              <MonthlyAttendanceApproval entityId={entityId} />
+            </TabsContent>
             <TabsContent value="biometric" className="mt-6">
               <BiometricMarking entityId={entityId} />
             </TabsContent>

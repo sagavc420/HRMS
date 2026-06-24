@@ -459,21 +459,35 @@ class PayrollRecord(BaseModel):
     month: str
     salary_type: str = "breakdown"
     consolidated_salary: float = 0
-    basic_salary: float = 0
-    grade_pay: float = 0
+    # ---- CTC / annual structure ----
+    pay: float = 0                # Base pay (renamed from basic_salary for clarity; mirrors employee.basic_salary)
+    agp: float = 0                # Academic Grade Pay (was grade_pay)
+    gross_basic: float = 0        # = pay + agp
+    # ---- Monthly earned components (after applying present/working days) ----
+    basic_salary: float = 0       # Earned basic for the month (= gross_basic prorated)
+    grade_pay: float = 0          # Kept for backward compatibility = agp (deprecated)
     da: float = 0
     hra: float = 0
-    ta: float = 0
+    cla: float = 0                # City/Compensatory Local Allowance (configurable per designation)
+    ta: float = 0                 # Transport Allowance (legacy, kept for back-compat)
+    allowance: float = 0          # Generic allowance bucket
     research_allowance: float = 0
     special_allowance: float = 0
     other_allowances: float = 0
+    arrears: float = 0            # Manually-entered arrears
     gross_salary: float = 0
+    # ---- Deductions ----
     pf: float = 0
     esi: float = 0
     professional_tax: float = 0
     tds: float = 0
     leave_deduction: float = 0
     late_penalty: float = 0
+    bus_charges: float = 0
+    advance: float = 0
+    staff_quarters: float = 0
+    electricity: float = 0
+    local_mart_deduction: float = 0
     other_deductions: float = 0
     total_deductions: float = 0
     net_salary: float = 0
@@ -493,12 +507,38 @@ class PayrollRecord(BaseModel):
     approved: bool = False
     approved_by: Optional[str] = None
     approved_date: Optional[str] = None
+    # Link back to the MonthlyAttendanceApproval record that locked the source attendance
+    attendance_approval_id: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class PayrollCreate(BaseModel):
     employee_id: str
     entity_id: str
     month: str
+
+
+# ==================== MONTHLY ATTENDANCE APPROVAL ====================
+
+class MonthlyAttendanceApproval(BaseModel):
+    """HR locks the month's attendance before payroll can be generated.
+
+    Once approved, the recorded present_days/approved_leave_days per employee become the
+    source of truth for that month's payroll. HR can unlock as long as payroll has not been
+    generated against this approval.
+    """
+    model_config = ConfigDict(extra="ignore")
+    approval_id: str = Field(default_factory=lambda: f"matt_{uuid.uuid4().hex[:10]}")
+    entity_id: str
+    month: str                                # YYYY-MM
+    locked: bool = True                       # When true, payroll may use this snapshot
+    working_days: int = 0                     # Calendar working days for the month
+    employees_snapshot: List[Dict[str, Any]] = []  # [{employee_id, present_days, approved_leave_days, payable_days, late_marks}]
+    approved_by: Optional[str] = None
+    approved_at: Optional[str] = None
+    unlocked_by: Optional[str] = None
+    unlocked_at: Optional[str] = None
+    notes: Optional[str] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 # ==================== DEPARTMENT MODELS ====================

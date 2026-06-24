@@ -45,16 +45,50 @@ def generate_salary_slip_pdf(employee: dict, payroll: dict, entity: dict) -> io.
     elements.append(Spacer(1, 20))
     
     # Earnings and Deductions
-    earnings = [
-        ['EARNINGS', '', 'DEDUCTIONS', ''],
-        ['Basic Salary', f"₹{payroll.get('basic_salary', 0):,.2f}", 'Provident Fund', f"₹{payroll.get('pf', 0):,.2f}"],
-        ['Dearness Allowance', f"₹{payroll.get('da', 0):,.2f}", 'Professional Tax', f"₹{payroll.get('professional_tax', 0):,.2f}"],
-        ['House Rent Allowance', f"₹{payroll.get('hra', 0):,.2f}", 'TDS', f"₹{payroll.get('tds', 0):,.2f}"],
-        ['Transport Allowance', f"₹{payroll.get('ta', 0):,.2f}", 'Late Penalty', f"₹{payroll.get('late_penalty', 0):,.2f}"],
-        ['Other Allowances', f"₹{payroll.get('other_allowances', 0):,.2f}", 'Other Deductions', f"₹{payroll.get('other_deductions', 0):,.2f}"],
-        ['', '', '', ''],
-        ['GROSS SALARY', f"₹{payroll.get('gross_salary', 0):,.2f}", 'TOTAL DEDUCTIONS', f"₹{payroll.get('total_deductions', 0):,.2f}"],
-    ]
+    is_consolidated = (payroll.get("salary_type") or "breakdown").lower() == "consolidated"
+
+    def _fmt(v):
+        try:
+            v = float(v or 0)
+        except Exception:
+            v = 0
+        return f"Rs. {v:,.2f}" if v else "-"
+
+    if is_consolidated:
+        earnings = [
+            ['EARNINGS', '', 'DEDUCTIONS', ''],
+            ['Pay (CTC)', _fmt(payroll.get('consolidated_salary') or payroll.get('pay')),
+                'Profession Tax', _fmt(payroll.get('professional_tax'))],
+            ['Present Days', f"{payroll.get('present_days', 0)}/{payroll.get('working_days', 0)}",
+                'TDS', _fmt(payroll.get('tds'))],
+            ['Basic (Earned)', _fmt(payroll.get('basic_salary')),
+                'Advance', _fmt(payroll.get('advance'))],
+            ['', '', 'Local Mart Deduction', _fmt(payroll.get('local_mart_deduction'))],
+            ['', '', 'Other Deductions', _fmt(payroll.get('other_deductions'))],
+            ['', '', '', ''],
+            ['GROSS SALARY', _fmt(payroll.get('gross_salary')),
+                'TOTAL DEDUCTIONS', _fmt(payroll.get('total_deductions'))],
+        ]
+    else:
+        earnings = [
+            ['EARNINGS', '', 'DEDUCTIONS', ''],
+            ['Pay', _fmt(payroll.get('pay')), 'Provident Fund', _fmt(payroll.get('pf'))],
+            ['AGP', _fmt(payroll.get('agp')), 'Profession Tax', _fmt(payroll.get('professional_tax'))],
+            ['Gross Basic (Pay+AGP)', _fmt(payroll.get('gross_basic')), 'TDS', _fmt(payroll.get('tds'))],
+            ['Basic (Earned)', _fmt(payroll.get('basic_salary')), 'Bus Charges', _fmt(payroll.get('bus_charges'))],
+            ['Dearness Allowance', _fmt(payroll.get('da')), 'Advance', _fmt(payroll.get('advance'))],
+            ['HRA', _fmt(payroll.get('hra')), 'Staff Quarters', _fmt(payroll.get('staff_quarters'))],
+            ['CLA', _fmt(payroll.get('cla')), 'Electricity', _fmt(payroll.get('electricity'))],
+            ['Special Allowance', _fmt(payroll.get('special_allowance')),
+                'Local Mart Deduction', _fmt(payroll.get('local_mart_deduction'))],
+            ['Allowance', _fmt(payroll.get('allowance')),
+                'Late Penalty', _fmt(payroll.get('late_penalty'))],
+            ['Arrears', _fmt(payroll.get('arrears')),
+                'Other Deductions', _fmt(payroll.get('other_deductions'))],
+            ['', '', '', ''],
+            ['GROSS SALARY', _fmt(payroll.get('gross_salary')),
+                'TOTAL DEDUCTIONS', _fmt(payroll.get('total_deductions'))],
+        ]
     
     salary_table = Table(earnings, colWidths=[130, 120, 130, 120])
     salary_table.setStyle(TableStyle([
@@ -76,7 +110,7 @@ def generate_salary_slip_pdf(employee: dict, payroll: dict, entity: dict) -> io.
     elements.append(Spacer(1, 20))
     
     # Net Salary
-    net_data = [['NET SALARY', f"₹{payroll.get('net_salary', 0):,.2f}"]]
+    net_data = [['NET PAYABLE', _fmt(payroll.get('net_salary'))]]
     net_table = Table(net_data, colWidths=[400, 100])
     net_table.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),

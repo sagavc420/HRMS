@@ -1,0 +1,55 @@
+{
+  "summary": "Iter 60 — tested Monthly Attendance Approval gateway + Payroll v2 schema. Created /app/backend/tests/test_iter60_payroll_v2.py with 13 tests; 12 passed, 1 failed (DELETE /payroll/designation-cla → 404 due to route conflict). Frontend smoke verified Monthly Approval tab + all four control testids render correctly under /attendance.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "DELETE /api/payroll/designation-cla",
+        "issue": "Returns 404 because the payroll_router (registered in server.py line 56) defines `DELETE /payroll/{payroll_id}` which matches `designation-cla` as a payroll_id BEFORE the monthly_approval_router (line 78) is consulted. Result: the DELETE never reaches the designation-cla handler. GET and POST work because payroll router has no overlapping verbs at that path.",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "POST /api/attendance/mark-attendance",
+        "issue": "Used inside tests to seed present days for a fresh employee — endpoint appears to silently swallow some marks (consolidated employee snapshot showed 0 present_days even after 30 POSTs). Could not confirm if it's an idempotency / payload-shape issue. Did not block tests but worth a recheck."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Edit Payroll dialog v2 fields",
+        "issue": "Could not verify visually because super_admin default scope shows 0 payroll records for current month on /payroll. Backend PUT /api/payroll/{id} with new fields (advance, local_mart_deduction) was verified end-to-end via pytest (TestEditPayroll.test_put_recomputes PASSED — total_deductions & net_salary auto-recompute correctly).",
+        "affected_selectors": ["edit-payroll-pay", "edit-payroll-cla", "edit-payroll-special_allowance", "edit-payroll-arrears", "edit-payroll-local_mart_deduction"]
+      }
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter60_payroll_v2.py",
+    "/app/test_reports/pytest/iter60.xml"
+  ],
+  "action_items": [
+    "Fix route ordering: move `api_router.include_router(monthly_approval_router)` BEFORE `api_router.include_router(payroll_router)` in /app/backend/server.py — OR add a more specific route guard. Currently DELETE /payroll/designation-cla resolves to delete_payroll_record({payroll_id: 'designation-cla'}) → 404.",
+    "Investigate /api/attendance/mark-attendance — calls during seeding did not consistently produce 'present' rows in monthly snapshot for fresh employees.",
+    "Optional: main agent can self-verify the Edit Payroll dialog UI by logging in as super_admin, switching the top entity selector to entity_a1b1dc51, generating a payroll for any employee, then opening the pencil/edit button — all 10 new field testids should render."
+  ],
+  "critical_code_review_comments": [
+    "routes/payroll.py is ~1380 lines — exceeds the 700-line guideline. Suggest splitting workflow (verify/approve/finance-review/mark-paid), reports, and form16/PF/ESI into separate modules.",
+    "Route ordering bug above is a direct symptom of monkey-patched include order; consider scoping the designation-cla endpoints under a distinct prefix (e.g. /payroll-config/designation-cla) to avoid collisions with the generic /payroll/{id} verbs.",
+    "_compute_payroll_for_employee logic for consolidated uses `float(emp.get('profession_tax') or 0) or (200 if gross > 15000 else 0)` — falls back to slab only when stored value is 0/None; but the comment says 'slab rule applies for consolidated', which means even employees with non-zero stored PT will skip the slab. Confirm intent.",
+    "Both /payroll/generate and /payroll/generate-bulk call _get_locked_attendance / fetch monthly_attendance_approvals — duplicate logic; consider extracting a shared dependency.",
+    "_count_approved_leave_days uses date string overlap with naive next-month math; will break for Dec (int(month[5:])+1=13). Add guard or use python `calendar`/`dateutil`."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter60_payroll_v2.py (new)"
+  ],
+  "success_rate": {"backend": "92% (12/13)", "frontend": "100% smoke (Monthly Approval panel + all testids visible)"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123; HOD hod.cse@sginstitute.in / hod123. Read from /app/memory/test_credentials.md.",
+  "seed_data_creation": "Test fixtures create+delete two TEST_BD_/TEST_CONS_ employees per session (auto-cleanup). One stray designation-cla row 'TEST_Director' (cla=800) may remain in db.designation_cla for entity_a1b1dc51 because the DELETE route is broken — remove via Mongo after the bug is fixed.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Use TEST_MONTH=2026-10 and entity_a1b1dc51 for fresh runs. After the route-ordering fix, simply re-run pytest backend/tests/test_iter60_payroll_v2.py — TestDesignationCLA.test_crud should then pass. Test file is fully idempotent (cleanup_month fixture deletes approvals + payrolls before/after the session). Login response uses key 'access_token'.",
+  "rca of the issue": "FastAPI registers routes in the order their including routers are added. /app/backend/server.py adds payroll_router (line 56) before monthly_approval_router (line 78). payroll_router declares `DELETE /payroll/{payroll_id}`; this path pattern is a superset of `DELETE /payroll/designation-cla` so any DELETE to /payroll/designation-cla is captured by delete_payroll_record, which looks up payroll_id='designation-cla' in db.payroll, finds nothing, and returns 404. Fix: either reorder include_router calls (monthly_approval first) OR rename the designation-cla endpoints to a non-conflicting prefix."
+}

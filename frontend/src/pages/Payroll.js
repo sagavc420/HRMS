@@ -380,8 +380,23 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Card className="bg-emerald-50 border-emerald-200">
                   <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-emerald-700 uppercase tracking-wider">Earnings</CardTitle></CardHeader>
                   <CardContent className="space-y-1.5 text-sm px-3 pb-3">
-                    {[['Basic', selectedPayroll.basic_salary], ['DA', selectedPayroll.da], ['HRA', selectedPayroll.hra], ['TA', selectedPayroll.ta]].map(([label, val]) => (
-                      <div key={label} className="flex justify-between"><span className="text-slate-600">{label}</span><span className="font-mono">{formatCurrency(val)}</span></div>
+                    {((selectedPayroll.salary_type || 'breakdown') === 'consolidated' ? [
+                      ['Pay (CTC)', selectedPayroll.consolidated_salary],
+                      [`Present / Working`, `${selectedPayroll.present_days}/${selectedPayroll.working_days}`, true],
+                      ['Basic (earned)', selectedPayroll.basic_salary],
+                    ] : [
+                      ['Pay', selectedPayroll.pay],
+                      ['AGP', selectedPayroll.agp],
+                      ['Gross Basic', selectedPayroll.gross_basic],
+                      ['Basic (earned)', selectedPayroll.basic_salary],
+                      ['DA', selectedPayroll.da],
+                      ['HRA', selectedPayroll.hra],
+                      ['CLA', selectedPayroll.cla],
+                      ['Special Allowance', selectedPayroll.special_allowance],
+                      ['Allowance', selectedPayroll.allowance],
+                      ['Arrears', selectedPayroll.arrears],
+                    ]).filter(r => r[2] || (r[1] !== undefined && r[1] !== 0)).map(([label, val, isText]) => (
+                      <div key={label} className="flex justify-between"><span className="text-slate-600">{label}</span><span className="font-mono">{isText ? val : formatCurrency(val)}</span></div>
                     ))}
                     <div className="flex justify-between font-bold border-t pt-1.5 mt-1.5"><span>Gross</span><span className="font-mono">{formatCurrency(selectedPayroll.gross_salary)}</span></div>
                   </CardContent>
@@ -389,7 +404,19 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Card className="bg-red-50 border-red-200">
                   <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-red-700 uppercase tracking-wider">Deductions</CardTitle></CardHeader>
                   <CardContent className="space-y-1.5 text-sm px-3 pb-3">
-                    {[['PF', selectedPayroll.pf], ['ESI', selectedPayroll.esi], ['Prof. Tax', selectedPayroll.professional_tax], ['TDS', selectedPayroll.tds]].map(([label, val]) => (
+                    {[
+                      ['PF', selectedPayroll.pf],
+                      ['Prof. Tax', selectedPayroll.professional_tax],
+                      ['TDS', selectedPayroll.tds],
+                      ['Bus Charges', selectedPayroll.bus_charges],
+                      ['Advance', selectedPayroll.advance],
+                      ['Staff Quarters', selectedPayroll.staff_quarters],
+                      ['Electricity', selectedPayroll.electricity],
+                      ['Local Mart', selectedPayroll.local_mart_deduction],
+                      ['Late Penalty', selectedPayroll.late_penalty],
+                      ['LOP', selectedPayroll.lop_amount],
+                      ['Other', selectedPayroll.other_deductions],
+                    ].filter(r => r[1] !== undefined && r[1] !== 0).map(([label, val]) => (
                       <div key={label} className="flex justify-between"><span className="text-slate-600">{label}</span><span className="font-mono">{formatCurrency(val)}</span></div>
                     ))}
                     <div className="flex justify-between font-bold border-t pt-1.5 mt-1.5"><span>Total</span><span className="font-mono">{formatCurrency(selectedPayroll.total_deductions)}</span></div>
@@ -413,7 +440,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Edit Payroll – {editingPayroll && getEmployeeName(editingPayroll.employee_id)}</DialogTitle>
-            <p className="text-xs text-slate-500">{editingPayroll && formatMonth(editingPayroll.month)} · Only Super Admin / Finance Manager can modify attributes</p>
+            <p className="text-xs text-slate-500">{editingPayroll && formatMonth(editingPayroll.month)} · Admin / HR / Finance can edit values; system recomputes Gross & Net automatically.</p>
           </DialogHeader>
           {editingPayroll && (
             <form
@@ -421,7 +448,14 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 e.preventDefault();
                 setSavingEdit(true);
                 try {
-                  const numericFields = ['consolidated_salary', 'basic_salary', 'da', 'hra', 'ta', 'other_allowances', 'pf', 'esi', 'professional_tax', 'tds', 'late_penalty', 'other_deductions'];
+                  const numericFields = [
+                    'consolidated_salary', 'pay', 'agp', 'gross_basic',
+                    'basic_salary', 'da', 'hra', 'cla', 'ta',
+                    'allowance', 'special_allowance', 'other_allowances', 'arrears',
+                    'pf', 'esi', 'professional_tax', 'tds', 'late_penalty',
+                    'bus_charges', 'advance', 'staff_quarters', 'electricity',
+                    'local_mart_deduction', 'other_deductions',
+                  ];
                   const payload = { salary_type: editingPayroll.salary_type || 'breakdown' };
                   for (const f of numericFields) {
                     if (editingPayroll[f] !== undefined && editingPayroll[f] !== '') payload[f] = Number(editingPayroll[f]) || 0;
@@ -447,49 +481,87 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Select value={editingPayroll.salary_type || 'breakdown'} onValueChange={(v) => setEditingPayroll({ ...editingPayroll, salary_type: v })}>
                   <SelectTrigger data-testid="edit-payroll-salary-type"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="breakdown">Breakdown (Basic + Allowances)</SelectItem>
+                    <SelectItem value="breakdown">Breakdown (Pay + AGP + Allowances)</SelectItem>
                     <SelectItem value="consolidated">Consolidated (flat monthly)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
               {(editingPayroll.salary_type || 'breakdown') === 'consolidated' ? (
-                <div className="space-y-1.5">
-                  <Label>Consolidated Salary (₹)</Label>
-                  <Input type="number" step="any" value={editingPayroll.consolidated_salary ?? 0}
-                    onChange={(e) => setEditingPayroll({ ...editingPayroll, consolidated_salary: e.target.value })}
-                    data-testid="edit-payroll-consolidated" />
-                  <p className="text-xs text-slate-500">No statutory deductions applied for consolidated staff.</p>
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label>Consolidated Salary / Pay (₹)</Label>
+                    <Input type="number" step="any" value={editingPayroll.consolidated_salary ?? 0}
+                      onChange={(e) => setEditingPayroll({ ...editingPayroll, consolidated_salary: e.target.value })}
+                      data-testid="edit-payroll-consolidated" />
+                    <p className="text-xs text-slate-500">For consolidated staff: only Profession Tax + manual deductions (Advance, Local Mart) apply.</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Basic (earned this month) ₹</Label>
+                    <Input type="number" step="any" value={editingPayroll.basic_salary ?? 0}
+                      onChange={(e) => setEditingPayroll({ ...editingPayroll, basic_salary: e.target.value })}
+                      data-testid="edit-payroll-basic" />
+                    <p className="text-xs text-slate-500">= Consolidated × (Payable Days / Working Days). Editable if needed.</p>
+                  </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-3">
-                  {[
-                    ['Basic Salary', 'basic_salary'],
-                    ['DA', 'da'],
-                    ['HRA', 'hra'],
-                    ['TA', 'ta'],
-                    ['Other Allowances', 'other_allowances'],
-                  ].map(([label, key]) => (
-                    <div key={key} className="space-y-1.5">
-                      <Label>{label} (₹)</Label>
-                      <Input type="number" step="any" value={editingPayroll[key] ?? 0}
-                        onChange={(e) => setEditingPayroll({ ...editingPayroll, [key]: e.target.value })}
-                        data-testid={`edit-payroll-${key}`} />
-                    </div>
-                  ))}
-                </div>
+                <>
+                  <div className="grid grid-cols-2 gap-3 border-t pt-3">
+                    <p className="col-span-2 text-xs font-semibold uppercase text-slate-500">CTC structure (read-only on the slip, drives proration)</p>
+                    {[
+                      ['Pay', 'pay'],
+                      ['AGP', 'agp'],
+                    ].map(([label, key]) => (
+                      <div key={key} className="space-y-1.5">
+                        <Label>{label} (₹)</Label>
+                        <Input type="number" step="any" value={editingPayroll[key] ?? 0}
+                          onChange={(e) => setEditingPayroll({ ...editingPayroll, [key]: e.target.value })}
+                          data-testid={`edit-payroll-${key}`} />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 border-t pt-3">
+                    <p className="col-span-2 text-xs font-semibold uppercase text-slate-500">Monthly Earnings</p>
+                    {[
+                      ['Basic (earned)', 'basic_salary'],
+                      ['DA', 'da'],
+                      ['HRA', 'hra'],
+                      ['CLA', 'cla'],
+                      ['Special Allowance', 'special_allowance'],
+                      ['Allowance', 'allowance'],
+                      ['Arrears', 'arrears'],
+                    ].map(([label, key]) => (
+                      <div key={key} className="space-y-1.5">
+                        <Label>{label} (₹)</Label>
+                        <Input type="number" step="any" value={editingPayroll[key] ?? 0}
+                          onChange={(e) => setEditingPayroll({ ...editingPayroll, [key]: e.target.value })}
+                          data-testid={`edit-payroll-${key}`} />
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
 
               <div className="grid grid-cols-2 gap-3 border-t pt-3">
                 <p className="col-span-2 text-xs font-semibold uppercase text-slate-500">Deductions</p>
-                {[
-                  ['PF', 'pf'],
-                  ['ESI', 'esi'],
+                {(editingPayroll.salary_type === 'consolidated' ? [
                   ['Professional Tax', 'professional_tax'],
                   ['TDS', 'tds'],
+                  ['Advance', 'advance'],
+                  ['Local Mart Deduction', 'local_mart_deduction'],
+                  ['Other Deductions', 'other_deductions'],
+                ] : [
+                  ['Provident Fund', 'pf'],
+                  ['Professional Tax', 'professional_tax'],
+                  ['TDS', 'tds'],
+                  ['Bus Charges', 'bus_charges'],
+                  ['Advance', 'advance'],
+                  ['Staff Quarters', 'staff_quarters'],
+                  ['Electricity', 'electricity'],
+                  ['Local Mart Deduction', 'local_mart_deduction'],
                   ['Late Penalty', 'late_penalty'],
                   ['Other Deductions', 'other_deductions'],
-                ].map(([label, key]) => (
+                ]).map(([label, key]) => (
                   <div key={key} className="space-y-1.5">
                     <Label>{label} (₹)</Label>
                     <Input type="number" step="any" value={editingPayroll[key] ?? 0}
@@ -1082,7 +1154,7 @@ export default function Payroll() {
   const canGeneratePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);
   const canApprovePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);
   // Only Super Admin and Finance Manager can edit individual payroll attributes
-  const canEditPayroll = ['super_admin', 'finance', 'finance_head'].includes(userRole);
+  const canEditPayroll = ['super_admin', 'admin', 'hr', 'finance', 'finance_head'].includes(userRole);
 
   useEffect(() => {
     const fetchEmployees = async () => {

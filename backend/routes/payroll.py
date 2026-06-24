@@ -83,6 +83,199 @@ def _compute_payable_breakdown(working_days: int, present_days: int, approved_le
     lop_amount = round(unapproved_absent * per_day, 2)
     return round(payable_days, 1), round(unapproved_absent, 1), lop_amount
 
+
+def _prorate(amount: float, payable_days: float, working_days: int) -> float:
+    """Pro-rate a monthly amount by attendance. Defensive against zero working_days."""
+    if working_days <= 0:
+        return round(float(amount or 0), 2)
+    return round((float(amount or 0) * float(payable_days or 0)) / float(working_days), 2)
+
+
+def _calendar_days_in_month(month: str) -> int:
+    """Return total days in a YYYY-MM month (e.g. '2026-02' -> 28)."""
+    import calendar
+    y, m = int(month[:4]), int(month[5:7])
+    return calendar.monthrange(y, m)[1]
+
+
+async def _resolve_default_cla(entity_id: str, designation: str) -> float:
+    """Look up the default CLA for an entity+designation. Returns 0 if not configured."""
+    if not entity_id or not designation:
+        return 0
+    cfg = await db.designation_cla.find_one(
+        {"entity_id": entity_id, "designation": designation}, {"_id": 0}
+    )
+    return float(cfg.get("cla", 0)) if cfg else 0
+
+
+async def _compute_payroll_for_employee(
+    emp: dict, working_days: int, present_days: int, approved_leave_days: float,
+    late_marks: int = 0, manual_overrides: Optional[Dict[str, float]] = None
+) -> Dict[str, Any]:
+    """Pure salary calculator — used by both /generate and /generate-bulk.
+
+    Implements the rules confirmed by HR:
+      - DA / HRA / CLA / Special Allowance amounts are stored per employee (already in Employee model).
+      - PF / Profession Tax / Bus / Staff Quarters stored per employee.
+      - Monthly manual overrides (TDS, Arrears, Advance, Electricity, Local Mart) flow in via
+        `manual_overrides` (defaults to 0 if not passed in).
+      - Consolidated employees skip ALL the breakdown components — PAY is the only earning.
+    """
+    overrides = manual_overrides or {}
+    salary_type = (emp.get("salary_type") or "breakdown").lower()
+
+    payable_days, unapproved_absent_days, _ = _compute_payable_breakdown(
+        working_days, present_days, approved_leave_days, 1
+    )
+
+    if salary_type == "consolidated":
+        consolidated = float(emp.get("consolidated_salary") or 0)
+        basic_earned = _prorate(consolidated, payable_days, working_days)
+        gross = basic_earned
+        # ONLY profession tax (slab) + manual deductions apply for consolidated
+        professional_tax = float(emp.get("profession_tax") or 0) or (200 if gross > 15000 else 0)
+        advance = float(overrides.get("advance", 0))
+        local_mart = float(overrides.get("local_mart_deduction", emp.get("localmart") or 0))
+        other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
+        total_ded = round(professional_tax + advance + local_mart + other_deductions, 2)
+        net_salary = round(gross - total_ded, 2)
+
+        return {
+            "salary_type": "consolidated",
+            "consolidated_salary": consolidated,
+            "pay": consolidated, "agp": 0, "gross_basic": consolidated,
+            "basic_salary": basic_earned,
+            "grade_pay": 0, "da": 0, "hra": 0, "cla": 0, "ta": 0,
+            "allowance": 0, "special_allowance": 0, "research_allowance": 0,
+            "other_allowances": 0, "arrears": 0,
+            "gross_salary": gross,
+            "pf": 0, "esi": 0,
+            "professional_tax": professional_tax,
+            "tds": 0, "leave_deduction": 0, "late_penalty": 0,
+            "bus_charges": 0, "advance": advance,
+            "staff_quarters": 0, "electricity": 0,
+            "local_mart_deduction": local_mart,
+            "other_deductions": other_deductions,
+            "total_deductions": total_ded,
+            "net_salary": net_salary,
+            "working_days": working_days, "present_days": present_days,
+            "approved_leave_days": approved_leave_days,
+            "unapproved_absent_days": unapproved_absent_days,
+            "payable_days": payable_days,
+            "lop_amount": 0,
+            "attendance_percentage": round((payable_days / working_days * 100) if working_days else 100, 2),
+        }
+
+    # ---------- Breakdown (Permanent) ----------
+    pay = float(emp.get("basic_salary") or 0)
+    agp = float(emp.get("agp") or 0)
+    gross_basic = pay + agp
+
+    # Per-employee stored amounts (already entered by HR at onboarding time)
+    da_amt = float(emp.get("da") or 0)
+    hra_amt = float(emp.get("hra") or 0)
+    cla_amt = float(emp.get("cla") or 0)
+    # If CLA not set on employee, fall back to designation-level default
+    if cla_amt <= 0:
+        cla_amt = await _resolve_default_cla(emp.get("entity_id"), emp.get("designation", ""))
+    allowance_amt = float(emp.get("other_allowance") or 0)
+    special_allowance_amt = float(overrides.get("special_allowance", emp.get("special_allowance") or 0))
+    # NOTE: legacy field — many employees have "other_allowance" populated as Special Allowance
+    if special_allowance_amt <= 0 and allowance_amt > 0:
+        # Treat employee.other_allowance as Special Allowance when no separate field present
+        special_allowance_amt = allowance_amt
+        allowance_amt = 0
+
+    # Prorate every monthly earning by payable_days/working_days
+    basic_earned = _prorate(gross_basic, payable_days, working_days)
+    da = _prorate(da_amt, payable_days, working_days)
+    hra = _prorate(hra_amt, payable_days, working_days)
+    cla = _prorate(cla_amt, payable_days, working_days)
+    allowance = _prorate(allowance_amt, payable_days, working_days)
+    special_allowance = _prorate(special_allowance_amt, payable_days, working_days)
+    arrears = float(overrides.get("arrears", 0))
+
+    gross = round(basic_earned + da + hra + cla + allowance + special_allowance + arrears, 2)
+
+    # Deductions
+    pf = float(emp.get("provident_fund") or 0)
+    profession_tax = float(emp.get("profession_tax") or 0) or (200 if gross > 15000 else 0)
+    bus_charges = float(overrides.get("bus_charges", emp.get("bus") or 0))
+    staff_quarters = float(overrides.get("staff_quarters", emp.get("accommodation") or 0))
+    tds = float(overrides.get("tds", emp.get("tds") or 0))
+    advance = float(overrides.get("advance", 0))
+    electricity = float(overrides.get("electricity", 0))
+    local_mart = float(overrides.get("local_mart_deduction", emp.get("localmart") or 0))
+    other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
+
+    # Late penalty: every 3 late marks = half-day cut
+    per_day = gross_basic / working_days if working_days else 0
+    late_penalty = (late_marks // 3) * (per_day / 2) if late_marks >= 3 else 0
+
+    # LOP for unapproved absences
+    lop_amount = round(unapproved_absent_days * (gross / working_days if working_days else 0), 2)
+
+    total_ded = round(
+        pf + profession_tax + tds + bus_charges + advance + staff_quarters
+        + electricity + local_mart + other_deductions + late_penalty + lop_amount, 2
+    )
+    net_salary = round(gross - total_ded, 2)
+
+    return {
+        "salary_type": "breakdown",
+        "consolidated_salary": 0,
+        "pay": pay, "agp": agp, "gross_basic": gross_basic,
+        "basic_salary": basic_earned,
+        "grade_pay": agp,  # back-compat
+        "da": da, "hra": hra, "cla": cla, "ta": 0,
+        "allowance": allowance, "special_allowance": special_allowance,
+        "research_allowance": 0,
+        "other_allowances": 0,
+        "arrears": arrears,
+        "gross_salary": gross,
+        "pf": pf, "esi": 0,
+        "professional_tax": profession_tax,
+        "tds": tds, "leave_deduction": 0,
+        "late_penalty": round(late_penalty, 2),
+        "bus_charges": bus_charges, "advance": advance,
+        "staff_quarters": staff_quarters, "electricity": electricity,
+        "local_mart_deduction": local_mart,
+        "other_deductions": other_deductions,
+        "total_deductions": total_ded,
+        "net_salary": net_salary,
+        "working_days": working_days, "present_days": present_days,
+        "approved_leave_days": approved_leave_days,
+        "unapproved_absent_days": unapproved_absent_days,
+        "payable_days": payable_days,
+        "lop_amount": lop_amount,
+        "attendance_percentage": round((payable_days / working_days * 100) if working_days else 100, 2),
+    }
+
+
+async def _get_locked_attendance(employee_id: str, entity_id: str, month: str):
+    """Return (working_days, present_days, approved_leave_days, late_marks, approval_id) from the
+    HR-approved monthly snapshot, or None if the month is NOT yet approved.
+    """
+    approval = await db.monthly_attendance_approvals.find_one(
+        {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0}
+    )
+    if not approval:
+        return None
+    snap = next(
+        (e for e in approval.get("employees_snapshot", []) if e.get("employee_id") == employee_id),
+        None,
+    )
+    if not snap:
+        # Employee was not part of the approved snapshot — treat as not approved
+        return None
+    return {
+        "working_days": int(approval.get("working_days") or 0),
+        "present_days": int(snap.get("present_days") or 0),
+        "approved_leave_days": float(snap.get("approved_leave_days") or 0),
+        "late_marks": int(snap.get("late_marks") or 0),
+        "approval_id": approval.get("approval_id"),
+    }
+
 # ==================== PAYROLL ENDPOINTS ====================
 
 @router.post("/payroll/generate")
@@ -91,9 +284,7 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
 
-    # Idempotency: bail out if a payroll already exists for this employee+month.
-    # Without this, repeated calls (e.g. accidental double-click) create duplicates that
-    # silently shadow approved records when comprehensive-report fetches them.
+    # Idempotency
     existing = await db.payroll.find_one(
         {"employee_id": payroll_data.employee_id, "month": payroll_data.month}, {"_id": 0}
     )
@@ -104,88 +295,44 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
                    "Delete it first or use the Edit action to modify."
         )
 
-    month_start = f"{payroll_data.month}-01"
-    month_end = f"{payroll_data.month}-31"
-    
-    attendance_records = await db.attendance.find({
-        "employee_id": payroll_data.employee_id,
-        "date": {"$gte": month_start, "$lte": month_end}
-    }, {"_id": 0}).to_list(31)
-    
-    present_days = sum(1 for a in attendance_records if a.get("status") == "present")
-    working_days = len(attendance_records) if attendance_records else 26
-    attendance_percentage = (present_days / working_days * 100) if working_days > 0 else 100
-    approved_leave_days = await _count_approved_leave_days(payroll_data.employee_id, payroll_data.month)
-
-    salary_type = (emp.get("salary_type") or "breakdown").lower()
-    if salary_type == "consolidated":
-        # Flat consolidated salary: no statutory breakdown
-        consolidated = float(emp.get("consolidated_salary") or 0)
-        basic = 0
-        da = hra = ta = 0
-        gross = consolidated
-        pf = esi_employee = professional_tax = tds = late_penalty = 0
-        payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
-            working_days, present_days, approved_leave_days, gross
+    # Gate: HR must have locked the month's attendance before payroll can be generated
+    locked = await _get_locked_attendance(
+        payroll_data.employee_id, payroll_data.entity_id or emp.get("entity_id"), payroll_data.month
+    )
+    if not locked:
+        raise HTTPException(
+            status_code=412,
+            detail=(
+                f"Monthly attendance for {payroll_data.month} has not been approved by HR yet. "
+                "Please go to Attendance → Monthly Approval and lock the month before generating payroll."
+            ),
         )
-        total_deductions = lop_amount
-        net_salary = round(consolidated - lop_amount, 2)
-    else:
-        basic = emp.get("basic_salary", 0)
-        da = basic * 0.17
-        hra = basic * 0.27
-        ta = 3000
-        gross = basic + da + hra + ta
-        
-        pf = basic * 0.12
-        esi_employee = gross * 0.0075 if gross <= 21000 else 0
-        esi_employer = gross * 0.0325 if gross <= 21000 else 0
-        professional_tax = 200 if gross > 15000 else 0
-        tds = gross * 0.10 if gross > 50000 else 0
-        
-        late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
-        late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
 
-        payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
-            working_days, present_days, approved_leave_days, gross
-        )
-        total_deductions = pf + esi_employee + professional_tax + tds + late_penalty + lop_amount
-        net_salary = gross - total_deductions
+    computed = await _compute_payroll_for_employee(
+        emp,
+        working_days=locked["working_days"],
+        present_days=locked["present_days"],
+        approved_leave_days=locked["approved_leave_days"],
+        late_marks=locked["late_marks"],
+    )
 
     payroll = PayrollRecord(
         employee_id=payroll_data.employee_id,
-        entity_id=payroll_data.entity_id,
+        entity_id=payroll_data.entity_id or emp.get("entity_id"),
         month=payroll_data.month,
-        salary_type=salary_type,
-        consolidated_salary=float(emp.get("consolidated_salary") or 0) if salary_type == "consolidated" else 0,
-        basic_salary=basic,
-        da=round(da, 2),
-        hra=round(hra, 2),
-        ta=ta,
-        gross_salary=round(gross, 2),
-        pf=round(pf, 2),
-        esi=round(esi_employee, 2),
-        professional_tax=professional_tax,
-        tds=round(tds, 2),
-        late_penalty=round(late_penalty, 2),
-        total_deductions=round(total_deductions, 2),
-        net_salary=round(net_salary, 2),
-        attendance_percentage=round(attendance_percentage, 2),
-        working_days=working_days,
-        present_days=present_days,
-        approved_leave_days=approved_leave_days,
-        unapproved_absent_days=unapproved_absent_days,
-        payable_days=payable_days,
-        lop_amount=lop_amount,
         status="processed",
-        processed_date=datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        processed_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        attendance_approval_id=locked["approval_id"],
+        **computed,
     )
-    
     payroll_dict = payroll.model_dump()
     payroll_dict["created_at"] = payroll_dict["created_at"].isoformat()
     await db.payroll.insert_one(payroll_dict)
-    
-    await log_audit(current_user, "generate", "payroll", payroll.payroll_id, f"Generated payroll for {payroll_data.employee_id}, month {payroll_data.month}, net: {net_salary:.0f}")
+
+    await log_audit(
+        current_user, "generate", "payroll", payroll.payroll_id,
+        f"Generated payroll for {payroll_data.employee_id}, month {payroll_data.month}, net: {computed['net_salary']:.0f}"
+    )
     return payroll
 
 @router.get("/payroll")
@@ -283,9 +430,14 @@ async def approve_payroll(payroll_id: str, current_user: dict = Depends(require_
 
 @router.put("/payroll/{payroll_id}")
 async def update_payroll_record(payroll_id: str, request: Request, current_user: dict = Depends(get_current_user)):
-    """Update/modify a payroll record. Only Super Admin and Finance can edit payroll attributes."""
-    if current_user.get("role") not in ("super_admin", "finance", "finance_head"):
-        raise HTTPException(status_code=403, detail="Only Super Admin or Finance Manager can modify payroll records")
+    """Update / modify a payroll record. Super Admin, HR, and Finance can edit.
+
+    Recomputes `gross_salary`, `total_deductions`, `net_salary` whenever ANY earning or deduction
+    field is touched, so HR can edit a single field (e.g. Local Mart Deduction) without
+    having to redo the math.
+    """
+    if (current_user.get("role") or "").lower() not in ("super_admin", "admin", "hr", "finance", "finance_head"):
+        raise HTTPException(status_code=403, detail="Only Admin / HR / Finance can modify payroll records")
 
     body = await request.json()
     body.pop("_id", None)
@@ -293,53 +445,54 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
     body["updated_at"] = datetime.now(timezone.utc).isoformat()
     body["updated_by"] = current_user.get("user_id")
 
-    # Fetch existing record to compute merged values
     existing = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0}) or {}
 
-    # Recalculate gross / net based on merged values whenever salary components change.
-    salary_keys = {"basic_salary", "da", "hra", "ta", "other_allowances",
-                   "pf", "esi", "professional_tax", "tds", "late_penalty",
-                   "other_deductions", "consolidated_salary", "salary_type"}
-    if any(k in body for k in salary_keys):
+    # All fields that can mutate gross/total/net
+    earning_keys = {"basic_salary", "da", "hra", "cla", "ta", "allowance", "special_allowance",
+                    "research_allowance", "other_allowances", "arrears",
+                    "consolidated_salary", "salary_type", "pay", "agp", "gross_basic"}
+    deduction_keys = {"pf", "esi", "professional_tax", "tds", "leave_deduction", "late_penalty",
+                       "bus_charges", "advance", "staff_quarters", "electricity",
+                       "local_mart_deduction", "other_deductions", "lop_amount"}
+
+    if any(k in body for k in earning_keys | deduction_keys):
         merged = {**existing, **body}
         salary_type = (merged.get("salary_type") or "breakdown").lower()
+
         if salary_type == "consolidated":
-            cs = float(merged.get("consolidated_salary") or 0)
-            other_deductions = float(merged.get("other_deductions") or 0)
-            tds = float(merged.get("tds") or 0)
-            body["gross_salary"] = cs
-            body["basic_salary"] = 0
-            body["da"] = 0
-            body["hra"] = 0
-            body["ta"] = 0
-            body["pf"] = 0
-            body["esi"] = 0
-            body["professional_tax"] = 0
-            body["late_penalty"] = 0
-            body["total_deductions"] = round(tds + other_deductions, 2)
-            body["net_salary"] = round(cs - body["total_deductions"], 2)
-        else:
-            basic = float(merged.get("basic_salary") or 0)
-            da = float(merged.get("da") or 0)
-            hra = float(merged.get("hra") or 0)
-            ta = float(merged.get("ta") or 0)
-            other_allowances = float(merged.get("other_allowances") or 0)
-            gross = basic + da + hra + ta + other_allowances
-            # Recompute PF / ESI / Prof.Tax from new gross/basic UNLESS the caller
-            # explicitly provided them in the request body (manual override).
-            pf = float(body["pf"]) if "pf" in body else round(basic * 0.12, 2)
-            esi = float(body["esi"]) if "esi" in body else round(gross * 0.0075, 2) if gross <= 21000 else 0
-            prof_tax = float(body["professional_tax"]) if "professional_tax" in body else (200 if gross > 15000 else 0)
-            tds = float(merged.get("tds") or 0)
-            late_penalty = float(merged.get("late_penalty") or 0)
-            other_deductions = float(merged.get("other_deductions") or 0)
-            total_deductions = pf + esi + prof_tax + tds + late_penalty + other_deductions
+            # For consolidated, gross_salary tracks `basic_salary` (the prorated PAY)
+            basic = float(merged.get("basic_salary") or merged.get("consolidated_salary") or 0)
+            gross = basic
             body["gross_salary"] = round(gross, 2)
-            body["pf"] = round(pf, 2)
-            body["esi"] = round(esi, 2)
+            body["basic_salary"] = round(basic, 2)
+            # Force unused breakdown fields to 0
+            for k in ("da", "hra", "cla", "ta", "allowance", "special_allowance",
+                      "research_allowance", "other_allowances", "arrears", "pf", "esi"):
+                body[k] = 0
+            prof_tax = float(merged.get("professional_tax") or 0)
+            tds = float(merged.get("tds") or 0)
+            advance = float(merged.get("advance") or 0)
+            local_mart = float(merged.get("local_mart_deduction") or 0)
+            other_ded = float(merged.get("other_deductions") or 0)
+            lop = float(merged.get("lop_amount") or 0)
+            late_pen = float(merged.get("late_penalty") or 0)
+            total_ded = prof_tax + tds + advance + local_mart + other_ded + lop + late_pen
             body["professional_tax"] = round(prof_tax, 2)
-            body["total_deductions"] = round(total_deductions, 2)
-            body["net_salary"] = round(gross - total_deductions, 2)
+            body["total_deductions"] = round(total_ded, 2)
+            body["net_salary"] = round(gross - total_ded, 2)
+        else:
+            # Breakdown — sum every monthly earning
+            keys = ["basic_salary", "da", "hra", "cla", "ta", "allowance", "special_allowance",
+                    "research_allowance", "other_allowances", "arrears"]
+            gross = sum(float(merged.get(k) or 0) for k in keys)
+            body["gross_salary"] = round(gross, 2)
+
+            ded_keys = ["pf", "esi", "professional_tax", "tds", "leave_deduction", "late_penalty",
+                        "bus_charges", "advance", "staff_quarters", "electricity",
+                        "local_mart_deduction", "other_deductions", "lop_amount"]
+            total_ded = sum(float(merged.get(k) or 0) for k in ded_keys)
+            body["total_deductions"] = round(total_ded, 2)
+            body["net_salary"] = round(gross - total_ded, 2)
 
     result = await db.payroll.update_one({"payroll_id": payroll_id}, {"$set": body})
     if result.matched_count == 0:
@@ -347,7 +500,8 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Payroll record not found")
 
-    await log_audit(current_user, "update", "payroll", payroll_id, f"Modified payroll record {payroll_id}: {list(body.keys())}")
+    await log_audit(current_user, "update", "payroll", payroll_id,
+                    f"Modified payroll record {payroll_id}: {list(body.keys())}")
     updated = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0})
     return updated or {"message": "Payroll record updated"}
 
@@ -355,84 +509,64 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
 
 @router.post("/payroll/generate-bulk")
 async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict = Depends(require_permission("payroll.generate"))):
-    """Generate payroll for all active employees in an entity"""
+    """Generate payroll for all active employees in an entity. Requires HR to have locked
+    the month's attendance via /api/attendance/monthly-approval first."""
+    approval = await db.monthly_attendance_approvals.find_one(
+        {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0}
+    )
+    if not approval:
+        raise HTTPException(
+            status_code=412,
+            detail=(
+                f"Monthly attendance for {month} has not been approved by HR yet. "
+                "Please go to Attendance → Monthly Approval and lock the month before generating payroll."
+            ),
+        )
+
+    snapshot_by_emp = {e.get("employee_id"): e for e in approval.get("employees_snapshot", [])}
+
     employees = await db.employees.find({"entity_id": entity_id, "is_active": {"$ne": False}}, {"_id": 0}).to_list(1000)
     if not employees:
         raise HTTPException(status_code=404, detail="No employees found for this entity")
-    
+
     generated = 0
     skipped = 0
     errors = []
-    
+
     for emp in employees:
         existing = await db.payroll.find_one({"employee_id": emp["employee_id"], "month": month})
         if existing:
             skipped += 1
             continue
-        
+
+        snap = snapshot_by_emp.get(emp["employee_id"])
+        if not snap:
+            # Employee was added AFTER HR locked the month — skip; HR can re-lock to include them
+            errors.append(f"{emp['employee_id']}: not in approved snapshot; re-lock month to include")
+            continue
+
         try:
-            month_start = f"{month}-01"
-            month_end = f"{month}-31"
-            attendance_records = await db.attendance.find({
-                "employee_id": emp["employee_id"],
-                "date": {"$gte": month_start, "$lte": month_end}
-            }, {"_id": 0}).to_list(31)
-            
-            present_days = sum(1 for a in attendance_records if a.get("status") == "present")
-            working_days = len(attendance_records) if attendance_records else 26
-            attendance_percentage = (present_days / working_days * 100) if working_days > 0 else 100
-            approved_leave_days = await _count_approved_leave_days(emp["employee_id"], month)
-            
-            salary_type = (emp.get("salary_type") or "breakdown").lower()
-            if salary_type == "consolidated":
-                consolidated = float(emp.get("consolidated_salary") or 0)
-                if consolidated <= 0:
-                    skipped += 1
-                    continue
-                basic = 0
-                da = hra = ta = 0
-                gross = consolidated
-                pf = esi_employee = professional_tax = tds = late_penalty = 0
-                payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
-                    working_days, present_days, approved_leave_days, gross
-                )
-                total_deductions = lop_amount
-                net_salary = round(consolidated - lop_amount, 2)
-            else:
-                basic = emp.get("basic_salary", 0)
-                if basic <= 0:
-                    skipped += 1
-                    continue
-                da = basic * 0.17
-                hra = basic * 0.27
-                ta = 3000
-                gross = basic + da + hra + ta
-                pf = basic * 0.12
-                esi_employee = gross * 0.0075 if gross <= 21000 else 0
-                professional_tax = 200 if gross > 15000 else 0
-                tds = gross * 0.10 if gross > 50000 else 0
-                late_marks = sum(1 for a in attendance_records if a.get("late_mark"))
-                late_penalty = (late_marks // 3) * (basic / working_days / 2) if late_marks >= 3 else 0
-                payable_days, unapproved_absent_days, lop_amount = _compute_payable_breakdown(
-                    working_days, present_days, approved_leave_days, gross
-                )
-                total_deductions = pf + esi_employee + professional_tax + tds + late_penalty + lop_amount
-                net_salary = gross - total_deductions
-            
+            computed = await _compute_payroll_for_employee(
+                emp,
+                working_days=int(approval.get("working_days") or 0),
+                present_days=int(snap.get("present_days") or 0),
+                approved_leave_days=float(snap.get("approved_leave_days") or 0),
+                late_marks=int(snap.get("late_marks") or 0),
+            )
+
+            # Skip employees with zero salary configured to avoid junk records
+            if computed["gross_salary"] <= 0:
+                skipped += 1
+                continue
+
             payroll = PayrollRecord(
-                employee_id=emp["employee_id"], entity_id=entity_id, month=month,
-                salary_type=salary_type,
-                consolidated_salary=float(emp.get("consolidated_salary") or 0) if salary_type == "consolidated" else 0,
-                basic_salary=basic, da=round(da, 2), hra=round(hra, 2), ta=ta,
-                gross_salary=round(gross, 2), pf=round(pf, 2), esi=round(esi_employee, 2),
-                professional_tax=professional_tax, tds=round(tds, 2),
-                late_penalty=round(late_penalty, 2), total_deductions=round(total_deductions, 2),
-                net_salary=round(net_salary, 2), attendance_percentage=round(attendance_percentage, 2),
-                working_days=working_days, present_days=present_days,
-                approved_leave_days=approved_leave_days,
-                unapproved_absent_days=unapproved_absent_days,
-                payable_days=payable_days, lop_amount=lop_amount,
-                status="processed", processed_date=datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                employee_id=emp["employee_id"],
+                entity_id=entity_id,
+                month=month,
+                status="processed",
+                processed_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                attendance_approval_id=approval.get("approval_id"),
+                **computed,
             )
             payroll_dict = payroll.model_dump()
             payroll_dict["created_at"] = payroll_dict["created_at"].isoformat()
@@ -440,7 +574,7 @@ async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict =
             generated += 1
         except Exception as e:
             errors.append(f"{emp['employee_id']}: {str(e)}")
-    
+
     return {"generated": generated, "skipped": skipped, "errors": errors, "total_employees": len(employees)}
 
 
