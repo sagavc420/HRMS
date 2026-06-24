@@ -11,8 +11,8 @@ Flow:
 
 Permission: HR / Admin / Super Admin only.
 """
-from fastapi import APIRouter, HTTPException, Depends
-from typing import Optional
+from fastapi import APIRouter, HTTPException, Depends, Request
+from typing import Optional, Any
 from datetime import datetime, timezone, date, timedelta
 import uuid
 import logging
@@ -38,21 +38,60 @@ def _calendar_days(month: str) -> int:
 
 
 def _count_weekdays(month: str) -> int:
-    """Default 'working days' = Mon-Sat (Sun is weekly off). HR can override per institute."""
+    """Mon-Sat day count (legacy default — kept for reference)."""
     days = _calendar_days(month)
     y, m = int(month[:4]), int(month[5:7])
     return sum(1 for d in range(1, days + 1) if date(y, m, d).weekday() != 6)
 
 
-async def _build_snapshot(entity_id: str, month: str, working_days: int):
-    """Build an attendance snapshot for ALL active employees of an entity for the given month."""
+async def _get_late_mark_policy(entity_id: str) -> dict:
+    """Return the late-mark → day-deduction policy for this entity.
+    Reads `late_to_day_ratio` from geofence_configs (default 3 late marks = 1 day cut).
+    """
+    cfg = await db.geofence_configs.find_one({"entity_id": entity_id}, {"_id": 0}) or {}
+    ratio = int(cfg.get("late_to_day_ratio") or 3)
+    return {"ratio": max(1, ratio)}
+
+
+async def _get_holidays_set(entity_id: str, month: str) -> set:
+    """Return a set of YYYY-MM-DD strings of HR-approved holidays for this entity+month."""
+    start = f"{month}-01"
+    end = f"{month}-{_calendar_days(month):02d}"
+    rows = await db.month_holidays.find(
+        {"entity_id": entity_id, "date": {"$gte": start, "$lte": end}},
+        {"_id": 0, "date": 1},
+    ).to_list(60)
+    return {r["date"] for r in rows}
+
+
+async def _build_snapshot(entity_id: str, month: str, working_days: int, overrides: dict = None):
+    """Build attendance snapshot for ALL active employees of an entity for the given month.
+
+    Args:
+        entity_id, month: scope.
+        working_days: total working days (= calendar_days − approved_holidays unless HR overrode).
+        overrides: optional dict {employee_id: {present_days?, approved_leave_days?, late_marks?, paid_holidays?, working_days?}}
+          — applied AFTER auto-calculation so HR edits win.
+
+    payable_days formula:
+        payable_days = present_days
+                     + approved_leave_days
+                     + paid_holiday_days
+                     − (late_marks // late_ratio)
+    """
     month_start = f"{month}-01"
     last_day = _calendar_days(month)
     month_end = f"{month}-{last_day:02d}"
+    overrides = overrides or {}
 
     employees = await db.employees.find(
         {"entity_id": entity_id, "is_active": {"$ne": False}}, {"_id": 0}
     ).to_list(5000)
+
+    paid_holidays = await _get_holidays_set(entity_id, month)
+    paid_holiday_count = len(paid_holidays)
+    policy = await _get_late_mark_policy(entity_id)
+    ratio = policy["ratio"]
 
     snapshot = []
     for emp in employees:
@@ -61,24 +100,42 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int):
             {"employee_id": emp_id, "date": {"$gte": month_start, "$lte": month_end}},
             {"_id": 0},
         ).to_list(40)
-        present_days = sum(1 for r in records if r.get("status") == "present")
+        # Subtract days that fell on approved holidays — those count via paid_holiday_count, not as a real present day
+        present_days = sum(
+            1 for r in records
+            if r.get("status") == "present" and r.get("date") not in paid_holidays
+        )
         half_days = sum(0.5 for r in records if r.get("half_day"))
         late_marks = sum(1 for r in records if r.get("late_mark"))
         approved_leave_days = await _count_approved_leave_days(emp_id, month)
-        payable_days = round(present_days + approved_leave_days, 1)
+
+        # Per-employee override (HR edits applied last)
+        ov = overrides.get(emp_id, {})
+        emp_working = int(ov.get("working_days") or working_days)
+        emp_present = int(ov["present_days"]) if "present_days" in ov else present_days
+        emp_leaves = float(ov["approved_leave_days"]) if "approved_leave_days" in ov else approved_leave_days
+        emp_late = int(ov["late_marks"]) if "late_marks" in ov else late_marks
+        emp_paid_holidays = int(ov["paid_holidays"]) if "paid_holidays" in ov else paid_holiday_count
+
+        late_deduction = emp_late // ratio
+        payable_days = max(0.0, round(emp_present + emp_leaves + emp_paid_holidays - late_deduction, 1))
+
         snapshot.append({
             "employee_id": emp_id,
             "employee_name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip(),
             "department": emp.get("department", ""),
             "designation": emp.get("designation", ""),
             "salary_type": emp.get("salary_type", "breakdown"),
-            "working_days": working_days,
-            "present_days": present_days,
+            "working_days": emp_working,
+            "present_days": emp_present,
             "half_days": half_days,
-            "late_marks": late_marks,
-            "approved_leave_days": approved_leave_days,
+            "late_marks": emp_late,
+            "late_deduction": late_deduction,
+            "approved_leave_days": emp_leaves,
+            "paid_holidays": emp_paid_holidays,
             "payable_days": payable_days,
-            "unapproved_absent_days": max(0, round(working_days - payable_days, 1)),
+            "unapproved_absent_days": max(0, round(emp_working - payable_days, 1)),
+            "has_override": bool(ov),
         })
     return snapshot
 
@@ -104,18 +161,41 @@ async def get_monthly_approval_status(
         {"entity_id": entity_id, "month": month}, {"_id": 0}
     )
 
-    # Default working days = Mon–Sat for the month
-    working_days = (locked.get("working_days") if locked else None) or _count_weekdays(month)
-    preview = await _build_snapshot(entity_id, month, working_days)
+    # Default working days = calendar_days − approved_holidays
+    holidays = await _get_holidays_set(entity_id, month)
+    calendar_days = _calendar_days(month)
+    default_wd = max(1, calendar_days - len(holidays))
+    # Only use stored working_days when the snapshot is locked. For unlocked previews use
+    # the current default so HR sees the up-to-date number after editing the holiday list.
+    is_locked = bool(locked and locked.get("locked"))
+    working_days = (locked.get("working_days") if is_locked else None) or default_wd
 
-    # Has any payroll already been generated against this month? If yes, unlock is blocked.
+    # Apply per-employee overrides from a previously-locked snapshot when computing preview
+    overrides_map = {}
+    if locked and locked.get("employees_snapshot"):
+        for e in locked["employees_snapshot"]:
+            if e.get("has_override"):
+                overrides_map[e["employee_id"]] = {
+                    "present_days": e.get("present_days"),
+                    "approved_leave_days": e.get("approved_leave_days"),
+                    "late_marks": e.get("late_marks"),
+                    "paid_holidays": e.get("paid_holidays"),
+                    "working_days": e.get("working_days"),
+                }
+
+    preview = await _build_snapshot(entity_id, month, working_days, overrides=overrides_map)
+
     payroll_count = await db.payroll.count_documents({"entity_id": entity_id, "month": month})
+    policy = await _get_late_mark_policy(entity_id)
 
     return {
         "entity_id": entity_id,
         "month": month,
-        "default_working_days": _count_weekdays(month),
-        "calendar_days": _calendar_days(month),
+        "default_working_days": default_wd,
+        "calendar_days": calendar_days,
+        "approved_holiday_count": len(holidays),
+        "approved_holidays": sorted(holidays),
+        "late_to_day_ratio": policy["ratio"],
         "locked": locked,
         "preview": preview,
         "payroll_already_generated": payroll_count,
@@ -127,9 +207,13 @@ async def approve_monthly_attendance(
     entity_id: str, month: str,
     working_days: Optional[int] = None,
     notes: Optional[str] = None,
+    request: Request = None,
     current_user: dict = Depends(get_current_user),
 ):
-    """Lock the month's attendance snapshot. HR-confirmed working_days override is optional."""
+    """Lock the month's attendance snapshot.
+
+    Optional JSON body: { "overrides": [{employee_id, present_days?, approved_leave_days?, late_marks?, paid_holidays?, working_days?}, ...] }
+    """
     if not _is_hr(current_user):
         raise HTTPException(status_code=403, detail="Only HR / Admin can approve monthly attendance")
 
@@ -138,7 +222,6 @@ async def approve_monthly_attendance(
     except ValueError:
         raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
 
-    # Don't allow re-locking if payroll has already been generated — unlock first
     payroll_count = await db.payroll.count_documents({"entity_id": entity_id, "month": month})
     if payroll_count > 0:
         raise HTTPException(
@@ -149,11 +232,28 @@ async def approve_monthly_attendance(
             ),
         )
 
-    wd = int(working_days) if working_days else _count_weekdays(month)
+    # Default working_days = calendar_days − approved_holiday_count unless HR overrode
+    holidays = await _get_holidays_set(entity_id, month)
+    default_wd = max(1, _calendar_days(month) - len(holidays))
+    wd = int(working_days) if working_days else default_wd
     if wd <= 0 or wd > 31:
         raise HTTPException(status_code=400, detail="working_days must be between 1 and 31")
 
-    snapshot = await _build_snapshot(entity_id, month, wd)
+    # Read optional overrides from request body
+    overrides_map: dict = {}
+    if request is not None:
+        try:
+            body = await request.json()
+            for ov in (body.get("overrides") or []):
+                eid = ov.get("employee_id")
+                if eid:
+                    overrides_map[eid] = {k: ov[k] for k in
+                        ("present_days", "approved_leave_days", "late_marks", "paid_holidays", "working_days")
+                        if k in ov}
+        except Exception:
+            pass  # no body / not JSON — fine
+
+    snapshot = await _build_snapshot(entity_id, month, wd, overrides=overrides_map)
 
     now_iso = datetime.now(timezone.utc).isoformat()
     approval = MonthlyAttendanceApproval(
@@ -301,3 +401,142 @@ async def delete_designation_cla(
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Designation CLA not found")
     return {"message": "Deleted"}
+
+
+
+# ==================== HOLIDAY CALENDAR (per entity) ====================
+
+@router.get("/attendance/holidays")
+async def list_holidays(
+    entity_id: str,
+    month: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """List all approved holidays for an entity. If `month` (YYYY-MM) is provided, filter to that month."""
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can view holiday calendar")
+    query = {"entity_id": entity_id}
+    if month:
+        try:
+            datetime.strptime(month + "-01", "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+        query["date"] = {"$gte": f"{month}-01", "$lte": f"{month}-{_calendar_days(month):02d}"}
+    rows = await db.month_holidays.find(query, {"_id": 0}).sort("date", 1).to_list(2000)
+    return rows
+
+
+@router.post("/attendance/holidays")
+async def add_holiday(
+    entity_id: str,
+    holiday_date: str,                    # YYYY-MM-DD
+    label: Optional[str] = "Holiday",
+    holiday_type: Optional[str] = "institute",  # weekly_off / public / institute
+    current_user: dict = Depends(get_current_user),
+):
+    """Add a single date as a paid holiday for the entity. Idempotent (date unique per entity)."""
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can edit holiday calendar")
+    try:
+        datetime.strptime(holiday_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="holiday_date must be YYYY-MM-DD")
+
+    payload = {
+        "entity_id": entity_id,
+        "date": holiday_date,
+        "label": label or "Holiday",
+        "holiday_type": holiday_type or "institute",
+        "updated_by": current_user.get("user_id"),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.month_holidays.update_one(
+        {"entity_id": entity_id, "date": holiday_date},
+        {"$set": payload, "$setOnInsert": {"holiday_id": f"hol_{uuid.uuid4().hex[:8]}"}},
+        upsert=True,
+    )
+    await log_audit(current_user, "add_holiday", "attendance", f"{entity_id}:{holiday_date}",
+                    f"Holiday {holiday_date} ({label}) added for {entity_id}")
+    return {"message": f"Holiday {holiday_date} ({label}) added"}
+
+
+@router.post("/attendance/holidays/mark-sundays")
+async def mark_sundays_as_holidays(
+    entity_id: str, month: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Convenience: mark ALL Sundays of the given month as approved 'weekly_off' holidays."""
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can edit holiday calendar")
+    try:
+        datetime.strptime(month + "-01", "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+    y, m = int(month[:4]), int(month[5:7])
+    last = _calendar_days(month)
+    added = 0
+    for d in range(1, last + 1):
+        dt = date(y, m, d)
+        if dt.weekday() == 6:  # Sunday
+            iso = dt.isoformat()
+            res = await db.month_holidays.update_one(
+                {"entity_id": entity_id, "date": iso},
+                {"$set": {
+                    "entity_id": entity_id, "date": iso,
+                    "label": "Sunday", "holiday_type": "weekly_off",
+                    "updated_by": current_user.get("user_id"),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }, "$setOnInsert": {"holiday_id": f"hol_{uuid.uuid4().hex[:8]}"}},
+                upsert=True,
+            )
+            if res.upserted_id is not None:
+                added += 1
+    return {"message": f"Marked {added} new Sunday(s) for {month}", "added": added}
+
+
+@router.delete("/attendance/holidays")
+async def remove_holiday(
+    entity_id: str, holiday_date: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Remove a holiday by entity+date."""
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can edit holiday calendar")
+    res = await db.month_holidays.delete_one({"entity_id": entity_id, "date": holiday_date})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Holiday not found")
+    await log_audit(current_user, "remove_holiday", "attendance", f"{entity_id}:{holiday_date}",
+                    f"Holiday {holiday_date} removed for {entity_id}")
+    return {"message": f"Holiday {holiday_date} removed"}
+
+
+# ==================== LATE-MARK POLICY ====================
+
+@router.get("/attendance/late-mark-policy/{entity_id}")
+async def get_late_mark_policy(entity_id: str, current_user: dict = Depends(get_current_user)):
+    """Get the late-mark → day-deduction policy for an entity. Defaults: 3 late marks = 1 day."""
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can view late-mark policy")
+    p = await _get_late_mark_policy(entity_id)
+    return {"entity_id": entity_id, "ratio": p["ratio"],
+            "description": f"Every {p['ratio']} late marks → 1 day deducted from payable days"}
+
+
+@router.put("/attendance/late-mark-policy/{entity_id}")
+async def set_late_mark_policy(
+    entity_id: str, ratio: int,
+    current_user: dict = Depends(get_current_user),
+):
+    """Set how many late marks equal one day's deduction (1-10). Stored on geofence_configs."""
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can edit late-mark policy")
+    if ratio < 1 or ratio > 10:
+        raise HTTPException(status_code=400, detail="ratio must be between 1 and 10")
+    await db.geofence_configs.update_one(
+        {"entity_id": entity_id},
+        {"$set": {"entity_id": entity_id, "late_to_day_ratio": int(ratio),
+                  "updated_by": current_user.get("user_id"),
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return {"message": f"Late-mark policy updated: every {ratio} late marks = 1 day deducted"}
