@@ -55,12 +55,26 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
    - (b) Reverse-match: no OTHER approved face_registration in the DB may match more closely than the user's own. Cross-entity protection by design (stricter than spec).
    - Both failures return HTTP 403 with a clear message and write `face_impersonation_attempt` to the audit log.
 2. **Rich check-in / check-out response.** Backend now returns `message`, `minutes_late`, `minutes_early`, `half_day`, `distance` so the UI can show contextual badges (⏰ Late by N min, 🌅 Early by N min, AM/PM Half-day, Awaiting HR approval, Distance from campus). `FaceAttendance.js` toast uses `toast.warning` when the user is LATE so it can't be missed.
-3. **NEW — Comprehensive Attendance Report.** `GET /api/attendance/comprehensive-report?start_date=&end_date=&employee_id=&entity_id=&department=` returns enriched per-record metrics (check-in/out, work hours, distance, late/early minutes for in & out, half-day, geofence flag, approval status) + summary aggregates (totals, late mins, early-out mins, total work hours, avg distance). Date validation: bad format → 400, start>end → 400, range > 366 days → 400. Scoping:
-   - Employee role: forced to own employee_id (ignores `employee_id` query param).
-   - HOD/Principal/HR/Branch/Institute Admin: scoped to current entity sub-tree via descendants.
-   - Super Admin: unrestricted.
-4. **NEW — Attendance > Report tab UI** (`/app/frontend/src/components/ComprehensiveAttendanceReport.js`). Date pickers, employee picker (privileged only), department picker, generate button, CSV export, 10 summary tiles, scrollable records table with colour-coded badges per record. Auto-runs on mount with current month default. Visible to ALL users (employees see their own rows; admins see scoped).
-5. **Testing.** Iter59 testing agent: 11/11 backend pytest pass + 7/7 frontend testids verified. Test file: `/app/backend/tests/test_iter59_face_security_comprehensive_report.py`.
+3. **NEW — Comprehensive Attendance Report.** `GET /api/attendance/comprehensive-report?start_date=&end_date=&employee_id=&entity_id=&department=` returns enriched per-record metrics (check-in/out, work hours, distance, late/early minutes for in & out, half-day, geofence flag, approval status) + summary aggregates (totals, late mins, early-out mins, total work hours, avg distance). Date validation: bad format → 400, start>end → 400, range > 366 days → 400. Scoping: Employee role: forced to own employee_id. HOD/Principal/HR/Branch/Institute Admin: scoped to current entity sub-tree. Super Admin: unrestricted.
+4. **NEW — Attendance > Report tab UI** (`/app/frontend/src/components/ComprehensiveAttendanceReport.js`). Date pickers, employee picker (privileged only), department picker, generate button, CSV export, 10 summary tiles, scrollable records table with colour-coded badges per record.
+
+### Iteration 61 (Feb 8, 2026) — Payroll v2 (SGI Manual-Sheet Match) + HR Monthly Attendance Approval Gateway
+1. **NEW — HR Monthly Attendance Approval workflow** (`/app/backend/routes/monthly_approval.py`, `/app/frontend/src/components/MonthlyAttendanceApproval.js`):
+   - GET `/api/attendance/monthly-approval/{entity_id}/{month}` — live preview of every employee's working_days / present_days / approved_leave_days / late_marks / payable_days.
+   - POST `.../approve` — HR locks the snapshot. Optional `working_days` override (default = Mon–Sat count).
+   - POST `.../unlock` — HR releases the lock (blocked if any payroll record already exists).
+   - New `monthly_attendance_approvals` collection stores `employees_snapshot` array.
+   - **Payroll generation BLOCKED (HTTP 412)** until the month is approved. Both `/payroll/generate` and `/payroll/generate-bulk` check via `_get_locked_attendance`.
+2. **Payroll model v2 (matches SGI's manual salary sheet).** `PayrollRecord` extended with: `pay`, `agp`, `gross_basic`, `cla`, `allowance`, `special_allowance`, `arrears`, `bus_charges`, `advance`, `staff_quarters`, `electricity`, `local_mart_deduction`, `attendance_approval_id`.
+3. **New unified salary calculator** `_compute_payroll_for_employee(emp, working_days, present_days, approved_leave_days, late_marks, manual_overrides)`:
+   - **Breakdown (permanent)**: pay+agp=gross_basic. All monthly earnings (basic, da, hra, cla, allowance, special_allowance) are stored amounts on the Employee record and PRORATED by `payable_days / working_days`. Arrears are a manual monthly entry. CLA falls back to a designation-level default if employee.cla = 0.
+   - **Consolidated**: only `consolidated_salary` exists; prorated by attendance. ONLY profession_tax + manual deductions (advance, local_mart, other) apply — NO PF, NO DA/HRA/CLA/Special.
+4. **Designation-level CLA defaults** (`db.designation_cla`): GET/POST/DELETE `/api/payroll/designation-cla` (HR scope). Used when employee.cla = 0.
+5. **HR can now edit payroll values** (was Super Admin / Finance only): `canEditPayroll` extended to include `admin` & `hr`. Edit dialog (`Payroll.js`) surfaces all new fields — Pay, AGP, CLA, Special Allowance, Arrears, Bus Charges, Advance, Staff Quarters, Electricity, Local Mart Deduction. `PUT /api/payroll/{id}` auto-recomputes `gross_salary`, `total_deductions`, `net_salary` from any field edit.
+6. **Salary slip PDF rewritten** to match the new column layout (Pay, AGP, Gross Basic, CLA, Special Allowance, Bus Charges, Advance, Staff Quarters, Electricity, Local Mart Deduction). Different layouts for breakdown vs consolidated.
+7. **New Attendance tab** "Monthly Approval" (HR-only, `data-testid="tab-monthly-approval"`) with month picker, working-days override, Lock & Approve / Unlock buttons, snapshot table, status banner.
+8. **Bug fix**: Route ordering — `monthly_approval_router` is now registered BEFORE `payroll_router` in `server.py` so `DELETE /api/payroll/designation-cla` isn't shadowed by the generic `DELETE /api/payroll/{payroll_id}` route. Verified via curl + pytest.
+9. **Testing**: Iter60 testing agent — 13/13 backend pytest pass (`/app/backend/tests/test_iter60_payroll_v2.py`). Frontend smoke verified Monthly Approval tab renders.
 3. **Mobile Apply Leave Submit button** — DialogContent now `max-h-[85dvh] overflow-y-auto`, action row wrapped in sticky bottom footer. Submit is always visible above the mobile bottom navigation bar.
 
 
