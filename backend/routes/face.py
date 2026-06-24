@@ -352,14 +352,52 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
 
     dist = euclidean_distance(data.descriptor, stored_desc)
     similarity = cosine_similarity(data.descriptor, stored_desc)
-    MATCH_THRESHOLD = 0.6
+    # Tightened from 0.6 → 0.5 — face-api.js recommends 0.5 for strict matching.
+    # 0.6 was loose enough that a different employee in the same institute could
+    # accidentally pass the threshold (security incident reported Iter 60).
+    MATCH_THRESHOLD = 0.5
 
     if dist > MATCH_THRESHOLD:
         await log_audit(current_user, "face_mismatch", "attendance", emp_id,
                         f"Face mismatch: distance={dist:.3f}, similarity={similarity:.3f}")
         raise HTTPException(
             status_code=403,
-            detail="Face does not match your registered profile. Please ensure good lighting, remove sunglasses/mask, and try again."
+            detail=(
+                f"Face does not match your registered profile (similarity {similarity*100:.0f}%). "
+                "Please ensure good lighting, remove sunglasses/mask, look straight at the camera, and try again. "
+                "If this keeps happening, re-register your face via Settings."
+            ),
+        )
+
+    # SECURITY — reverse match: make sure the live face is NOT a closer match to
+    # someone else in the SAME entity. Prevents User A from marking attendance using
+    # User B's face while logged in as A.
+    others_cursor = db.face_registrations.find(
+        {"employee_id": {"$ne": emp_id}, "status": "approved"},
+        {"_id": 0, "employee_id": 1, "descriptor": 1},
+    )
+    closest_other_id = None
+    closest_other_dist = float("inf")
+    async for other in others_cursor:
+        try:
+            d = euclidean_distance(data.descriptor, other["descriptor"])
+        except Exception:
+            continue
+        if d < closest_other_dist:
+            closest_other_dist = d
+            closest_other_id = other["employee_id"]
+    # If someone else's face is a CLOSER match than the logged-in user, deny.
+    if closest_other_id and closest_other_dist < dist:
+        await log_audit(
+            current_user, "face_impersonation_attempt", "attendance", emp_id,
+            f"Live face matched other employee {closest_other_id} (dist {closest_other_dist:.3f}) more closely than self (dist {dist:.3f})",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Face verification failed: the captured face matches a different registered employee more closely than your own profile. "
+                "Attendance can only be marked using your own face. This incident has been logged."
+            ),
         )
 
     # Step 3: Determine action and apply timing rules
@@ -395,17 +433,37 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
     elif action == "check_out" and (now_hm < checkout_start or now_hm > checkout_end):
         requires_approval = True
 
-    # Determine late mark / half day
+    # Determine late mark / half day + compute minutes-late or minutes-early for user-friendly toast
     late = False
     half_day = None
+    minutes_late = 0
+    minutes_early = 0
+
+    def _hm_to_minutes(hm: str) -> int:
+        try:
+            h, m = hm.split(":")[:2]
+            return int(h) * 60 + int(m)
+        except Exception:
+            return 0
+
+    now_minutes = _hm_to_minutes(now_hm)
     if action == "check_in":
         if now_hm > morning_half_day_after:
             half_day = "morning_half"
+            minutes_late = now_minutes - _hm_to_minutes(morning_half_day_after)
         elif now_hm > late_mark_after:
             late = True
+            minutes_late = now_minutes - _hm_to_minutes(late_mark_after)
+        elif now_hm < checkin_start:
+            minutes_early = _hm_to_minutes(checkin_start) - now_minutes
     elif action == "check_out":
         if now_hm < evening_half_day_before:
             half_day = "evening_half"
+            minutes_early = _hm_to_minutes(evening_half_day_before) - now_minutes
+        elif now_hm < checkout_start:
+            minutes_early = _hm_to_minutes(checkout_start) - now_minutes
+        elif now_hm > checkout_end:
+            minutes_late = now_minutes - _hm_to_minutes(checkout_end)
 
     # Execute action
     if action == "check_out":
@@ -440,9 +498,24 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
             {"$set": update_data}
         )
         record = await db.attendance.find_one({"attendance_id": existing_checkin["attendance_id"]}, {"_id": 0})
+        # Build human-friendly message
+        parts = [f"Checked out at {now_time}"]
+        if work_hours:
+            parts.append(f"worked {work_hours}h")
+        if minutes_early:
+            parts.append(f"early by {minutes_early} min")
+        if minutes_late:
+            parts.append(f"late by {minutes_late} min beyond window")
+        if half_day == "evening_half":
+            parts.append("counted as evening half-day")
+        if requires_approval:
+            parts.append("pending HR approval (outside checkout window)")
+        message = " · ".join(parts)
+
         return {"action": "check_out", "record": record, "distance": int(distance) if distance else None,
                 "inside_geofence": inside, "face_match": True, "requires_approval": requires_approval,
-                "work_hours": work_hours}
+                "work_hours": work_hours, "minutes_early": minutes_early, "minutes_late": minutes_late,
+                "half_day": half_day, "message": message}
 
     # Check-in
     att_id = f"att_{uuid.uuid4().hex[:10]}"
@@ -471,9 +544,25 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
     }
     await db.attendance.insert_one(att_dict)
     att_dict.pop("_id", None)
+
+    # Friendly check-in message
+    parts = [f"Checked in at {now_time}"]
+    if minutes_early:
+        parts.append(f"early by {minutes_early} min")
+    if late and minutes_late:
+        parts.append(f"LATE by {minutes_late} min")
+    if half_day == "morning_half":
+        parts.append("counted as morning half-day")
+    if distance is not None:
+        parts.append(f"distance {int(distance)}m from campus")
+    if requires_approval:
+        parts.append("pending HR approval (outside check-in window)")
+    message = " · ".join(parts)
+
     return {"action": "check_in", "record": att_dict, "distance": int(distance) if distance else None,
             "inside_geofence": inside, "late_mark": late, "half_day": half_day,
-            "face_match": True, "requires_approval": requires_approval}
+            "face_match": True, "requires_approval": requires_approval,
+            "minutes_late": minutes_late, "minutes_early": minutes_early, "message": message}
 
 
 @router.post("/attendance/auto-checkout")

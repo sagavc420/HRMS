@@ -30,6 +30,7 @@ import {
 import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { FaceGeoCheckIn, FaceRegistrationPanel } from '../components/FaceAttendance';
+import { ComprehensiveAttendanceReport } from '../components/ComprehensiveAttendanceReport';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 /* ====================================================================
@@ -1524,6 +1525,12 @@ export default function Attendance() {
 
   const defaultTab = isHR ? 'team' : 'my-attendance';
 
+  // Tab counts:
+  // - employee: My Attendance + My Report (2)
+  // - HOD/Principal: My Attendance + Team + Analytics + Report (4)
+  // - HR/Admin/SuperAdmin: My Attendance + Team + Analytics + Report + Biometric + Geo-Fence + Face = 7
+  const tabCount = isHR ? 7 : isHODOrAbove ? 4 : 2;
+
   return (
     <div className="space-y-6 animate-fade-in" data-testid="attendance-page">
       <div>
@@ -1533,7 +1540,7 @@ export default function Attendance() {
 
       <Tabs defaultValue={defaultTab} className="w-full">
         <div className="overflow-x-auto -mx-3 px-3 md:mx-0 md:px-0">
-        <TabsList className="grid w-full min-w-[600px] md:min-w-0" style={{ gridTemplateColumns: `repeat(${isHR ? 6 : isHODOrAbove ? 3 : 1}, 1fr)` }}>
+        <TabsList className="grid w-full min-w-[720px] md:min-w-0" style={{ gridTemplateColumns: `repeat(${tabCount}, 1fr)` }}>
           <TabsTrigger value="my-attendance" data-testid="tab-my-attendance" className="flex items-center gap-1.5">
             <MapPin className="w-4 h-4" />
             <span className="hidden sm:inline">My Attendance</span>
@@ -1553,6 +1560,11 @@ export default function Attendance() {
               <span className="sm:hidden">Stats</span>
             </TabsTrigger>
           )}
+          <TabsTrigger value="report" data-testid="tab-comprehensive-report" className="flex items-center gap-1.5">
+            <Download className="w-4 h-4" />
+            <span className="hidden sm:inline">Report</span>
+            <span className="sm:hidden">Report</span>
+          </TabsTrigger>
           {isHR && (
             <>
               <TabsTrigger value="biometric" data-testid="tab-biometric" className="flex items-center gap-1.5">
@@ -1590,6 +1602,10 @@ export default function Attendance() {
             <AttendanceAnalytics entityId={entityId} />
           </TabsContent>
         )}
+
+        <TabsContent value="report" className="mt-6">
+          <ComprehensiveAttendanceReport entityId={entityId} currentUser={user} />
+        </TabsContent>
 
         {isHR && (
           <>

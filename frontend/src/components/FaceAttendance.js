@@ -654,10 +654,29 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
       const now = new Date();
       const dateStr = now.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
       const timeStr = data.action === 'check_in' ? data.record?.check_in : data.record?.check_out;
-      const msg = data.action === 'check_in'
-        ? `Attendance marked — Checked in on ${dateStr} at ${timeStr}${data.late_mark ? ' (Late)' : ''}`
-        : `Attendance marked — Checked out on ${dateStr} at ${timeStr} (${(data.work_hours || 0).toFixed(1)}h worked)`;
-      toast.success(msg);
+      // Prefer the backend's pre-composed, rich human message (includes minutes_late /
+      // minutes_early / half-day / pending approval / distance from campus)
+      const msg = data.message
+        ? `Attendance marked — ${data.message}`
+        : (data.action === 'check_in'
+            ? `Attendance marked — Checked in on ${dateStr} at ${timeStr}${data.late_mark ? ' (Late)' : ''}`
+            : `Attendance marked — Checked out on ${dateStr} at ${timeStr} (${(data.work_hours || 0).toFixed(1)}h worked)`);
+
+      // Use a stronger toast variant when the user is LATE so it's not missed
+      if (data.action === 'check_in' && (data.late_mark || data.minutes_late > 0)) {
+        toast.warning(msg, { duration: 6000 });
+      } else if (data.minutes_early > 0 && data.action === 'check_in') {
+        toast.success(msg, { duration: 5000 });
+      } else {
+        toast.success(msg);
+      }
+      if (data.half_day) {
+        toast.info(
+          data.half_day === 'morning_half'
+            ? 'This is recorded as a MORNING HALF-DAY. Please confirm with HR.'
+            : 'This is recorded as an EVENING HALF-DAY. Please confirm with HR.'
+        );
+      }
       if (data.requires_approval) {
         toast.info('Note: This attendance requires HR approval as it is outside the allowed time window.');
       }
@@ -668,6 +687,11 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
         work_hours: data.work_hours,
         late_mark: data.late_mark,
         requires_approval: data.requires_approval,
+        minutes_late: data.minutes_late || 0,
+        minutes_early: data.minutes_early || 0,
+        half_day: data.half_day,
+        distance: data.distance,
+        message: data.message,
       });
       setFaceMismatchCount(0);
       setStep('done');
@@ -798,8 +822,33 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
           {!isCheckIn && doneInfo?.work_hours != null && (
             <p className="text-xs text-slate-500">Work hours: {(doneInfo.work_hours || 0).toFixed(1)}h</p>
           )}
-          {doneInfo?.late_mark && <Badge className="bg-orange-100 text-orange-700 mt-1">Late Arrival</Badge>}
-          {doneInfo?.requires_approval && <Badge className="bg-amber-100 text-amber-700 mt-1">Awaiting HR Approval</Badge>}
+          {doneInfo?.distance != null && (
+            <p className="text-xs text-slate-500" data-testid="done-distance">Distance from campus: {doneInfo.distance}m</p>
+          )}
+          <div className="flex gap-1.5 justify-center flex-wrap mt-2">
+            {doneInfo?.minutes_late > 0 && (
+              <Badge className="bg-red-100 text-red-700" data-testid="done-late-badge">
+                ⏰ Late by {doneInfo.minutes_late} min
+              </Badge>
+            )}
+            {doneInfo?.minutes_early > 0 && (
+              <Badge className="bg-blue-100 text-blue-700" data-testid="done-early-badge">
+                🌅 Early by {doneInfo.minutes_early} min
+              </Badge>
+            )}
+            {doneInfo?.half_day === 'morning_half' && (
+              <Badge className="bg-orange-100 text-orange-700" data-testid="done-halfday-badge">Morning Half-Day</Badge>
+            )}
+            {doneInfo?.half_day === 'evening_half' && (
+              <Badge className="bg-orange-100 text-orange-700" data-testid="done-halfday-badge">Evening Half-Day</Badge>
+            )}
+            {doneInfo?.late_mark && !doneInfo?.minutes_late && (
+              <Badge className="bg-orange-100 text-orange-700">Late Arrival</Badge>
+            )}
+            {doneInfo?.requires_approval && (
+              <Badge className="bg-amber-100 text-amber-700">Awaiting HR Approval</Badge>
+            )}
+          </div>
         </div>
         <p className="text-xs text-slate-400 mt-2">
           {isCheckIn ? 'Check-in disabled until tomorrow. Use Check Out when leaving.' : 'Day complete. See you tomorrow!'}

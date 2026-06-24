@@ -521,6 +521,195 @@ async def get_attendance_for_appraisal(employee_id: str, current_user: dict = De
     }
 
 
+# ==================== COMPREHENSIVE ATTENDANCE REPORT ====================
+
+def _hm_to_minutes(hm: str) -> int:
+    try:
+        if not hm:
+            return 0
+        h, m = hm.split(":")[:2]
+        return int(h) * 60 + int(m)
+    except Exception:
+        return 0
+
+
+@router.get("/attendance/comprehensive-report")
+async def comprehensive_attendance_report(
+    start_date: str,
+    end_date: str,
+    employee_id: Optional[str] = None,
+    entity_id: Optional[str] = None,
+    department: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """Detailed attendance report with check-in/out times, distance, late/early minutes
+    over a custom date range. Access:
+    - Employees: only their own records (employee_id is forced).
+    - HOD/Principal/HR/Admin: scoped to entity sub-tree.
+    - Super Admin: unrestricted.
+    """
+    role = current_user.get("role", "employee")
+    is_priv = role in ("super_admin", "admin", "hr", "principal", "hod", "branch_admin")
+
+    # Validate dates
+    try:
+        s = datetime.strptime(start_date, "%Y-%m-%d")
+        e = datetime.strptime(end_date, "%Y-%m-%d")
+        if s > e:
+            raise HTTPException(status_code=400, detail="start_date must be before end_date")
+        if (e - s).days > 366:
+            raise HTTPException(status_code=400, detail="Date range cannot exceed 366 days")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    # Build query with scoping
+    query: dict = {"date": {"$gte": start_date, "$lte": end_date}}
+
+    if not is_priv:
+        # Employee can only see their own report
+        from helpers.lookup import find_employee_by_email
+        emp = await find_employee_by_email(current_user.get("email"))
+        if not emp:
+            raise HTTPException(status_code=404, detail="Employee profile not linked")
+        query["employee_id"] = emp["employee_id"]
+    else:
+        # Admin scoping: scope to current_user's entity if not super_admin
+        if employee_id:
+            query["employee_id"] = employee_id
+        if entity_id:
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(entity_id)
+            query["entity_id"] = {"$in": ids}
+        elif role != "super_admin" and current_user.get("entity_id"):
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(current_user["entity_id"])
+            query["entity_id"] = {"$in": ids}
+
+    records = await db.attendance.find(query, {"_id": 0}).sort("date", -1).to_list(20000)
+
+    # Enrich + compute late/early minutes per record using each entity's geofence config
+    geofence_cache: dict = {}
+    employee_cache: dict = {}
+
+    async def get_geofence(eid):
+        if eid in geofence_cache:
+            return geofence_cache[eid]
+        gf = await db.geofence_configs.find_one({"entity_id": eid}, {"_id": 0}) or {}
+        geofence_cache[eid] = gf
+        return gf
+
+    async def get_employee(emp_id):
+        if emp_id in employee_cache:
+            return employee_cache[emp_id]
+        ep = await db.employees.find_one(
+            {"employee_id": emp_id},
+            {"_id": 0, "first_name": 1, "last_name": 1, "department": 1,
+             "designation": 1, "entity_id": 1, "email": 1, "employee_id": 1}
+        ) or {}
+        employee_cache[emp_id] = ep
+        return ep
+
+    enriched = []
+    for r in records:
+        emp = await get_employee(r.get("employee_id"))
+        if department and emp.get("department") != department:
+            continue
+        gf = await get_geofence(r.get("entity_id"))
+
+        late_after = gf.get("late_mark_after", "09:15") if gf else "09:15"
+        checkin_start = gf.get("checkin_start", "07:00") if gf else "07:00"
+        checkout_start = gf.get("checkout_start", "16:00") if gf else "16:00"
+        checkout_end = gf.get("checkout_end", "20:00") if gf else "20:00"
+        morning_half = gf.get("morning_half_day_after", "11:00") if gf else "11:00"
+        evening_half = gf.get("evening_half_day_before", "13:00") if gf else "13:00"
+
+        ci_hm = (r.get("check_in") or "")[:5]
+        co_hm = (r.get("check_out") or "")[:5]
+
+        minutes_late = 0
+        minutes_early_in = 0
+        minutes_early_out = 0
+        minutes_late_out = 0
+
+        if ci_hm:
+            ci_min = _hm_to_minutes(ci_hm)
+            if ci_hm > morning_half:
+                minutes_late = ci_min - _hm_to_minutes(morning_half)
+            elif ci_hm > late_after:
+                minutes_late = ci_min - _hm_to_minutes(late_after)
+            elif ci_hm < checkin_start:
+                minutes_early_in = _hm_to_minutes(checkin_start) - ci_min
+
+        if co_hm:
+            co_min = _hm_to_minutes(co_hm)
+            if co_hm < evening_half:
+                minutes_early_out = _hm_to_minutes(evening_half) - co_min
+            elif co_hm < checkout_start:
+                minutes_early_out = _hm_to_minutes(checkout_start) - co_min
+            elif co_hm > checkout_end:
+                minutes_late_out = co_min - _hm_to_minutes(checkout_end)
+
+        enriched.append({
+            "attendance_id": r.get("attendance_id"),
+            "employee_id": r.get("employee_id"),
+            "employee_name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip() or r.get("employee_id"),
+            "department": emp.get("department", ""),
+            "designation": emp.get("designation", ""),
+            "entity_id": r.get("entity_id"),
+            "date": r.get("date"),
+            "check_in": r.get("check_in"),
+            "check_out": r.get("check_out"),
+            "work_hours": r.get("work_hours", 0),
+            "status": r.get("status"),
+            "attendance_type": r.get("attendance_type"),
+            "late_mark": bool(r.get("late_mark")),
+            "half_day": r.get("half_day"),
+            "distance_from_campus": r.get("distance_from_campus"),
+            "inside_geofence": r.get("inside_geofence"),
+            "face_verified": r.get("face_verified", False),
+            "minutes_late": minutes_late,
+            "minutes_early_in": minutes_early_in,
+            "minutes_early_out": minutes_early_out,
+            "minutes_late_out": minutes_late_out,
+            "requires_approval": r.get("requires_approval", False),
+            "remarks": r.get("remarks"),
+        })
+
+    # Summary aggregates
+    total = len(enriched)
+    present = sum(1 for r in enriched if r["status"] == "present")
+    absent = sum(1 for r in enriched if r["status"] == "absent")
+    on_leave = sum(1 for r in enriched if r["status"] == "on_leave")
+    half_day_count = sum(1 for r in enriched if r.get("half_day"))
+    late_count = sum(1 for r in enriched if r["late_mark"])
+    total_late_minutes = sum(r["minutes_late"] for r in enriched)
+    total_early_out_minutes = sum(r["minutes_early_out"] for r in enriched)
+    total_work_hours = round(sum(r.get("work_hours") or 0 for r in enriched), 2)
+    avg_distance = round(
+        sum(r["distance_from_campus"] or 0 for r in enriched if r.get("distance_from_campus")) /
+        max(1, sum(1 for r in enriched if r.get("distance_from_campus"))),
+        1,
+    )
+
+    return {
+        "period": {"start": start_date, "end": end_date},
+        "filters": {"employee_id": employee_id, "entity_id": entity_id, "department": department},
+        "summary": {
+            "total_records": total,
+            "present": present,
+            "absent": absent,
+            "on_leave": on_leave,
+            "half_day": half_day_count,
+            "late": late_count,
+            "total_late_minutes": total_late_minutes,
+            "total_early_out_minutes": total_early_out_minutes,
+            "total_work_hours": total_work_hours,
+            "avg_distance_from_campus_m": avg_distance,
+        },
+        "records": enriched,
+    }
+
+
 @router.delete("/attendance/{attendance_id}")
 async def delete_attendance_record(attendance_id: str, current_user: dict = Depends(get_current_user)):
     """Delete an attendance record (HR/Admin only)."""
