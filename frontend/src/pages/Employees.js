@@ -52,10 +52,12 @@ export default function Employees() {
   const [exitDialogOpen, setExitDialogOpen] = useState(null);
   const [exitForm, setExitForm] = useState({ exit_date: new Date().toISOString().slice(0, 10), reason: 'Resignation', remarks: '' });
   
-  // Check if user can add employees
-  const canAddEmployee = ['super_admin', 'admin', 'hr'].includes(user?.role);
-  const canEditEmployee = ['super_admin', 'admin', 'hr'].includes(user?.role);
-  const canExitEmployee = ['super_admin', 'admin', 'hr'].includes(user?.role);
+  // Roles that may manage employees. Branch / institute admins are now included
+  // (Iter 58: backend enforces subtree scoping, so frontend can safely allow the buttons).
+  const STAFF_MGMT_ROLES = ['super_admin', 'admin', 'hr', 'branch_admin'];
+  const canAddEmployee = STAFF_MGMT_ROLES.includes(user?.role);
+  const canEditEmployee = STAFF_MGMT_ROLES.includes(user?.role);
+  const canExitEmployee = STAFF_MGMT_ROLES.includes(user?.role);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState(null);
   const [bulkDesigOpen, setBulkDesigOpen] = useState(false);
