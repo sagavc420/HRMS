@@ -490,7 +490,7 @@ export default function Leaves() {
               Apply Leave
             </Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="max-w-2xl max-h-[85dvh] overflow-y-auto pb-6">
             <DialogHeader>
               <DialogTitle>Apply for Leave</DialogTitle>
               <p className="text-sm text-slate-500">Submit a new leave request for approval</p>
@@ -622,7 +622,7 @@ export default function Leaves() {
                   data-testid="leave-reason"
                 />
               </div>
-              <div className="flex justify-end gap-3 pt-4">
+              <div className="sticky bottom-0 left-0 right-0 -mx-6 -mb-6 px-6 py-3 bg-white dark:bg-slate-900 border-t flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
                   Cancel
                 </Button>

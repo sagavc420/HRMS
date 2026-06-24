@@ -335,8 +335,14 @@ async def delete_employee(employee_id: str, permanent: bool = False, current_use
 
 @router.get("/employees/bulk-upload/template")
 async def get_bulk_upload_template(current_user: dict = Depends(require_permission("employees.add"))):
-    """Download Excel template for bulk employee upload"""
-    
+    """Download Excel template for bulk employee upload.
+
+    Includes a `branch_code` column so an institute admin can assign each row to
+    a specific descendant branch. A "Branches" sheet is appended listing every
+    branch under the caller's scope (entity_id + name + code) — copy the `code`
+    into the `branch_code` column of each row. Leave blank to use the caller's
+    own scope (the institute itself).
+    """
     template_data = {
         'first_name': ['John', 'Jane'],
         'middle_name': ['Kumar', 'Rani'],
@@ -350,6 +356,7 @@ async def get_bulk_upload_template(current_user: dict = Depends(require_permissi
         'designation': ['Assistant Professor', 'Senior Lecturer'],
         'date_of_joining': ['2023-01-01', '2023-06-15'],
         'appointment_type': ['Permanent', 'Contract'],
+        'branch_code': ['', ''],                       # ← NEW: copy from "Branches" sheet
         'salary_type': ['breakdown', 'consolidated'],
         'consolidated_salary': [0, 75000],
         'gross_salary': [120000, 90000],
@@ -373,16 +380,37 @@ async def get_bulk_upload_template(current_user: dict = Depends(require_permissi
         'bank_account': ['1234567890', '0987654321'],
         'ifsc_code': ['SBIN0001234', 'HDFC0001234']
     }
-    
+
     df = pd.DataFrame(template_data)
-    
+
+    # Build the list of branches available to this caller (super_admin/admin/hr see all,
+    # branch_admin sees only their subtree).
+    role = current_user.get("role")
+    if role in ("super_admin", "admin", "hr"):
+        branches_q = {}
+    else:
+        scope_root = current_user.get("entity_id")
+        allowed = await get_descendant_entity_ids(scope_root) if scope_root else []
+        branches_q = {"entity_id": {"$in": list(allowed)}}
+    branches = await db.entities.find(
+        branches_q, {"_id": 0, "entity_id": 1, "name": 1, "code": 1, "type": 1, "parent_entity_id": 1}
+    ).sort("name", 1).to_list(500)
+
+    branches_sheet = pd.DataFrame([
+        {"branch_code": (b.get("code") or ""), "branch_name": b.get("name"),
+         "type": b.get("type"), "entity_id": b.get("entity_id"),
+         "parent_entity_id": b.get("parent_entity_id") or ""}
+        for b in branches
+    ])
+
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
         df.to_excel(writer, sheet_name='Employees', index=False)
-        
+
         instructions = pd.DataFrame({
             'Field': list(template_data.keys()),
             'Required': ['Yes', 'No', 'Yes', 'Yes', 'No', 'No', 'No', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes',
+                         'No (defaults to your scope)',
                          'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No', 'No',
                          'No', 'No', 'No', 'No', 'No', 'No'],
             'Description': [
@@ -391,6 +419,7 @@ async def get_bulk_upload_template(current_user: dict = Depends(require_permissi
                 'Format: YYYY-MM-DD or DD-MM-YYYY', 'Professor/Associate Professor/Assistant Professor/Lecturer/etc.',
                 'Department name (e.g., Computer Science)', 'Job designation', 'Format: YYYY-MM-DD or DD-MM-YYYY',
                 'Permanent/Contract/Adhoc/Guest',
+                'Copy "branch_code" from the Branches sheet to assign this employee to a specific branch. Leave blank to use your default scope.',
                 'breakdown OR consolidated', 'For consolidated salary staff: flat monthly amount in INR',
                 'Monthly gross salary in INR', 'Monthly basic salary in INR',
                 'Academic Grade Pay', 'Dearness Allowance', 'House Rent Allowance',
@@ -403,9 +432,9 @@ async def get_bulk_upload_template(current_user: dict = Depends(require_permissi
             ]
         })
         instructions.to_excel(writer, sheet_name='Instructions', index=False)
-    
+        branches_sheet.to_excel(writer, sheet_name='Branches', index=False)
+
     output.seek(0)
-    
     return StreamingResponse(
         output,
         media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -449,38 +478,72 @@ async def bulk_upload_employees(
         # Read Excel file
         contents = await file.read()
         df = pd.read_excel(io.BytesIO(contents), sheet_name='Employees')
-        
+
         # Validate required columns
         required_cols = ['first_name', 'last_name', 'email', 'category', 'department', 'designation', 'date_of_joining', 'appointment_type']
         missing_cols = [col for col in required_cols if col not in df.columns]
         if missing_cols:
             raise HTTPException(status_code=400, detail=f"Missing required columns: {', '.join(missing_cols)}")
-        
+
+        # Pre-resolve branch_code → entity_id so each row can pick its own branch.
+        # Only branches inside the caller's scope are allowed; out-of-scope codes error the row.
+        if role in ("super_admin", "admin", "hr"):
+            allowed_ids_set = None  # None = no restriction
+        else:
+            allowed_ids_set = set(await get_descendant_entity_ids(current_user.get("entity_id")))
+        branch_lookup_query = (
+            {"entity_id": {"$in": list(allowed_ids_set)}} if allowed_ids_set is not None else {}
+        )
+        branch_docs = await db.entities.find(
+            branch_lookup_query, {"_id": 0, "entity_id": 1, "code": 1, "name": 1}
+        ).to_list(2000)
+        code_to_entity = {(b.get("code") or "").strip().lower(): b["entity_id"] for b in branch_docs if b.get("code")}
+
         results = {
             "success": [],
             "errors": [],
             "total_rows": len(df)
         }
-        
+
         for idx, row in df.iterrows():
             try:
                 # Skip empty rows
                 if pd.isna(row.get('email')):
                     continue
-                
+
+                # Resolve branch_code (if provided) into a target entity_id.
+                # If empty/missing → use upload_entity_id (the caller's default scope).
+                row_branch_code = row.get('branch_code')
+                row_entity_id = upload_entity_id
+                if pd.notna(row_branch_code) and str(row_branch_code).strip():
+                    code_key = str(row_branch_code).strip().lower()
+                    if code_key not in code_to_entity:
+                        results["errors"].append({
+                            "row": idx + 2,
+                            "email": str(row.get('email', '')),
+                            "error": f"Branch code '{row_branch_code}' not found in your scope. See the 'Branches' sheet for valid codes.",
+                        })
+                        continue
+                    row_entity_id = code_to_entity[code_key]
+                elif allowed_ids_set is not None and row_entity_id not in allowed_ids_set:
+                    # Defensive: caller's default scope must still be inside allowed set
+                    results["errors"].append({"row": idx + 2, "email": str(row.get('email', '')),
+                                              "error": "Default scope is outside your allowed branches."})
+                    continue
+
                 # Check for duplicate email
                 existing = await db.employees.find_one({"email": str(row['email']).strip()}, {"_id": 0})
                 if existing:
                     results["errors"].append({
-                        "row": idx + 2,  # Excel row (1-indexed + header)
+                        "row": idx + 2,
                         "email": str(row['email']),
                         "error": "Email already exists"
                     })
                     continue
-                
+
                 # Create employee
                 emp_data = {
-                    "entity_id": upload_entity_id,
+                    "entity_id": row_entity_id,
                     "first_name": str(row['first_name']).strip(),
                     "middle_name": str(row.get('middle_name', '')).strip() if pd.notna(row.get('middle_name')) else None,
                     "last_name": str(row['last_name']).strip(),

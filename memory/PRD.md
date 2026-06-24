@@ -45,6 +45,12 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
 - **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
 
+### Iteration 59 (Feb 6, 2026) — 3 institute-admin UX fixes
+1. **Bulk-upload template + branch_code per row** — Added `branch_code` column to Excel template (Employees sheet) + new "Branches" reference sheet listing all branches in caller's scope. Bulk upload resolves `branch_code` per-row → out-of-scope codes produce a row-level error with clear message. Blank uses caller's default scope.
+2. **Add Employee dialog UX** — Restructured from single 2-col grid (squashed nested sections) to a vertical stack with per-section grids. Personal / Employment / Salary / Deductions / Qualifications each get coloured section heading and properly-aligned multi-column inputs.
+3. **Mobile Apply Leave Submit button** — DialogContent now `max-h-[85dvh] overflow-y-auto`, action row wrapped in sticky bottom footer. Submit is always visible above the mobile bottom navigation bar.
+
+
 ### Iteration 58 (Feb 6, 2026) — Institute Admin Full Employee Management
 - **Request** When SuperAdmin creates an Institute/Branch, the assigned Institute Admin (`branch_admin` role) must be able to perform full employee management — add, update, delete (individual + bulk) — but ONLY for the institute/branch they're scoped to.
 - **Fix 1 — Permissions** Added `employees.delete`, `users.add`, `users.edit` to the `branch_admin` system role in `config.py`. Previously branch_admin was missing the delete permission entirely.

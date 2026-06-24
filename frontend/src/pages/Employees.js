@@ -603,7 +603,7 @@ export default function Employees() {
                   Fill in the details to onboard a new staff member
                 </DialogDescription>
               </DialogHeader>
-              <form onSubmit={handleSubmit} className="space-y-4 mt-4">
+              <form onSubmit={handleSubmit} className="space-y-5 mt-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="entity_id">Entity</Label>
@@ -639,9 +639,11 @@ export default function Employees() {
                       </SelectContent>
                     </Select>
                   </div>
+                </div>
 
-                  {/* Personal Details */}
-                  <p className="text-xs font-semibold text-blue-600 pt-2 border-t">Personal Details</p>
+                {/* Personal Details */}
+                <div>
+                  <p className="text-sm font-semibold text-blue-600 pb-2 mb-2 border-b">Personal Details</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <Label>First Name *</Label>
@@ -655,8 +657,6 @@ export default function Employees() {
                       <Label>Last Name *</Label>
                       <Input value={formData.last_name} onChange={(e) => setFormData({ ...formData, last_name: e.target.value })} required data-testid="last-name-input" />
                     </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label>Email *</Label>
                       <Input type="email" value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} required data-testid="email-input" />
@@ -665,8 +665,6 @@ export default function Employees() {
                       <Label>Phone</Label>
                       <Input value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} data-testid="phone-input" />
                     </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <Label>Gender</Label>
                       <Select value={formData.gender} onValueChange={(v) => setFormData({ ...formData, gender: v })}>
@@ -682,15 +680,17 @@ export default function Employees() {
                       <Label>Date of Birth</Label>
                       <Input type="date" value={formData.date_of_birth} onChange={(e) => setFormData({ ...formData, date_of_birth: e.target.value })} data-testid="dob-input" />
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1 sm:col-span-2">
                       <Label>Address</Label>
                       <Input value={formData.address} onChange={(e) => setFormData({ ...formData, address: e.target.value })} placeholder="Full address" data-testid="address-input" />
                     </div>
                   </div>
+                </div>
 
-                  {/* Employment Details */}
-                  <p className="text-xs font-semibold text-green-600 pt-2 border-t">Employment Details</p>
-                  <div className="grid grid-cols-2 gap-3">
+                {/* Employment Details */}
+                <div>
+                  <p className="text-sm font-semibold text-green-600 pb-2 mb-2 border-b">Employment Details</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label>Department *</Label>
                       <Input value={formData.department} onChange={(e) => setFormData({ ...formData, department: e.target.value })} placeholder="e.g., Computer Science" required data-testid="department-input" />
