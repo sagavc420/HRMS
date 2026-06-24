@@ -48,6 +48,19 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 ### Iteration 59 (Feb 6, 2026) — 3 institute-admin UX fixes
 1. **Bulk-upload template + branch_code per row** — Added `branch_code` column to Excel template (Employees sheet) + new "Branches" reference sheet listing all branches in caller's scope. Bulk upload resolves `branch_code` per-row → out-of-scope codes produce a row-level error with clear message. Blank uses caller's default scope.
 2. **Add Employee dialog UX** — Restructured from single 2-col grid (squashed nested sections) to a vertical stack with per-section grids. Personal / Employment / Salary / Deductions / Qualifications each get coloured section heading and properly-aligned multi-column inputs.
+
+### Iteration 60 (Feb 7, 2026) — P0 Face Attendance Security + Comprehensive Report
+1. **P0 SECURITY FIX — Face impersonation blocked.** `face.py` now does TWO checks:
+   - (a) Direct distance: live descriptor must match logged-in user's stored descriptor with euclidean distance < 0.5 (tightened from 0.6).
+   - (b) Reverse-match: no OTHER approved face_registration in the DB may match more closely than the user's own. Cross-entity protection by design (stricter than spec).
+   - Both failures return HTTP 403 with a clear message and write `face_impersonation_attempt` to the audit log.
+2. **Rich check-in / check-out response.** Backend now returns `message`, `minutes_late`, `minutes_early`, `half_day`, `distance` so the UI can show contextual badges (⏰ Late by N min, 🌅 Early by N min, AM/PM Half-day, Awaiting HR approval, Distance from campus). `FaceAttendance.js` toast uses `toast.warning` when the user is LATE so it can't be missed.
+3. **NEW — Comprehensive Attendance Report.** `GET /api/attendance/comprehensive-report?start_date=&end_date=&employee_id=&entity_id=&department=` returns enriched per-record metrics (check-in/out, work hours, distance, late/early minutes for in & out, half-day, geofence flag, approval status) + summary aggregates (totals, late mins, early-out mins, total work hours, avg distance). Date validation: bad format → 400, start>end → 400, range > 366 days → 400. Scoping:
+   - Employee role: forced to own employee_id (ignores `employee_id` query param).
+   - HOD/Principal/HR/Branch/Institute Admin: scoped to current entity sub-tree via descendants.
+   - Super Admin: unrestricted.
+4. **NEW — Attendance > Report tab UI** (`/app/frontend/src/components/ComprehensiveAttendanceReport.js`). Date pickers, employee picker (privileged only), department picker, generate button, CSV export, 10 summary tiles, scrollable records table with colour-coded badges per record. Auto-runs on mount with current month default. Visible to ALL users (employees see their own rows; admins see scoped).
+5. **Testing.** Iter59 testing agent: 11/11 backend pytest pass + 7/7 frontend testids verified. Test file: `/app/backend/tests/test_iter59_face_security_comprehensive_report.py`.
 3. **Mobile Apply Leave Submit button** — DialogContent now `max-h-[85dvh] overflow-y-auto`, action row wrapped in sticky bottom footer. Submit is always visible above the mobile bottom navigation bar.
 
 
