@@ -394,3 +394,21 @@
 [data-debug-wrapper="true"] {
     display: contents !important;
 }
+
+/* === Mobile bottom-nav and Radix Dialog don't fight === */
+/* Radix toggles body[data-scroll-locked] when a Dialog / Sheet / Drawer is open. */
+/* Hide the fixed mobile bottom nav while any modal is open so the submit button is never */
+/* covered by it. Falls back gracefully on browsers without :has() — handled via JS class. */
+body[data-scroll-locked] [data-testid="mobile-bottom-nav"],
+body.dialog-open [data-testid="mobile-bottom-nav"] {
+    display: none !important;
+}
+
+/* Safety pad-bottom for any sticky dialog footer on small screens, in case the */
+/* :has rule above doesn't apply (older Safari). */
+@media (max-width: 768px) {
+    [role="dialog"] form > .sticky.bottom-0 {
+        padding-bottom: calc(1rem + env(safe-area-inset-bottom)) !important;
+    }
+}
+

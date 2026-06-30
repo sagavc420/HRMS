@@ -22,7 +22,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import {
   Users, Plus, Search, Filter, MoreVertical, Eye, Edit, Trash2,
   Download, Upload, Mail, Phone, Building2, GraduationCap, FileSpreadsheet,
-  CheckCircle, XCircle, AlertTriangle, UserX
+  CheckCircle, XCircle, AlertTriangle, UserX, KeyRound, Loader2
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -46,6 +46,7 @@ export default function Employees() {
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
+  const [isGeneratingCreds, setIsGeneratingCreds] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [uploadResults, setUploadResults] = useState(null);
   const fileInputRef = useRef(null);
@@ -236,6 +237,51 @@ export default function Employees() {
         toast.success(`${type.charAt(0).toUpperCase() + type.slice(1)} letter downloaded`);
       } else toast.error('Failed to download letter');
     } catch { toast.error('Failed to download'); }
+  };
+
+  const handleGenerateCredentials = async () => {
+    const onlyMissing = window.confirm(
+      'Generate credentials for employees WITHOUT a user account yet?\n\n' +
+      'Click OK to generate ONLY for new employees (recommended).\n' +
+      'Click Cancel to RESET passwords for ALL employees in your scope (use with care!).'
+    );
+    if (onlyMissing === null) return;
+    setIsGeneratingCreds(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const url = new URL(`${API_URL}/api/employees/bulk-generate-credentials`);
+      url.searchParams.set('only_missing', String(onlyMissing));
+      if (selectedEntity?.entity_id) url.searchParams.set('entity_id', selectedEntity.entity_id);
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include',
+      });
+      if (!response.ok) {
+        let msg = 'Failed to generate credentials';
+        try { const err = await response.json(); msg = err.detail || msg; } catch {/* ignore */}
+        throw new Error(msg);
+      }
+      const created = response.headers.get('x-created') || '0';
+      const reset = response.headers.get('x-reset') || '0';
+      const skipped = response.headers.get('x-skipped-no-email') || '0';
+      const blob = await response.blob();
+      const dl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dl;
+      a.download = `employee_credentials_${new Date().toISOString().slice(0,10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(dl);
+      toast.success(
+        `Downloaded credentials sheet — ${created} new user(s), ${reset} password reset(s), ${skipped} skipped (no email)`
+      );
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setIsGeneratingCreds(false);
+    }
   };
 
   const handleDownloadTemplate = async () => {
@@ -449,6 +495,22 @@ export default function Employees() {
                 Update Designation ({selectedRows.length})
               </Button>
             )}
+            {/* Bulk Generate Credentials */}
+            <Button
+              variant="outline"
+              className="border-emerald-600 text-emerald-700 hover:bg-emerald-50"
+              data-testid="bulk-gen-credentials-btn"
+              onClick={handleGenerateCredentials}
+              disabled={isGeneratingCreds}
+            >
+              {isGeneratingCreds ? (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <KeyRound className="w-4 h-4 mr-2" />
+              )}
+              Generate UID/Password
+            </Button>
+
             {/* Bulk Upload Dialog */}
             <Dialog open={isBulkUploadOpen} onOpenChange={setIsBulkUploadOpen}>
               <DialogTrigger asChild>

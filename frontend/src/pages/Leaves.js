@@ -17,6 +17,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { LeaveTypeManagement } from '../components/LeaveTypeManagement';
 import {
   FileText, Plus, Search, Filter, CheckCircle, XCircle,
   Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2
@@ -24,7 +25,8 @@ import {
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
-const LEAVE_TYPES = [
+// Default fallback when /api/leaves/types hasn't loaded yet (or returns nothing)
+const DEFAULT_LEAVE_TYPES = [
   "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
   "Paternity Leave", "Study Leave", "Academic Leave", "On-Duty", "Vacation Leave",
   "Half Day", "Compensatory Off"
@@ -83,6 +85,29 @@ export default function Leaves() {
   const [myProfile, setMyProfile] = useState(null);
   const [myAllowedTypes, setMyAllowedTypes] = useState(null); // null = all allowed; array = filtered
   const [employeePolicyMap, setEmployeePolicyMap] = useState({}); // employee_id -> allowed_types[]
+  const [LEAVE_TYPES, setLeaveTypes] = useState(DEFAULT_LEAVE_TYPES);
+
+  // Dynamic leave types from /api/leaves/types — built-ins + global + entity-scoped customs
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const token = localStorage.getItem('hrms-token');
+        const res = await fetch(`${API_URL}/api/leaves/types`, {
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+          credentials: 'include',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const names = (Array.isArray(data) ? data : [])
+          .filter(t => t.is_active !== false)
+          .map(t => t.name);
+        if (names.length) setLeaveTypes(names);
+      } catch {
+        // keep defaults
+      }
+    };
+    load();
+  }, []);
 
   const isEmployee = user?.role === 'employee';
   const canEdit = ['super_admin', 'admin', 'hr'].includes(user?.role);
@@ -685,7 +710,7 @@ export default function Leaves() {
 
       {/* Tabs for different views */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className={`grid w-full ${isEmployee ? 'grid-cols-1' : 'grid-cols-3'} mb-4`}>
+        <TabsList className={`grid w-full ${isEmployee ? 'grid-cols-1' : canEdit ? 'grid-cols-4' : 'grid-cols-3'} mb-4`}>
           <TabsTrigger value="all" data-testid="tab-all-leaves">
             {isEmployee ? 'My Leave Requests' : 'All Leave Requests'}
           </TabsTrigger>
@@ -697,6 +722,11 @@ export default function Leaves() {
           {!isEmployee && (
             <TabsTrigger value="analytics" data-testid="tab-leave-analytics">
               Reports & Analytics
+            </TabsTrigger>
+          )}
+          {canEdit && (
+            <TabsTrigger value="types" data-testid="tab-leave-types">
+              Leave Types
             </TabsTrigger>
           )}
         </TabsList>
@@ -1150,6 +1180,12 @@ export default function Leaves() {
             </CardContent>
           </Card>
         </TabsContent>
+        )}
+
+        {canEdit && (
+          <TabsContent value="types">
+            <LeaveTypeManagement entityId={selectedEntity?.entity_id} currentUser={user} />
+          </TabsContent>
         )}
       </Tabs>
 

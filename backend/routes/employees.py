@@ -441,6 +441,182 @@ async def get_bulk_upload_template(current_user: dict = Depends(require_permissi
         headers={'Content-Disposition': 'attachment; filename=employee_upload_template.xlsx'}
     )
 
+@router.post("/employees/bulk-generate-credentials")
+async def bulk_generate_credentials(
+    entity_id: Optional[str] = None,
+    only_missing: bool = True,
+    current_user: dict = Depends(require_permission("employees.add")),
+):
+    """Generate login credentials (UID + password) for every employee in scope that does
+    NOT already have a linked user account. Returns an Excel file with the new credentials
+    so HR can hand them out manually.
+
+    Args:
+        entity_id: optional override scope. Defaults to caller's entity.
+        only_missing: if True (default), skip employees that already have a user_id linked.
+                      Set False to ALSO reset passwords for everyone in scope and download
+                      the full sheet.
+    """
+    import secrets
+    import string
+
+    role = (current_user.get("role") or "").lower()
+    if role not in ("super_admin", "admin", "hr", "institute_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can bulk-generate credentials")
+
+    # Scope: which entity sub-tree are we working on?
+    scope_entity = entity_id or current_user.get("entity_id")
+    query: dict = {"is_active": {"$ne": False}}
+    if role == "super_admin" and entity_id:
+        ids = await get_descendant_entity_ids(entity_id)
+        query["entity_id"] = {"$in": ids}
+    elif role == "super_admin":
+        pass  # no restriction
+    else:
+        if not scope_entity:
+            raise HTTPException(status_code=403, detail="Your account is not scoped to any institute/branch.")
+        ids = await get_descendant_entity_ids(scope_entity)
+        query["entity_id"] = {"$in": ids}
+
+    if only_missing:
+        query["$or"] = [{"user_id": {"$exists": False}}, {"user_id": None}, {"user_id": ""}]
+
+    employees = await db.employees.find(query, {"_id": 0}).to_list(20000)
+    if not employees:
+        msg = "No employees without login credentials found in your scope." if only_missing else "No employees found in your scope."
+        raise HTTPException(status_code=404, detail=msg)
+
+    alphabet = string.ascii_letters + string.digits + "@#$%"
+    rows = []
+    created = 0
+    reset = 0
+    skipped_no_email = 0
+    errors = []
+
+    for emp in employees:
+        login_email = (emp.get("email") or "").strip().lower()
+        if not login_email:
+            skipped_no_email += 1
+            continue
+        try:
+            # Generate a strong 10-char password
+            new_password = ''.join(secrets.choice(alphabet) for _ in range(10))
+            existing_user = await db.users.find_one({"email": login_email}, {"_id": 0})
+            if existing_user:
+                if only_missing and emp.get("user_id"):
+                    # Already linked — skip silently
+                    continue
+                # Either user exists but is not linked, OR we're force-resetting → update password
+                await db.users.update_one(
+                    {"user_id": existing_user["user_id"]},
+                    {"$set": {
+                        "password_hash": hash_password(new_password),
+                        "must_change_password": True,
+                        "is_active": True,
+                        "is_approved": True,
+                        "approval_status": "approved",
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }},
+                )
+                await db.employees.update_one(
+                    {"employee_id": emp["employee_id"]},
+                    {"$set": {"user_id": existing_user["user_id"]}},
+                )
+                rows.append({
+                    "Employee ID": emp["employee_id"],
+                    "Name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip(),
+                    "Department": emp.get("department", ""),
+                    "Designation": emp.get("designation", ""),
+                    "Email (Username)": login_email,
+                    "Password": new_password,
+                    "Action": "Password reset",
+                })
+                reset += 1
+            else:
+                new_user_id = f"user_{uuid.uuid4().hex[:12]}"
+                await db.users.insert_one({
+                    "user_id": new_user_id,
+                    "email": login_email,
+                    "name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip(),
+                    "role": "employee",
+                    "entity_id": emp.get("entity_id", ""),
+                    "department": emp.get("department", ""),
+                    "password_hash": hash_password(new_password),
+                    "is_active": True,
+                    "is_approved": True,
+                    "approval_status": "approved",
+                    "must_change_password": True,
+                    "custom_permissions": [],
+                    "revoked_permissions": [],
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                })
+                await db.employees.update_one(
+                    {"employee_id": emp["employee_id"]},
+                    {"$set": {"user_id": new_user_id}},
+                )
+                rows.append({
+                    "Employee ID": emp["employee_id"],
+                    "Name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip(),
+                    "Department": emp.get("department", ""),
+                    "Designation": emp.get("designation", ""),
+                    "Email (Username)": login_email,
+                    "Password": new_password,
+                    "Action": "User created",
+                })
+                created += 1
+        except Exception as e:
+            errors.append({"employee_id": emp.get("employee_id"), "email": login_email, "error": str(e)})
+
+    if not rows:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No credentials generated. Created={created}, Reset={reset}, "
+                f"Skipped (no email)={skipped_no_email}, Errors={len(errors)}."
+            ),
+        )
+
+    # Build Excel response
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        df = pd.DataFrame(rows)
+        df.to_excel(writer, sheet_name="Credentials", index=False)
+        # Auto-size columns
+        ws = writer.book["Credentials"]
+        for col_idx, col_name in enumerate(df.columns, start=1):
+            max_len = max(len(str(col_name)), df[col_name].astype(str).str.len().max() if not df.empty else 0)
+            ws.column_dimensions[ws.cell(row=1, column=col_idx).column_letter].width = min(40, max_len + 2)
+
+        # Summary sheet
+        summary = pd.DataFrame([
+            {"Metric": "Users Created", "Count": created},
+            {"Metric": "Passwords Reset", "Count": reset},
+            {"Metric": "Skipped (no email)", "Count": skipped_no_email},
+            {"Metric": "Errors", "Count": len(errors)},
+            {"Metric": "Generated By", "Count": current_user.get("email") or current_user.get("user_id")},
+            {"Metric": "Generated At", "Count": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")},
+        ])
+        summary.to_excel(writer, sheet_name="Summary", index=False)
+
+    output.seek(0)
+    await log_audit(
+        current_user, "bulk_generate_credentials", "employee", None,
+        f"Generated credentials for {created} new users + {reset} resets ({skipped_no_email} skipped, {len(errors)} errors)",
+    )
+    filename = f"employee_credentials_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Created": str(created),
+            "X-Reset": str(reset),
+            "X-Skipped-No-Email": str(skipped_no_email),
+            "X-Errors": str(len(errors)),
+        },
+    )
+
+
 @router.post("/employees/bulk-upload")
 async def bulk_upload_employees(
     file: UploadFile = File(...),
