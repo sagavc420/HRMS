@@ -72,6 +72,30 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 
 ### Iteration 62 (Feb 8, 2026) — Monthly Approval v2: Holiday Calendar + Per-Employee Overrides + Filters
 1. **NEW — Per-entity Holiday Calendar** (`/api/attendance/holidays` CRUD + `mark-sundays` shortcut). HR ticks dates on a visual month grid → they automatically count as PAID into every employee's `payable_days`. Sundays render blue, public/institute holidays render red. "Mark all Sundays" button bulk-adds Sundays for the chosen month.
+2. Default working_days = calendar_days − approved_holiday_count.
+3. Late-marks → day deduction is configurable per entity (`/api/attendance/late-mark-policy/{entity_id}`).
+4. Per-employee inline overrides on the snapshot.
+5. Permission widened to branch_admin / institute_admin / principal.
+6. **Testing**: 14/14 pytest pass (`/app/backend/tests/test_iter62_monthly_approval.py`).
+
+### Iteration 63 (Feb 9, 2026) — Bulk UID/Password + Mobile Dialog Fix + Custom Leave Types
+1. **NEW — Bulk credentials Excel** (`POST /api/employees/bulk-generate-credentials?entity_id=&only_missing=`):
+   - `only_missing=true`: generates a 10-char random password & creates a user account for every employee in scope that doesn't already have one. Returns an .xlsx download with two sheets — `Credentials` (Employee ID / Name / Dept / Designation / Email / Password / Action) and `Summary` (created / reset / skipped counts).
+   - `only_missing=false`: also resets passwords for everyone already linked. Audit-logged.
+   - Response headers `X-Created`, `X-Reset`, `X-Skipped-No-Email`, `X-Errors` for the toast counts.
+   - Frontend: new "Generate UID/Password" button on /employees (`data-testid='bulk-gen-credentials-btn'`) with confirm dialog.
+2. **NEW — Custom Leave Types** (`/app/backend/routes/leave_types.py`, full CRUD at `/api/leaves/types`):
+   - Built-in 11 types are read-only.
+   - Super Admin can create `scope='global'` types (campus-wide).
+   - HR / Institute / Branch Admin can create `scope='entity'` types tied to their entity sub-tree.
+   - Uniqueness enforced per scope; clash with built-in names → 409.
+   - Soft-delete (deactivate) by default; hard-delete only when no leave request uses the type.
+   - Frontend `LeaveTypeManagement` component as a new "Leave Types" tab in /leaves (HR-only).
+   - `LEAVE_TYPES` in `Leaves.js` is now dynamically populated from the API so custom types appear in Apply Leave dropdown immediately.
+3. **MOBILE FIX — Apply Leave 'Submit Request' button covered by bottom nav.** Added CSS rules in `index.css`:
+   - `body[data-scroll-locked] [data-testid="mobile-bottom-nav"] { display: none !important; }` — Radix sets this attribute on body when a Dialog opens, so the mobile nav disappears the moment any modal opens (verified by testing agent via getComputedStyle).
+   - Mobile fallback: `[role="dialog"] form > .sticky.bottom-0 { padding-bottom: calc(1rem + safe-area-inset-bottom); }`.
+4. **Testing**: 12/12 backend pytest pass + frontend 4/4 features verified end-to-end by testing_agent_v3 (Iter63 report). No issues found.
 2. **Default working_days formula updated**: `working_days = calendar_days − approved_holiday_count` (was Mon–Sat). For Feb 2026 that's 28 − 4 Sundays = 24; HR can override per-month if needed. Unlocked previews always recompute live; locked snapshots preserve the historical working_days.
 3. **Late-marks → day deduction is configurable** per entity. `GET/PUT /api/attendance/late-mark-policy/{entity_id}` stores `late_to_day_ratio` (1–10, default 3). Snapshot now reports `late_deduction = late_marks // ratio`.
 4. **Per-employee overrides on the Monthly Approval snapshot**. The `/approve` endpoint accepts `{overrides: [{employee_id, present_days?, approved_leave_days?, late_marks?, paid_holidays?, working_days?}]}` in the request body. Overrides are persisted in the locked snapshot so payroll uses HR-edited numbers. The unlocked preview also applies persisted overrides on top of auto-computed values.
