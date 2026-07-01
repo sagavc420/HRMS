@@ -10,6 +10,26 @@ from database import db
 from auth import get_current_user, require_permission
 from helpers.lookup import find_employee_by_email
 from helpers.audit import log_audit
+from helpers.entity_tree import get_descendant_entity_ids
+
+HR_ROLES = ("super_admin", "admin", "hr", "institute_admin", "branch_admin")
+
+
+async def _assert_face_target_in_scope(current_user: dict, employee_id: str):
+    """For institute_admin / branch_admin, verify the target face-registration's
+    employee is within their entity subtree. Super_admin / admin / hr bypass."""
+    role = current_user.get("role")
+    if role in ("super_admin", "admin", "hr"):
+        return
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "entity_id": 1})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    caller_entity = current_user.get("entity_id")
+    if not caller_entity:
+        raise HTTPException(status_code=403, detail="Your account is not scoped to any institute/branch.")
+    allowed_ids = await get_descendant_entity_ids(caller_entity)
+    if emp.get("entity_id") not in allowed_ids:
+        raise HTTPException(status_code=403, detail="This employee is outside your institute/branch scope.")
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -117,13 +137,16 @@ async def register_face(data: FaceRegisterRequest, current_user: dict = Depends(
 
 @router.post("/face/approve")
 async def approve_face_registration(data: FaceApproveRequest, current_user: dict = Depends(get_current_user)):
-    """HR approves or rejects employee self-registered face."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr"):
-        raise HTTPException(status_code=403, detail="Only HR can approve face registrations")
+    """HR / Admin / Institute-Admin approves or rejects employee self-registered face.
+    Institute-admin / branch-admin can only approve for employees inside their subtree."""
+    if current_user.get("role") not in HR_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Institute-Admin can approve face registrations")
 
     reg = await db.face_registrations.find_one({"registration_id": data.registration_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Registration not found")
+
+    await _assert_face_target_in_scope(current_user, reg["employee_id"])
 
     if data.action not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="Action must be 'approve' or 'reject'")
@@ -158,8 +181,10 @@ async def approve_face_registration(data: FaceApproveRequest, current_user: dict
 @router.get("/face/registrations")
 async def get_face_registrations(entity_id: Optional[str] = None, status: Optional[str] = None,
                                   current_user: dict = Depends(get_current_user)):
-    """Get face registrations for admin view."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr"):
+    """Get face registrations for admin view.
+    Institute-admin / branch-admin see only their subtree. HR / Admin / Super-Admin see all."""
+    role = current_user.get("role")
+    if role not in HR_ROLES:
         raise HTTPException(status_code=403, detail="Access denied")
 
     query = {}
@@ -175,6 +200,13 @@ async def get_face_registrations(entity_id: Optional[str] = None, status: Option
             reg["employee_name"] = f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip()
             reg["department"] = emp.get("department", "")
             reg["entity_id"] = emp.get("entity_id", "")
+
+    # Scope-filter for institute/branch admins — only their subtree
+    if role in ("institute_admin", "branch_admin"):
+        caller_entity = current_user.get("entity_id")
+        if caller_entity:
+            allowed = set(await get_descendant_entity_ids(caller_entity))
+            regs = [r for r in regs if r.get("entity_id") in allowed]
 
     if entity_id:
         regs = [r for r in regs if r.get("entity_id") == entity_id]
@@ -209,9 +241,10 @@ async def get_face_status(employee_id: str, current_user: dict = Depends(get_cur
 
 @router.delete("/face/registration/{employee_id}")
 async def delete_face_registration(employee_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete face registration for an employee (HR only)."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr"):
-        raise HTTPException(status_code=403, detail="Only HR can delete face registrations")
+    """Delete face registration for an employee (HR / Admin / Institute-Admin)."""
+    if current_user.get("role") not in HR_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Institute-Admin can delete face registrations")
+    await _assert_face_target_in_scope(current_user, employee_id)
 
     await db.face_registrations.delete_many({"employee_id": employee_id})
     await db.employees.update_one(
@@ -224,14 +257,15 @@ async def delete_face_registration(employee_id: str, current_user: dict = Depend
 
 @router.delete("/face/registration/by-id/{registration_id}")
 async def delete_face_registration_by_id(registration_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete a single face registration record by its registration_id (HR only).
-    Useful for HR to remove a specific approved/pending entry from the management list."""
-    if current_user.get("role") not in ("super_admin", "admin", "hr"):
-        raise HTTPException(status_code=403, detail="Only HR can delete face registrations")
+    """Delete a single face registration record by its registration_id.
+    Useful for HR/Admin/Institute-Admin to remove a specific approved/pending entry from the management list."""
+    if current_user.get("role") not in HR_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Institute-Admin can delete face registrations")
 
     reg = await db.face_registrations.find_one({"registration_id": registration_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Face registration not found")
+    await _assert_face_target_in_scope(current_user, reg["employee_id"])
 
     await db.face_registrations.delete_one({"registration_id": registration_id})
 

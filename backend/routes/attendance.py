@@ -7,6 +7,7 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission, check_permission
+from helpers.entity_tree import get_descendant_entity_ids
 from config import *
 from models import *
 
@@ -45,11 +46,20 @@ async def get_geofence_config(entity_id: str, current_user: dict = Depends(get_c
 
 @router.put("/geofence/{entity_id}")
 async def update_geofence_config(entity_id: str, data: GeoFenceConfigUpdate, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") not in ("super_admin", "admin", "hr"):
-        raise HTTPException(status_code=403, detail="Only HR/Admin can configure geo-fence")
-    # HR can only edit their own entity's geo-fence
-    if current_user.get("role") == "hr" and current_user.get("entity_id") and current_user.get("entity_id") != entity_id:
-        raise HTTPException(status_code=403, detail="HR can only configure geo-fence for their own institute")
+    role = current_user.get("role")
+    if role not in ("super_admin", "admin", "hr", "institute_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR/Admin/Institute-Admin can configure geo-fence")
+
+    # Scope: HR / institute-admin / branch-admin can only edit geo-fence for their own
+    # institute (or descendants). Super-admin/admin bypass the check.
+    if role not in ("super_admin", "admin"):
+        caller_entity = current_user.get("entity_id")
+        if not caller_entity:
+            raise HTTPException(status_code=403, detail="Your account is not scoped to any institute/branch.")
+        allowed_ids = await get_descendant_entity_ids(caller_entity)
+        if entity_id not in allowed_ids:
+            raise HTTPException(status_code=403, detail="You can only configure geo-fence for your own institute/branch.")
+
     update = {k: v for k, v in data.model_dump().items() if v is not None}
     update["updated_by"] = current_user["user_id"]
     update["updated_at"] = datetime.now(timezone.utc).isoformat()

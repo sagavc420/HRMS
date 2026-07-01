@@ -531,6 +531,20 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **Frontend** `Employees.js` — removed the old "Generate UID/Password" button and its confirm/prompt flow entirely. Password ops now live only in Admin Panel → Directory.
 - **Verification**: curl round-trip: single reset (1 employee) + bulk reset (2 employees) → HTTP 200 with correct `X-Reset` counts; old passwords rejected on next login; new passwords work with `must_change_password=true`. Frontend smoke: 68 per-row reset buttons rendered, bulk dialog opens with target list, Employees page shows only Bulk Upload + Add Employee.
 
+### Iteration 52 (Feb 2026) — Institute Admin capabilities: Geo-Fence + Face ID + Password Reset + Export CSV
+Reported by user: "institute admin geo fence setting missing for sanjay ghodawat junior college... also face id verification add to respective institute admin AND HR, also add password reset module in institute admin AND HR for their employee, also export csv option in employee tab for institute admin and hr"
+
+- **Geo-Fence (Backend `attendance.py`)**: `PUT /api/geofence/{entity_id}` now allows `institute_admin` / `branch_admin` (in addition to `super_admin`/`admin`/`hr`), enforced strictly via `get_descendant_entity_ids` — attempts to edit an entity outside the caller's subtree return 403. Verified: Institute Admin (Sanjay Ghodawat Junior College, `entity_a1b1dc51`) can PUT their own geofence but is 403'd on the trust root.
+- **Face ID (Backend `face.py`)**: Introduced `HR_ROLES` tuple + helper `_assert_face_target_in_scope`. `POST /api/face/approve`, `GET /api/face/registrations`, `DELETE /api/face/registration/{employee_id}`, `DELETE /api/face/registration/by-id/{registration_id}` now permit institute/branch admins with subtree-scoping (list is filtered, approve/delete raise 403 if target employee is outside subtree).
+- **Password Reset in Employees page (Frontend `Employees.js`)**: Added per-row "Reset Password" menu item + a bulk "Reset Password" button when rows are selected. Single reset → inline JSON with password + Copy button. Bulk reset → Excel download. Reuses `POST /api/employees/reset-passwords` (already scope-enforced). Institute Admins/HR no longer need Admin Panel access to reset employee passwords in their subtree.
+- **Export CSV (Frontend `Employees.js`)**: New "Export CSV" button next to Bulk Upload. Exports the currently-filtered `filteredEmployees` list as UTF-8 CSV (BOM prepended for Excel compatibility) with 16 columns (ID, name, contact, dept, designation, category, appointment, entity, DOJ, DOB, gender, blood group, active). No backend endpoint needed — exports what user sees.
+
+**Verified**:
+- curl: Institute admin PUT own geofence → 200; PUT another institute → 403 ("You can only configure geo-fence for your own institute/branch.")
+- curl: Institute admin GET `/api/face/registrations` → returns 4 (scoped to subtree)
+- curl: Institute admin `POST /api/employees/reset-passwords` for employee in their subtree → 200, JSON with plaintext password, `must_change_password=true`
+- Frontend E2E: logged in as `inst.admin@sginstitute.in` → Employees > 3-dot menu shows "Reset Password" (amber) → confirm dialog → New Credentials screen with password + Copy button; Export CSV button visible; Attendance > Geo-Fence tab shows their institute's config; Attendance > Face ID shows 4 registrations.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

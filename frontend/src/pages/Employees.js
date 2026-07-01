@@ -22,7 +22,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import {
   Users, Plus, Search, Filter, MoreVertical, Eye, Edit, Trash2,
   Download, Upload, Mail, Phone, Building2, GraduationCap, FileSpreadsheet,
-  CheckCircle, XCircle, AlertTriangle, UserX, Loader2
+  CheckCircle, XCircle, AlertTriangle, UserX, Loader2, KeyRound, Copy, ShieldAlert
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -64,6 +64,12 @@ export default function Employees() {
   const [bulkDesigData, setBulkDesigData] = useState({ employee_ids: [], designation: '' });
   const [selectedRows, setSelectedRows] = useState([]);
   const [categories, setCategories] = useState([]);
+
+  // Password reset — dialog for single or multi employees, inline JSON for single, Excel for multi
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetTargets, setResetTargets] = useState([]); // [{employee_id, name, email}]
+  const [resetting, setResetting] = useState(false);
+  const [resetResult, setResetResult] = useState(null);
   const defaultFormData = {
     entity_id: '', first_name: '', middle_name: '', last_name: '', email: '', phone: '',
     gender: '', date_of_birth: '', category: '', department: '', designation: '',
@@ -236,6 +242,123 @@ export default function Employees() {
         toast.success(`${type.charAt(0).toUpperCase() + type.slice(1)} letter downloaded`);
       } else toast.error('Failed to download letter');
     } catch { toast.error('Failed to download'); }
+  };
+
+  const handleExportCSV = () => {
+    const list = filteredEmployees;
+    if (!list || list.length === 0) {
+      toast.error('No employees to export in the current view');
+      return;
+    }
+    const cols = [
+      { key: 'employee_id', label: 'Employee ID' },
+      { key: 'first_name', label: 'First Name' },
+      { key: 'last_name', label: 'Last Name' },
+      { key: 'email', label: 'Email' },
+      { key: 'phone', label: 'Phone' },
+      { key: 'department', label: 'Department' },
+      { key: 'designation', label: 'Designation' },
+      { key: 'category', label: 'Category' },
+      { key: 'appointment_type', label: 'Appointment Type' },
+      { key: 'entity_id', label: 'Entity ID' },
+      { key: 'entity_name', label: 'Entity Name' },
+      { key: 'date_of_joining', label: 'Date of Joining' },
+      { key: 'date_of_birth', label: 'Date of Birth' },
+      { key: 'gender', label: 'Gender' },
+      { key: 'blood_group', label: 'Blood Group' },
+      { key: 'is_active', label: 'Active' },
+    ];
+    const escape = (v) => {
+      if (v === null || v === undefined) return '';
+      const s = String(v);
+      // Wrap in quotes if it contains a comma, quote, or newline
+      if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+    const header = cols.map((c) => escape(c.label)).join(',');
+    const body = list.map((emp) => cols.map((c) => escape(emp[c.key])).join(',')).join('\n');
+    // Prepend BOM so Excel opens UTF-8 correctly
+    const csv = '\ufeff' + header + '\n' + body;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `employees_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.URL.revokeObjectURL(url);
+    toast.success(`Exported ${list.length} employees to CSV`);
+  };
+
+  const openResetSingle = (emp) => {
+    setResetResult(null);
+    setResetTargets([{ employee_id: emp.employee_id, name: `${emp.first_name || ''} ${emp.last_name || ''}`.trim(), email: emp.email }]);
+    setResetOpen(true);
+  };
+
+  const openResetBulk = () => {
+    setResetResult(null);
+    const targets = filteredEmployees
+      .filter((e) => selectedRows.includes(e.employee_id))
+      .map((e) => ({ employee_id: e.employee_id, name: `${e.first_name || ''} ${e.last_name || ''}`.trim(), email: e.email }));
+    if (targets.length === 0) { toast.error('Select employees first'); return; }
+    setResetTargets(targets);
+    setResetOpen(true);
+  };
+
+  const submitReset = async () => {
+    if (resetTargets.length === 0) return;
+    const isSingle = resetTargets.length === 1;
+    setResetting(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/employees/reset-passwords`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+        credentials: 'include',
+        body: JSON.stringify({ employee_ids: resetTargets.map((t) => t.employee_id), inline: isSingle }),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        let detail = `Reset failed (HTTP ${res.status})`;
+        try { const j = JSON.parse(text); detail = j.detail || detail; } catch { /* non-json */ }
+        throw new Error(detail);
+      }
+      if (isSingle) {
+        const data = await res.json();
+        setResetResult(data);
+        toast.success('Password reset — copy the new credentials below');
+      } else {
+        const resetCount = res.headers.get('x-reset') || '0';
+        const createdCount = res.headers.get('x-created') || '0';
+        const skippedNoEmail = res.headers.get('x-skipped-no-email') || '0';
+        const errCount = res.headers.get('x-errors') || '0';
+        const blob = await res.blob();
+        const dl = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = dl;
+        a.download = `password_reset_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(dl);
+        toast.success(`Passwords ready — ${resetCount} reset, ${createdCount} newly created, ${skippedNoEmail} skipped (no email), ${errCount} error(s)`);
+        setResetOpen(false);
+        setResetTargets([]);
+        setSelectedRows([]);
+      }
+    } catch (e) {
+      toast.error(e.message || 'Password reset failed');
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const copyResetCred = (cred) => {
+    const txt = `Login URL: ${window.location.origin}/login\nEmail: ${cred.email}\nPassword: ${cred.password}`;
+    navigator.clipboard?.writeText(txt);
+    toast.success('Credentials copied to clipboard');
   };
 
   const handleDownloadTemplate = async () => {
@@ -444,11 +567,27 @@ export default function Employees() {
         {canAddEmployee && (
           <div className="flex gap-2 flex-wrap">
             {selectedRows.length > 0 && (
-              <Button variant="outline" className="border-indigo-400 text-indigo-700 hover:bg-indigo-50" onClick={() => setBulkDesigOpen(true)} data-testid="bulk-designation-btn">
-                <Edit className="w-4 h-4 mr-2" />
-                Update Designation ({selectedRows.length})
-              </Button>
+              <>
+                <Button variant="outline" className="border-indigo-400 text-indigo-700 hover:bg-indigo-50" onClick={() => setBulkDesigOpen(true)} data-testid="bulk-designation-btn">
+                  <Edit className="w-4 h-4 mr-2" />
+                  Update Designation ({selectedRows.length})
+                </Button>
+                <Button variant="outline" className="border-amber-500 text-amber-700 hover:bg-amber-50" onClick={openResetBulk} data-testid="bulk-reset-pwd-btn">
+                  <KeyRound className="w-4 h-4 mr-2" />
+                  Reset Password ({selectedRows.length})
+                </Button>
+              </>
             )}
+            {/* Export CSV — exports the currently-filtered employees */}
+            <Button
+              variant="outline"
+              className="border-emerald-500 text-emerald-700 hover:bg-emerald-50"
+              onClick={handleExportCSV}
+              data-testid="export-csv-btn"
+            >
+              <Download className="w-4 h-4 mr-2" />
+              Export CSV
+            </Button>
             {/* Bulk Upload Dialog */}
             <Dialog open={isBulkUploadOpen} onOpenChange={setIsBulkUploadOpen}>
               <DialogTrigger asChild>
@@ -1050,6 +1189,12 @@ export default function Employees() {
                               <Edit className="w-4 h-4 mr-2" />
                               Edit Details
                             </DropdownMenuItem>
+                            {canEditEmployee && (
+                              <DropdownMenuItem onClick={() => openResetSingle(emp)} className="text-amber-700" data-testid={`reset-pwd-${emp.employee_id}`}>
+                                <KeyRound className="w-4 h-4 mr-2" />
+                                Reset Password
+                              </DropdownMenuItem>
+                            )}
                             {canExitEmployee && emp.is_active !== false && (
                               <DropdownMenuItem onClick={() => setExitDialogOpen(emp.employee_id)} data-testid={`exit-employee-${emp.employee_id}`}>
                                 <UserX className="w-4 h-4 mr-2" />
@@ -1233,6 +1378,85 @@ export default function Employees() {
               </Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Password Reset Dialog — single (inline JSON) or bulk (Excel) */}
+      <Dialog open={resetOpen} onOpenChange={(o) => { if (!o && !resetting) { setResetOpen(false); setResetTargets([]); setResetResult(null); } }}>
+        <DialogContent className="max-w-lg" data-testid="emp-reset-pwd-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-800">
+              <KeyRound className="w-5 h-5" />
+              {resetResult ? 'New Credentials' : `Reset Password${resetTargets.length > 1 ? `s (${resetTargets.length} employees)` : ''}`}
+            </DialogTitle>
+            {!resetResult && (
+              <DialogDescription>
+                A strong 10-character password will be generated for {resetTargets.length === 1 ? 'this employee' : 'each selected employee'}.
+                The affected user{resetTargets.length > 1 ? 's' : ''} will be flagged to change password on next login.
+                {resetTargets.length === 1
+                  ? " You'll see the new password on this screen with a Copy button."
+                  : " You'll receive an Excel file with all new credentials."}
+              </DialogDescription>
+            )}
+          </DialogHeader>
+          {resetResult ? (
+            <div className="space-y-3">
+              <div className="bg-emerald-50 border border-emerald-200 rounded p-3 text-emerald-900 text-sm">
+                Password reset successful. Share the credentials below with the employee — this password is shown <strong>only once</strong>.
+              </div>
+              {(resetResult.credentials || []).map((cred) => (
+                <div key={cred.employee_id} className="border rounded-md p-3 space-y-2 bg-slate-50 dark:bg-slate-900" data-testid={`emp-reset-result-${cred.employee_id}`}>
+                  <div className="grid grid-cols-3 gap-2 text-sm">
+                    <div className="text-slate-500">Name</div>
+                    <div className="col-span-2 font-medium">{cred.name || cred.employee_id}</div>
+                    <div className="text-slate-500">Email (Username)</div>
+                    <div className="col-span-2 font-mono text-xs select-all break-all">{cred.email}</div>
+                    <div className="text-slate-500">Password</div>
+                    <div className="col-span-2 font-mono select-all font-bold text-base tracking-wide" data-testid={`emp-reset-result-password-${cred.employee_id}`}>{cred.password}</div>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => copyResetCred(cred)} className="w-full" data-testid={`emp-reset-copy-${cred.employee_id}`}>
+                    <Copy className="w-3.5 h-3.5 mr-1.5" /> Copy Login + Email + Password
+                  </Button>
+                </div>
+              ))}
+              <div className="flex justify-end">
+                <Button onClick={() => { setResetOpen(false); setResetTargets([]); setResetResult(null); }} className="bg-slate-700 hover:bg-slate-800 text-white" data-testid="emp-reset-done">
+                  Done
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="space-y-2 text-sm">
+                <div className="bg-amber-50 border border-amber-200 rounded p-3 text-amber-900 flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                  <div>
+                    <strong>This overwrites existing passwords.</strong> The affected user{resetTargets.length > 1 ? 's' : ''} will not be able to login with their old password.
+                  </div>
+                </div>
+                <div className="max-h-40 overflow-y-auto border rounded">
+                  {resetTargets.map((t) => (
+                    <div key={t.employee_id} className="flex justify-between text-xs px-3 py-1.5 border-b last:border-b-0">
+                      <span className="font-medium">{t.name || t.employee_id}</span>
+                      <span className="text-slate-500">{t.email || <span className="text-red-500">(no email — skipped)</span>}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 mt-2">
+                <Button variant="ghost" onClick={() => { setResetOpen(false); setResetTargets([]); }} disabled={resetting}>Cancel</Button>
+                <Button
+                  onClick={submitReset}
+                  disabled={resetting || resetTargets.length === 0}
+                  className="bg-amber-600 hover:bg-amber-700 text-white"
+                  data-testid="emp-reset-pwd-confirm"
+                >
+                  {resetting ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <KeyRound className="w-4 h-4 mr-1" />}
+                  {resetTargets.length === 1 ? 'Reset Password' : 'Reset & Download Excel'}
+                </Button>
+              </div>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </div>
