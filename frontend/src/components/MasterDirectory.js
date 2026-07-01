@@ -84,6 +84,7 @@ export default function MasterDirectory() {
   const [resetOpen, setResetOpen] = useState(false);
   const [resetTargets, setResetTargets] = useState([]); // [{employee_id, name, email}]
   const [resetting, setResetting] = useState(false);
+  const [resetResult, setResetResult] = useState(null); // {credentials: [{email, password, ...}], ...} for single-inline flow
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -282,11 +283,13 @@ export default function MasterDirectory() {
   };
 
   const openResetSingle = (row) => {
+    setResetResult(null);
     setResetTargets([{ employee_id: row.employee_id, name: `${row.first_name || ''} ${row.last_name || ''}`.trim(), email: row.email }]);
     setResetOpen(true);
   };
 
   const openResetBulk = () => {
+    setResetResult(null);
     const targets = rows.filter((r) => selected.has(r.employee_id)).map((r) => ({
       employee_id: r.employee_id,
       name: `${r.first_name || ''} ${r.last_name || ''}`.trim(),
@@ -299,44 +302,62 @@ export default function MasterDirectory() {
 
   const submitReset = async () => {
     if (resetTargets.length === 0) return;
+    const isSingle = resetTargets.length === 1;
     setResetting(true);
     try {
       const res = await fetch(`${API}/api/employees/reset-passwords`, {
         method: 'POST',
         headers: jheaders(),
-        body: JSON.stringify({ employee_ids: resetTargets.map((t) => t.employee_id) }),
+        body: JSON.stringify({
+          employee_ids: resetTargets.map((t) => t.employee_id),
+          inline: isSingle, // single → JSON, bulk → Excel
+        }),
       });
       if (!res.ok) {
-        // Response is JSON on error, Excel blob on success — read text once, then parse
         const text = await res.text();
         let detail = `Reset failed (HTTP ${res.status})`;
         try { const j = JSON.parse(text); detail = j.detail || detail; } catch { /* non-json */ }
         throw new Error(detail);
       }
-      const resetCount = res.headers.get('x-reset') || '0';
-      const createdCount = res.headers.get('x-created') || '0';
-      const skippedNoEmail = res.headers.get('x-skipped-no-email') || '0';
-      const errCount = res.headers.get('x-errors') || '0';
-      const blob = await res.blob();
-      const dl = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = dl;
-      a.download = `password_reset_${new Date().toISOString().slice(0, 10)}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.URL.revokeObjectURL(dl);
-      toast.success(
-        `Passwords ready — ${resetCount} reset, ${createdCount} newly created, ${skippedNoEmail} skipped (no email), ${errCount} error(s)`
-      );
-      setResetOpen(false);
-      setResetTargets([]);
-      setSelected(new Set());
+
+      if (isSingle) {
+        // JSON response — display the password inline for HR to copy
+        const data = await res.json();
+        setResetResult(data);
+        toast.success('Password reset — copy the new credentials below');
+      } else {
+        // Excel blob — download
+        const resetCount = res.headers.get('x-reset') || '0';
+        const createdCount = res.headers.get('x-created') || '0';
+        const skippedNoEmail = res.headers.get('x-skipped-no-email') || '0';
+        const errCount = res.headers.get('x-errors') || '0';
+        const blob = await res.blob();
+        const dl = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = dl;
+        a.download = `password_reset_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(dl);
+        toast.success(
+          `Passwords ready — ${resetCount} reset, ${createdCount} newly created, ${skippedNoEmail} skipped (no email), ${errCount} error(s)`
+        );
+        setResetOpen(false);
+        setResetTargets([]);
+        setSelected(new Set());
+      }
     } catch (e) {
       toast.error(e.message || 'Password reset failed');
     } finally {
       setResetting(false);
     }
+  };
+
+  const copyResetCred = (cred) => {
+    const txt = `Login URL: ${window.location.origin}/login\nEmail: ${cred.email}\nPassword: ${cred.password}`;
+    navigator.clipboard?.writeText(txt);
+    toast.success('Credentials copied to clipboard');
   };
 
   const stats = useMemo(() => {
@@ -852,59 +873,101 @@ export default function MasterDirectory() {
         </DialogContent>
       </Dialog>
 
-      {/* Password Reset dialog — handles both single and bulk */}
-      <Dialog open={resetOpen} onOpenChange={(o) => { if (!o && !resetting) { setResetOpen(false); setResetTargets([]); } }}>
+      {/* Password Reset dialog — handles both single (inline JSON) and bulk (Excel download) */}
+      <Dialog open={resetOpen} onOpenChange={(o) => { if (!o && !resetting) { setResetOpen(false); setResetTargets([]); setResetResult(null); } }}>
         <DialogContent className="max-w-lg" data-testid="md-reset-pwd-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-amber-800">
               <KeyRound className="h-5 w-5" />
-              Reset Password{resetTargets.length > 1 ? `s (${resetTargets.length} employees)` : ''}
+              {resetResult ? 'New Credentials' : `Reset Password${resetTargets.length > 1 ? `s (${resetTargets.length} employees)` : ''}`}
             </DialogTitle>
-            <DialogDescription>
-              A strong 10-character password will be generated for {resetTargets.length === 1 ? 'this employee' : 'each selected employee'}.
-              The affected user{resetTargets.length > 1 ? 's' : ''} will be flagged to change password on next login.
-              You&apos;ll receive an Excel file with the new credentials to distribute.
-            </DialogDescription>
+            {!resetResult && (
+              <DialogDescription>
+                A strong 10-character password will be generated for {resetTargets.length === 1 ? 'this employee' : 'each selected employee'}.
+                The affected user{resetTargets.length > 1 ? 's' : ''} will be flagged to change password on next login.
+                {resetTargets.length === 1
+                  ? " You'll see the new password on this screen with a Copy button."
+                  : " You'll receive an Excel file with all new credentials."}
+              </DialogDescription>
+            )}
           </DialogHeader>
-          <div className="space-y-2 text-sm">
-            <div className="bg-amber-50 border border-amber-200 rounded p-3 text-amber-900 flex items-start gap-2">
-              <ShieldAlert className="h-4 w-4 mt-0.5 flex-shrink-0" />
-              <div>
-                <strong>This overwrites existing passwords.</strong> Only proceed if you intend to reset.
-                The affected user{resetTargets.length > 1 ? 's' : ''} will not be able to login with their old password.
+
+          {resetResult ? (
+            // Inline result view (single reset only)
+            <div className="space-y-3">
+              <div className="bg-emerald-50 border border-emerald-200 rounded p-3 text-emerald-900 text-sm">
+                Password reset successful. Share the credentials below with the employee — this password is shown <strong>only once</strong>.
               </div>
+              {(resetResult.credentials || []).map((cred) => (
+                <div key={cred.employee_id} className="border rounded-md p-3 space-y-2 bg-slate-50 dark:bg-slate-900" data-testid={`md-reset-result-${cred.employee_id}`}>
+                  <div className="grid grid-cols-3 gap-2 text-sm">
+                    <div className="text-slate-500">Name</div>
+                    <div className="col-span-2 font-medium">{cred.name || cred.employee_id}</div>
+                    <div className="text-slate-500">Email (Username)</div>
+                    <div className="col-span-2 font-mono text-xs select-all break-all">{cred.email}</div>
+                    <div className="text-slate-500">Password</div>
+                    <div className="col-span-2 font-mono select-all font-bold text-base tracking-wide" data-testid={`md-reset-result-password-${cred.employee_id}`}>{cred.password}</div>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => copyResetCred(cred)} className="w-full" data-testid={`md-reset-copy-${cred.employee_id}`}>
+                    <Copy className="h-3.5 w-3.5 mr-1.5" /> Copy Login + Email + Password
+                  </Button>
+                </div>
+              ))}
+              {resetResult.errors && resetResult.errors.length > 0 && (
+                <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2">
+                  {resetResult.errors.length} error(s): {resetResult.errors.map((e) => e.error).join(', ')}
+                </div>
+              )}
+              <DialogFooter>
+                <Button onClick={() => { setResetOpen(false); setResetTargets([]); setResetResult(null); }} className="bg-slate-700 hover:bg-slate-800 text-white" data-testid="md-reset-done">
+                  Done
+                </Button>
+              </DialogFooter>
             </div>
-            <div className="max-h-40 overflow-y-auto border rounded">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="text-xs">Name</TableHead>
-                    <TableHead className="text-xs">Email</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {resetTargets.map((t) => (
-                    <TableRow key={t.employee_id}>
-                      <TableCell className="text-xs py-1.5">{t.name || t.employee_id}</TableCell>
-                      <TableCell className="text-xs py-1.5">{t.email || <span className="text-red-500">(no email — will be skipped)</span>}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => { setResetOpen(false); setResetTargets([]); }} disabled={resetting}>Cancel</Button>
-            <Button
-              onClick={submitReset}
-              disabled={resetting || resetTargets.length === 0}
-              className="bg-amber-600 hover:bg-amber-700 text-white"
-              data-testid="md-reset-pwd-confirm"
-            >
-              {resetting ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <KeyRound className="h-4 w-4 mr-1" />}
-              Reset &amp; Download Excel
-            </Button>
-          </DialogFooter>
+          ) : (
+            // Pre-confirm view (list targets + confirm button)
+            <>
+              <div className="space-y-2 text-sm">
+                <div className="bg-amber-50 border border-amber-200 rounded p-3 text-amber-900 flex items-start gap-2">
+                  <ShieldAlert className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                  <div>
+                    <strong>This overwrites existing passwords.</strong> Only proceed if you intend to reset.
+                    The affected user{resetTargets.length > 1 ? 's' : ''} will not be able to login with their old password.
+                  </div>
+                </div>
+                <div className="max-h-40 overflow-y-auto border rounded">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="text-xs">Name</TableHead>
+                        <TableHead className="text-xs">Email</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {resetTargets.map((t) => (
+                        <TableRow key={t.employee_id}>
+                          <TableCell className="text-xs py-1.5">{t.name || t.employee_id}</TableCell>
+                          <TableCell className="text-xs py-1.5">{t.email || <span className="text-red-500">(no email — will be skipped)</span>}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="ghost" onClick={() => { setResetOpen(false); setResetTargets([]); }} disabled={resetting}>Cancel</Button>
+                <Button
+                  onClick={submitReset}
+                  disabled={resetting || resetTargets.length === 0}
+                  className="bg-amber-600 hover:bg-amber-700 text-white"
+                  data-testid="md-reset-pwd-confirm"
+                >
+                  {resetting ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <KeyRound className="h-4 w-4 mr-1" />}
+                  {resetTargets.length === 1 ? 'Reset Password' : 'Reset & Download Excel'}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </div>

@@ -638,6 +638,7 @@ async def bulk_generate_credentials(
 
 class ResetPasswordsRequest(BaseModel):
     employee_ids: List[str]
+    inline: bool = False  # if True → return JSON payload with plaintext passwords instead of an Excel file
 
 
 @router.post("/employees/reset-passwords")
@@ -646,9 +647,12 @@ async def reset_passwords(
     current_user: dict = Depends(require_permission("employees.add")),
 ):
     """Reset (or create) login credentials for a specific set of employees.
-    Always overwrites the existing password. Returns an Excel file with the new
-    credentials so HR can distribute them. Works for a single employee_id (as a
+    Always overwrites the existing password. Works for a single employee_id (as a
     one-item list) or many — same code path.
+
+    - `inline=false` (default): returns an Excel file to distribute
+    - `inline=true`: returns JSON with the plaintext passwords so the UI can
+      display them + provide a Copy button (used for the single-employee flow)
 
     Scope: each employee_id is enforced against the caller's entity subtree via
     `_assert_employee_in_scope`. Any employee outside scope short-circuits with 403.
@@ -762,6 +766,31 @@ async def reset_passwords(
             ),
         )
 
+    await log_audit(
+        current_user, "reset_passwords", "employee", None,
+        f"Reset passwords for {reset} users + {created} newly-created "
+        f"({skipped_no_email} skipped no-email, {len(errors)} errors)",
+    )
+
+    # Inline JSON path — return plaintext passwords so the UI can display them
+    if payload.inline:
+        return {
+            "reset": reset,
+            "created": created,
+            "skipped_no_email": skipped_no_email,
+            "errors": errors,
+            "credentials": [
+                {
+                    "employee_id": r["Employee ID"],
+                    "name": r["Name"],
+                    "email": r["Email (Username)"],
+                    "password": r["Password"],
+                    "action": r["Action"],
+                }
+                for r in rows
+            ],
+        }
+
     # Build Excel
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
@@ -784,11 +813,6 @@ async def reset_passwords(
         summary.to_excel(writer, sheet_name="Summary", index=False)
 
     output.seek(0)
-    await log_audit(
-        current_user, "reset_passwords", "employee", None,
-        f"Reset passwords for {reset} users + {created} newly-created "
-        f"({skipped_no_email} skipped no-email, {len(errors)} errors)",
-    )
     filename = f"password_reset_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}.xlsx"
     return StreamingResponse(
         output,
