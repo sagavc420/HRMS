@@ -1,0 +1,35 @@
+{
+  "summary": "Iter66 Department Mapping (bulk-assign) validated end-to-end. Backend endpoint POST /api/departments/bulk-assign works: creates new dept, reassigns employee, elevates user role to hod & mirrors department for /leaves scope. Role guards + institute-admin scope + edge cases (duplicate dept, unknown employee, empty body) all pass. Frontend page /department-mapping renders with all required data-testids; queueing new dept surfaces amber 'will create' badge, per-row dept reassign flips row to amber and updates Save Changes counter (1 → 2). Cleanup successful — EMP2F99DE90 restored to CSE, user_3ccdbafa1f95 demoted back to employee, TEST_ departments removed.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter66_department_mapping.py",
+    "/app/test_reports/pytest/iter66_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "DepartmentMapping.js is 446 lines — currently manageable but approaching the 700 LOC split threshold; a follow-up refactor into <DepartmentsPanel/> + <EmployeesTable/> hooks would improve maintainability.",
+    "bulk_assign_departments in admin.py uses regex-based dept lookup ($regex ^name$ /i) — case-insensitive lookup is intentional but be aware that name field is not indexed for regex; acceptable at current scale but worth monitoring.",
+    "Frontend header sends both Authorization and Content-Type via a plain object; consider a shared axios/fetch wrapper (many pages redefine `headers()`) to centralize auth + 401 handling."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter66_department_mapping.py"
+  ],
+  "success_rate": {
+    "backend": "100% (5 passed, 1 skipped — role=employee login pw not available)",
+    "frontend": "100% (all testids present, queue+reassign flow works, Save counter updates, empty state renders)"
+  },
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123; Institute Admin inst.admin@sginstitute.in / admin123 (entity_a1b1dc51)",
+  "seed_data_creation": "None persisted. Test transiently created dept 'TEST_Diploma-Testing' + reassigned EMP2F99DE90 + set as HOD, then rolled everything back via fixture teardown.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend pytest for this iteration lives at /app/backend/tests/test_iter66_department_mapping.py and is idempotent (module-scoped cleanup restores EMP2F99DE90's department + user role + deletes test dept). Institute admin (inst.admin@sginstitute.in) has entity_a1b1dc51 (Sanjay Ghodawat Junior College) with 36 active employees — good sandbox. Super admin's auto-selected default entity is 'Sou. Sushila Dhanchand…' which currently has 0 employees, so to exercise the populated UI switch to Sanjay Ghodawat Institute or use institute-admin login.",
+  "rca of the issue": "N/A — no bugs discovered. Feature works as specified. The HOD-scoping fix (mirroring user.role='hod' + user.department=<dept> when bulk-assign sets an HOD) is correctly implemented in /app/backend/routes/admin.py:766-772, which resolves the original 'HODs can't see their department staff' complaint since /leaves reads user.department + user.entity_id."
+}

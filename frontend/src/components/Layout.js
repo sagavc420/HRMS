@@ -81,6 +81,12 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
     baseItems.push({ path: '/leave-policy', label: 'Leave Policy', icon: Shield });
   }
 
+  // Department Mapping — unified employee↔department↔HOD editor
+  if (isRole('super_admin', 'admin', 'hr', 'institute_admin', 'branch_admin')
+      || has('employees.edit') || has('departments.manage')) {
+    baseItems.push({ path: '/department-mapping', label: 'Department Mapping', icon: Building2 });
+  }
+
   // Recruitment
   if (isRole('super_admin', 'admin', 'hr', 'hod', 'principal') || has('recruitment.view')) {
     baseItems.push({ path: '/recruitment', label: 'Recruitment', icon: UserPlus });

@@ -23,6 +23,7 @@ import Institutes from './pages/Institutes';
 import Documents from './pages/Documents';
 import Notices from './pages/Notices';
 import LeavePolicy from './pages/LeavePolicy';
+import DepartmentMapping from './pages/DepartmentMapping';
 import Recruitment from './pages/Recruitment';
 import Onboarding from './pages/Onboarding';
 import PublicApplication from './pages/PublicApplication';
@@ -86,6 +87,7 @@ function AppRouter() {
           <Route path="/institutes" element={<Institutes />} />
           <Route path="/approval-hierarchy" element={<ApprovalHierarchy />} />
           <Route path="/leave-policy" element={<LeavePolicy />} />
+          <Route path="/department-mapping" element={<DepartmentMapping />} />
           <Route path="/recruitment" element={<Recruitment />} />
           <Route path="/data-integrity" element={<RoleGuard roles={['super_admin','admin','hr']}><DataIntegrity /></RoleGuard>} />
           <Route path="/learning-development" element={<LearningDevelopment />} />

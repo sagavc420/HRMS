@@ -12,6 +12,7 @@ from auth import get_current_user, require_permission, check_permission, hash_pa
 from config import *
 from models import *
 from helpers.audit import log_audit
+from helpers.entity_tree import get_descendant_entity_ids
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -626,6 +627,164 @@ async def cleanup_unused_departments(entity_id: Optional[str] = None, current_us
     await log_audit(current_user, "cleanup_departments", "department", "BULK",
                     f"Deleted {deleted} unused departments, kept {kept}")
     return {"deleted": deleted, "kept": kept}
+
+
+@router.post("/departments/bulk-assign")
+async def bulk_assign_departments(request: Request, current_user: dict = Depends(get_current_user)):
+    """One-shot department + HOD mapping.
+
+    Body:
+      {
+        "entity_id": "entity_xxx",            # optional; defaults to caller's scope
+        "new_departments": [                  # optional — create new depts on the fly
+          {"name": "Diploma-Mech", "code": "DME"}
+        ],
+        "employee_assignments": [             # employee_id -> department (name)
+          {"employee_id": "EMP123", "department": "CSE"}
+        ],
+        "hod_assignments": [                  # department -> HOD (employee_id)
+          {"department": "CSE", "hod_employee_id": "EMP999"}
+        ]
+      }
+
+    Returns per-item results so the UI can highlight failures.
+
+    Access: super_admin / admin / hr / institute_admin / branch_admin only.
+    """
+    role = (current_user.get("role") or "").lower()
+    if role not in ("super_admin", "admin", "hr", "institute_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can bulk-assign departments")
+
+    body = await request.json()
+    entity_id = body.get("entity_id") or current_user.get("entity_id")
+    if not entity_id and role != "super_admin":
+        raise HTTPException(status_code=400, detail="entity_id required")
+
+    results = {
+        "new_departments": [],
+        "employee_assignments": [],
+        "hod_assignments": [],
+        "created": 0,
+        "assigned": 0,
+        "hods_set": 0,
+        "errors": [],
+    }
+
+    # 1) Create new departments (idempotent — skip if name already exists in entity)
+    for nd in body.get("new_departments", []) or []:
+        try:
+            name = (nd.get("name") or "").strip()
+            code = (nd.get("code") or "").strip().upper() or name[:6].upper().replace(" ", "")
+            target_entity = nd.get("entity_id") or entity_id
+            if not name:
+                continue
+            existing = await db.departments.find_one({
+                "name": {"$regex": f"^{name}$", "$options": "i"},
+                "entity_id": target_entity,
+            })
+            if existing:
+                results["new_departments"].append({"name": name, "created": False, "reason": "already exists"})
+                continue
+            dept = {
+                "department_id": f"dept_{uuid.uuid4().hex[:8]}",
+                "name": name,
+                "code": code,
+                "entity_id": target_entity,
+                "hod_id": None,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_by": current_user.get("user_id"),
+            }
+            await db.departments.insert_one(dept)
+            results["new_departments"].append({"name": name, "code": code, "created": True,
+                                                "department_id": dept["department_id"]})
+            results["created"] += 1
+        except Exception as e:
+            results["errors"].append({"stage": "create_department", "name": nd.get("name"), "error": str(e)})
+
+    # 2) Assign employees to departments
+    for ea in body.get("employee_assignments", []) or []:
+        try:
+            emp_id = ea.get("employee_id")
+            new_dept = (ea.get("department") or "").strip()
+            if not emp_id or not new_dept:
+                continue
+            emp = await db.employees.find_one({"employee_id": emp_id}, {"_id": 0})
+            if not emp:
+                results["errors"].append({"stage": "assign_employee", "employee_id": emp_id, "error": "employee not found"})
+                continue
+
+            # Scope check for non-super-admin
+            if role != "super_admin":
+                allowed = await get_descendant_entity_ids(entity_id)
+                if emp.get("entity_id") not in allowed:
+                    results["errors"].append({"stage": "assign_employee", "employee_id": emp_id, "error": "employee outside your scope"})
+                    continue
+
+            if emp.get("department") == new_dept:
+                results["employee_assignments"].append({"employee_id": emp_id, "department": new_dept, "changed": False})
+                continue
+
+            await db.employees.update_one({"employee_id": emp_id},
+                                          {"$set": {"department": new_dept}})
+            # Mirror to user (if linked) so /leaves HOD filter works
+            if emp.get("user_id"):
+                await db.users.update_one({"user_id": emp["user_id"]},
+                                          {"$set": {"department": new_dept}})
+            results["employee_assignments"].append({
+                "employee_id": emp_id,
+                "employee_name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip(),
+                "department": new_dept,
+                "previous_department": emp.get("department") or "",
+                "changed": True,
+            })
+            results["assigned"] += 1
+        except Exception as e:
+            results["errors"].append({"stage": "assign_employee", "employee_id": ea.get("employee_id"), "error": str(e)})
+
+    # 3) Assign HODs
+    for ha in body.get("hod_assignments", []) or []:
+        try:
+            dept_name = (ha.get("department") or "").strip()
+            hod_emp_id = ha.get("hod_employee_id")
+            if not dept_name or not hod_emp_id:
+                continue
+
+            dept = await db.departments.find_one({
+                "name": {"$regex": f"^{dept_name}$", "$options": "i"},
+                "entity_id": ha.get("entity_id") or entity_id,
+            })
+            if not dept:
+                results["errors"].append({"stage": "assign_hod", "department": dept_name, "error": "department not found"})
+                continue
+
+            hod_emp = await db.employees.find_one({"employee_id": hod_emp_id}, {"_id": 0})
+            if not hod_emp:
+                results["errors"].append({"stage": "assign_hod", "department": dept_name, "error": "HOD employee not found"})
+                continue
+
+            hod_user_id = hod_emp.get("user_id")
+            await db.departments.update_one({"department_id": dept["department_id"]},
+                                             {"$set": {"hod_id": hod_user_id or hod_emp_id}})
+
+            if hod_user_id:
+                # Elevate the user to HOD role and align department
+                await db.users.update_one({"user_id": hod_user_id},
+                                          {"$set": {"role": "hod", "department": dept["name"]}})
+            results["hod_assignments"].append({
+                "department": dept_name,
+                "hod_employee_id": hod_emp_id,
+                "hod_user_id": hod_user_id,
+                "hod_name": f"{hod_emp.get('first_name','')} {hod_emp.get('last_name','')}".strip(),
+            })
+            results["hods_set"] += 1
+        except Exception as e:
+            results["errors"].append({"stage": "assign_hod", "department": ha.get("department"), "error": str(e)})
+
+    await log_audit(current_user, "bulk_assign_departments", "department", "BULK",
+                    f"Bulk mapping: {results['created']} new depts, {results['assigned']} reassigned, "
+                    f"{results['hods_set']} HODs set, {len(results['errors'])} errors")
+    return results
+
 
 
 # ==================== FINANCE MANAGER ACCOUNT SETUP ====================
