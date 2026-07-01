@@ -104,8 +104,8 @@ class ChangePasswordRequest(BaseModel):
 @router.post("/auth/change-password")
 async def change_password(data: ChangePasswordRequest, current_user: dict = Depends(get_current_user)):
     """Change password for the logged-in user."""
-    if len(data.new_password) < 4:
-        raise HTTPException(status_code=400, detail="New password must be at least 4 characters")
+    if len(data.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
     user = await db.users.find_one({"user_id": current_user["user_id"]}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -370,9 +370,6 @@ async def forgot_password(request: Request):
     if not user:
         return generic_response
 
-    # Persist the canonical stored email so reset-password can find the exact row
-    stored_email = user.get("email", email)
-
     import random
     otp = str(random.randint(100000, 999999))
     expires = datetime.now(timezone.utc) + timedelta(minutes=10)
@@ -380,7 +377,6 @@ async def forgot_password(request: Request):
     await db.password_resets.delete_many({"email": email})
     await db.password_resets.insert_one({
         "email": email,
-        "stored_email": stored_email,
         "otp": otp,
         "expires_at": expires.isoformat(),
         "used": False,
