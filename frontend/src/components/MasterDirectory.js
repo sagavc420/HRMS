@@ -15,7 +15,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
 import {
-  Users, RefreshCw, Pencil, Trash2, Search, Loader2, Filter, ShieldAlert, Building2, UserPlus, Copy
+  Users, RefreshCw, Pencil, Trash2, Search, Loader2, Filter, ShieldAlert, Building2, UserPlus, Copy, KeyRound
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API } from '../lib/apiBase';
@@ -78,6 +78,12 @@ export default function MasterDirectory() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleteHard, setBulkDeleteHard] = useState(false);
   const [bulkDeleteHistory, setBulkDeleteHistory] = useState(false);
+
+  // Password reset (works for both single and bulk — the confirm dialog just
+  // hangs onto the target employee_ids for the caller to confirm before firing).
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetTargets, setResetTargets] = useState([]); // [{employee_id, name, email}]
+  const [resetting, setResetting] = useState(false);
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -275,6 +281,64 @@ export default function MasterDirectory() {
     }
   };
 
+  const openResetSingle = (row) => {
+    setResetTargets([{ employee_id: row.employee_id, name: `${row.first_name || ''} ${row.last_name || ''}`.trim(), email: row.email }]);
+    setResetOpen(true);
+  };
+
+  const openResetBulk = () => {
+    const targets = rows.filter((r) => selected.has(r.employee_id)).map((r) => ({
+      employee_id: r.employee_id,
+      name: `${r.first_name || ''} ${r.last_name || ''}`.trim(),
+      email: r.email,
+    }));
+    if (targets.length === 0) { toast.error('Select rows first'); return; }
+    setResetTargets(targets);
+    setResetOpen(true);
+  };
+
+  const submitReset = async () => {
+    if (resetTargets.length === 0) return;
+    setResetting(true);
+    try {
+      const res = await fetch(`${API}/api/employees/reset-passwords`, {
+        method: 'POST',
+        headers: jheaders(),
+        body: JSON.stringify({ employee_ids: resetTargets.map((t) => t.employee_id) }),
+      });
+      if (!res.ok) {
+        // Response is JSON on error, Excel blob on success — read text once, then parse
+        const text = await res.text();
+        let detail = `Reset failed (HTTP ${res.status})`;
+        try { const j = JSON.parse(text); detail = j.detail || detail; } catch { /* non-json */ }
+        throw new Error(detail);
+      }
+      const resetCount = res.headers.get('x-reset') || '0';
+      const createdCount = res.headers.get('x-created') || '0';
+      const skippedNoEmail = res.headers.get('x-skipped-no-email') || '0';
+      const errCount = res.headers.get('x-errors') || '0';
+      const blob = await res.blob();
+      const dl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dl;
+      a.download = `password_reset_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(dl);
+      toast.success(
+        `Passwords ready — ${resetCount} reset, ${createdCount} newly created, ${skippedNoEmail} skipped (no email), ${errCount} error(s)`
+      );
+      setResetOpen(false);
+      setResetTargets([]);
+      setSelected(new Set());
+    } catch (e) {
+      toast.error(e.message || 'Password reset failed');
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const stats = useMemo(() => {
     const total = rows.length;
     const active = rows.filter((r) => r.is_active).length;
@@ -394,6 +458,9 @@ export default function MasterDirectory() {
               <Button size="sm" variant="outline" onClick={() => setBulkOpen(true)} data-testid="md-bulk-edit-btn">
                 <Pencil className="h-3 w-3 mr-1" /> Bulk Edit
               </Button>
+              <Button size="sm" variant="outline" className="text-amber-700 border-amber-300 hover:bg-amber-50" onClick={openResetBulk} data-testid="md-bulk-reset-pwd-btn">
+                <KeyRound className="h-3 w-3 mr-1" /> Reset Password
+              </Button>
               <Button size="sm" variant="outline" className="text-red-700 border-red-300" onClick={() => setBulkDeleteOpen(true)} data-testid="md-bulk-delete-btn">
                 <Trash2 className="h-3 w-3 mr-1" /> Bulk Delete
               </Button>
@@ -441,10 +508,13 @@ export default function MasterDirectory() {
                       {r.is_active ? <Badge className="bg-emerald-100 text-emerald-800 text-xs">Active</Badge> : <Badge className="bg-slate-200 text-slate-700 text-xs">Inactive</Badge>}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button size="sm" variant="ghost" onClick={() => openEdit(r)} data-testid={`md-edit-${r.employee_id}`}>
+                      <Button size="sm" variant="ghost" onClick={() => openEdit(r)} data-testid={`md-edit-${r.employee_id}`} title="Edit employee">
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
-                      <Button size="sm" variant="ghost" className="text-red-600" onClick={() => { setDeleteRow(r); setDeleteHard(false); setDeleteHistory(false); }} data-testid={`md-delete-${r.employee_id}`}>
+                      <Button size="sm" variant="ghost" className="text-amber-700" onClick={() => openResetSingle(r)} data-testid={`md-reset-pwd-${r.employee_id}`} title="Reset password">
+                        <KeyRound className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button size="sm" variant="ghost" className="text-red-600" onClick={() => { setDeleteRow(r); setDeleteHard(false); setDeleteHistory(false); }} data-testid={`md-delete-${r.employee_id}`} title="Delete employee">
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </TableCell>
@@ -777,6 +847,62 @@ export default function MasterDirectory() {
             <Button variant="destructive" onClick={submitBulkDelete} disabled={deleting} data-testid="md-bulk-delete-confirm">
               {deleting ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Trash2 className="h-4 w-4 mr-1" />}
               {bulkDeleteHard ? 'Delete all' : 'Deactivate all'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Password Reset dialog — handles both single and bulk */}
+      <Dialog open={resetOpen} onOpenChange={(o) => { if (!o && !resetting) { setResetOpen(false); setResetTargets([]); } }}>
+        <DialogContent className="max-w-lg" data-testid="md-reset-pwd-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-800">
+              <KeyRound className="h-5 w-5" />
+              Reset Password{resetTargets.length > 1 ? `s (${resetTargets.length} employees)` : ''}
+            </DialogTitle>
+            <DialogDescription>
+              A strong 10-character password will be generated for {resetTargets.length === 1 ? 'this employee' : 'each selected employee'}.
+              The affected user{resetTargets.length > 1 ? 's' : ''} will be flagged to change password on next login.
+              You&apos;ll receive an Excel file with the new credentials to distribute.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 text-sm">
+            <div className="bg-amber-50 border border-amber-200 rounded p-3 text-amber-900 flex items-start gap-2">
+              <ShieldAlert className="h-4 w-4 mt-0.5 flex-shrink-0" />
+              <div>
+                <strong>This overwrites existing passwords.</strong> Only proceed if you intend to reset.
+                The affected user{resetTargets.length > 1 ? 's' : ''} will not be able to login with their old password.
+              </div>
+            </div>
+            <div className="max-h-40 overflow-y-auto border rounded">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="text-xs">Name</TableHead>
+                    <TableHead className="text-xs">Email</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {resetTargets.map((t) => (
+                    <TableRow key={t.employee_id}>
+                      <TableCell className="text-xs py-1.5">{t.name || t.employee_id}</TableCell>
+                      <TableCell className="text-xs py-1.5">{t.email || <span className="text-red-500">(no email — will be skipped)</span>}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => { setResetOpen(false); setResetTargets([]); }} disabled={resetting}>Cancel</Button>
+            <Button
+              onClick={submitReset}
+              disabled={resetting || resetTargets.length === 0}
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+              data-testid="md-reset-pwd-confirm"
+            >
+              {resetting ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <KeyRound className="h-4 w-4 mr-1" />}
+              Reset &amp; Download Excel
             </Button>
           </DialogFooter>
         </DialogContent>

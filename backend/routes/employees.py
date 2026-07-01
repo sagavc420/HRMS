@@ -636,6 +636,173 @@ async def bulk_generate_credentials(
     )
 
 
+class ResetPasswordsRequest(BaseModel):
+    employee_ids: List[str]
+
+
+@router.post("/employees/reset-passwords")
+async def reset_passwords(
+    payload: ResetPasswordsRequest,
+    current_user: dict = Depends(require_permission("employees.add")),
+):
+    """Reset (or create) login credentials for a specific set of employees.
+    Always overwrites the existing password. Returns an Excel file with the new
+    credentials so HR can distribute them. Works for a single employee_id (as a
+    one-item list) or many — same code path.
+
+    Scope: each employee_id is enforced against the caller's entity subtree via
+    `_assert_employee_in_scope`. Any employee outside scope short-circuits with 403.
+    """
+    import secrets
+    import string
+    import re as _re
+
+    role = (current_user.get("role") or "").lower()
+    if role not in ("super_admin", "admin", "hr", "institute_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can reset passwords")
+
+    if not payload.employee_ids:
+        raise HTTPException(status_code=400, detail="At least one employee_id is required.")
+
+    # Enforce scope for each requested employee
+    for eid in payload.employee_ids:
+        await _assert_employee_in_scope(current_user, eid)
+
+    employees = await db.employees.find(
+        {"employee_id": {"$in": payload.employee_ids}}, {"_id": 0}
+    ).to_list(len(payload.employee_ids) + 10)
+    if not employees:
+        raise HTTPException(status_code=404, detail="No matching employees found.")
+
+    alphabet = string.ascii_letters + string.digits + "@#$%"
+    rows = []
+    reset = 0
+    created = 0
+    skipped_no_email = 0
+    errors = []
+
+    for emp in employees:
+        login_email = (emp.get("email") or "").strip().lower()
+        if not login_email:
+            skipped_no_email += 1
+            continue
+        try:
+            new_password = ''.join(secrets.choice(alphabet) for _ in range(10))
+            # Case-insensitive user lookup so mixed-case stored emails still resolve
+            existing_user = await db.users.find_one(
+                {"email": {"$regex": f"^{_re.escape(login_email)}$", "$options": "i"}},
+                {"_id": 0}
+            )
+            action_label = "Password reset"
+            if existing_user:
+                update_result = await db.users.update_one(
+                    {"user_id": existing_user["user_id"]},
+                    {"$set": {
+                        "password_hash": hash_password(new_password),
+                        "must_change_password": True,
+                        "is_active": True,
+                        "is_approved": True,
+                        "approval_status": "approved",
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }},
+                )
+                if update_result.matched_count == 0:
+                    errors.append({"employee_id": emp.get("employee_id"), "email": login_email, "error": "user update no-op"})
+                    continue
+                # Backfill dangling employees.user_id if missing
+                if not emp.get("user_id"):
+                    await db.employees.update_one(
+                        {"employee_id": emp["employee_id"]},
+                        {"$set": {"user_id": existing_user["user_id"]}},
+                    )
+                reset += 1
+            else:
+                new_user_id = f"user_{uuid.uuid4().hex[:12]}"
+                await db.users.insert_one({
+                    "user_id": new_user_id,
+                    "email": login_email,
+                    "name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip(),
+                    "role": "employee",
+                    "entity_id": emp.get("entity_id", ""),
+                    "department": emp.get("department", ""),
+                    "password_hash": hash_password(new_password),
+                    "is_active": True,
+                    "is_approved": True,
+                    "approval_status": "approved",
+                    "must_change_password": True,
+                    "custom_permissions": [],
+                    "revoked_permissions": [],
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                })
+                await db.employees.update_one(
+                    {"employee_id": emp["employee_id"]},
+                    {"$set": {"user_id": new_user_id}},
+                )
+                action_label = "User created"
+                created += 1
+
+            rows.append({
+                "Employee ID": emp["employee_id"],
+                "Name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip(),
+                "Department": emp.get("department", ""),
+                "Designation": emp.get("designation", ""),
+                "Email (Username)": login_email,
+                "Password": new_password,
+                "Action": action_label,
+            })
+        except Exception as e:
+            errors.append({"employee_id": emp.get("employee_id"), "email": login_email, "error": str(e)})
+
+    if not rows:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"No passwords reset. Reset={reset}, Created={created}, "
+                f"Skipped (no email)={skipped_no_email}, Errors={len(errors)}."
+            ),
+        )
+
+    # Build Excel
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        df = pd.DataFrame(rows)
+        df.to_excel(writer, sheet_name="Credentials", index=False)
+        ws = writer.book["Credentials"]
+        for col_idx, col_name in enumerate(df.columns, start=1):
+            max_len = max(len(str(col_name)), df[col_name].astype(str).str.len().max() if not df.empty else 0)
+            ws.column_dimensions[ws.cell(row=1, column=col_idx).column_letter].width = min(40, max_len + 2)
+
+        summary = pd.DataFrame([
+            {"Metric": "Passwords Reset", "Count": reset},
+            {"Metric": "Users Created", "Count": created},
+            {"Metric": "Skipped (no email)", "Count": skipped_no_email},
+            {"Metric": "Errors", "Count": len(errors)},
+            {"Metric": "Requested Count", "Count": len(payload.employee_ids)},
+            {"Metric": "Generated By", "Count": current_user.get("email") or current_user.get("user_id")},
+            {"Metric": "Generated At", "Count": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")},
+        ])
+        summary.to_excel(writer, sheet_name="Summary", index=False)
+
+    output.seek(0)
+    await log_audit(
+        current_user, "reset_passwords", "employee", None,
+        f"Reset passwords for {reset} users + {created} newly-created "
+        f"({skipped_no_email} skipped no-email, {len(errors)} errors)",
+    )
+    filename = f"password_reset_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Reset": str(reset),
+            "X-Created": str(created),
+            "X-Skipped-No-Email": str(skipped_no_email),
+            "X-Errors": str(len(errors)),
+        },
+    )
+
+
 @router.post("/employees/bulk-upload")
 async def bulk_upload_employees(
     file: UploadFile = File(...),

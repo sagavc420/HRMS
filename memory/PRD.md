@@ -525,6 +525,12 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
   - Bulk-generate with existing user + dangling employee → password preserved, link backfilled, `X-Skipped-Existing=1`, `X-Reset=0` → PASS
   - Newly created user's bulk-generated password logs in successfully → PASS
 
+### Iteration 50 (Feb 2026) — Password Reset moved to Directory tab (per-row + bulk)
+- **Backend** `POST /api/employees/reset-passwords` new endpoint. Accepts `{employee_ids: [...]}`, always resets (or creates if user missing), returns an Excel file with new credentials. Enforces `_assert_employee_in_scope` per employee. Response headers: `X-Reset`, `X-Created`, `X-Skipped-No-Email`, `X-Errors`.
+- **Frontend** `MasterDirectory.js` — added per-row key icon (`data-testid="md-reset-pwd-{emp_id}"`) and a bulk "Reset Password" button (`data-testid="md-bulk-reset-pwd-btn"`) in the selection bar. Both open a shared confirmation dialog listing target employees before triggering the reset. Downloads Excel + shows summary toast.
+- **Frontend** `Employees.js` — removed the old "Generate UID/Password" button and its confirm/prompt flow entirely. Password ops now live only in Admin Panel → Directory.
+- **Verification**: curl round-trip: single reset (1 employee) + bulk reset (2 employees) → HTTP 200 with correct `X-Reset` counts; old passwords rejected on next login; new passwords work with `must_change_password=true`. Frontend smoke: 68 per-row reset buttons rendered, bulk dialog opens with target list, Employees page shows only Bulk Upload + Add Employee.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
