@@ -17,7 +17,6 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
-import { LeaveTypeManagement } from '../components/LeaveTypeManagement';
 import {
   FileText, Plus, Search, Filter, CheckCircle, XCircle,
   Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2
@@ -85,6 +84,7 @@ export default function Leaves() {
   const [myProfile, setMyProfile] = useState(null);
   const [myAllowedTypes, setMyAllowedTypes] = useState(null); // null = all allowed; array = filtered
   const [employeePolicyMap, setEmployeePolicyMap] = useState({}); // employee_id -> allowed_types[]
+  const [balanceMap, setBalanceMap] = useState({}); // employee_id -> {leaveType: {balance, total, used}}
   const [LEAVE_TYPES, setLeaveTypes] = useState(DEFAULT_LEAVE_TYPES);
 
   // Dynamic leave types from /api/leaves/types — built-ins + global + entity-scoped customs
@@ -108,6 +108,17 @@ export default function Leaves() {
     };
     load();
   }, []);
+
+  /** Return "5 left" or "" for a given employee + type. */
+  const balanceLabelFor = (employee_id, type) => {
+    if (!employee_id || !type) return '';
+    const emap = balanceMap[employee_id];
+    if (!emap) return '';
+    const b = emap[type];
+    if (!b) return '';
+    const remaining = (b.balance !== undefined ? b.balance : (b.total || 0) - (b.used || 0));
+    return `${remaining} left`;
+  };
 
   const isEmployee = user?.role === 'employee';
   const canEdit = ['super_admin', 'admin', 'hr'].includes(user?.role);
@@ -194,6 +205,10 @@ export default function Leaves() {
               const balances = await balRes.json();
               const types = Array.from(new Set(balances.map(b => b.leave_type)));
               if (types.length > 0) setMyAllowedTypes(types);
+              // Populate balance map for the balance-next-to-type dropdown label
+              const emap = {};
+              balances.forEach(b => { emap[b.leave_type] = b; });
+              setBalanceMap(prev => ({ ...prev, [profile.employee_id]: emap }));
             }
           } catch {}
         }
@@ -213,6 +228,9 @@ export default function Leaves() {
         const balances = await res.json();
         const types = Array.from(new Set(balances.map(b => b.leave_type)));
         setEmployeePolicyMap(prev => ({ ...prev, [employee_id]: types }));
+        const emap = {};
+        balances.forEach(b => { emap[b.leave_type] = b; });
+        setBalanceMap(prev => ({ ...prev, [employee_id]: emap }));
       }
     } catch {}
   };
@@ -567,11 +585,29 @@ export default function Leaves() {
                     <SelectValue placeholder="Select leave type" />
                   </SelectTrigger>
                   <SelectContent>
-                    {visibleLeaveTypes.map(type => (
-                      <SelectItem key={type} value={type}>{type}</SelectItem>
-                    ))}
+                    {visibleLeaveTypes.map(type => {
+                      const label = balanceLabelFor(activeApplicantId, type);
+                      return (
+                        <SelectItem key={type} value={type} data-testid={`leave-type-option-${type.replace(/\s+/g, '-')}`}>
+                          <span className="flex items-center justify-between w-full gap-3">
+                            <span>{type}</span>
+                            {label && (
+                              <span className="text-[11px] font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded" data-testid="leave-type-balance">
+                                {label}
+                              </span>
+                            )}
+                          </span>
+                        </SelectItem>
+                      );
+                    })}
                   </SelectContent>
                 </Select>
+                {/* Show summary of remaining balance for the chosen type below the selector */}
+                {formData.leave_type && balanceLabelFor(activeApplicantId, formData.leave_type) && (
+                  <p className="text-xs text-emerald-700" data-testid="selected-type-balance">
+                    Balance for <strong>{formData.leave_type}</strong>: {balanceLabelFor(activeApplicantId, formData.leave_type)}
+                  </p>
+                )}
                 {visibleLeaveTypes.length < LEAVE_TYPES.length && (
                   <p className="text-[11px] text-slate-400">Only leave types in this employee&apos;s policy are shown.</p>
                 )}
@@ -710,7 +746,7 @@ export default function Leaves() {
 
       {/* Tabs for different views */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className={`grid w-full ${isEmployee ? 'grid-cols-1' : canEdit ? 'grid-cols-4' : 'grid-cols-3'} mb-4`}>
+        <TabsList className={`grid w-full ${isEmployee ? 'grid-cols-1' : 'grid-cols-3'} mb-4`}>
           <TabsTrigger value="all" data-testid="tab-all-leaves">
             {isEmployee ? 'My Leave Requests' : 'All Leave Requests'}
           </TabsTrigger>
@@ -722,11 +758,6 @@ export default function Leaves() {
           {!isEmployee && (
             <TabsTrigger value="analytics" data-testid="tab-leave-analytics">
               Reports & Analytics
-            </TabsTrigger>
-          )}
-          {canEdit && (
-            <TabsTrigger value="types" data-testid="tab-leave-types">
-              Leave Types
             </TabsTrigger>
           )}
         </TabsList>
@@ -1180,12 +1211,6 @@ export default function Leaves() {
             </CardContent>
           </Card>
         </TabsContent>
-        )}
-
-        {canEdit && (
-          <TabsContent value="types">
-            <LeaveTypeManagement entityId={selectedEntity?.entity_id} currentUser={user} />
-          </TabsContent>
         )}
       </Tabs>
 

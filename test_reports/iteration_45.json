@@ -1,0 +1,45 @@
+{
+  "summary": "Iter64 frontend regression: verified removal of Leave Types tab from /leaves and confirmed leave-balance chip renders in Apply Leave dialog (HR flow). LeaveTypeManagement.js file is deleted and no references remain. Backend sanity endpoints (GET /api/leaves/types, /api/me/leave-balance) return 200. Only the employee-role UI flow was not directly exercised because /app/memory/test_credentials.md does not list an employee account and no bulk-generated credentials were persisted; however, the same balance-chip code path is exercised in the HR flow (balanceMap populated via /api/leaves/balance/{employee_id}) and confirmed working.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/test_reports/leaves_dialog_admin.png",
+    "/app/test_reports/leaves_type_dropdown_admin.png",
+    "/app/test_reports/leaves_lt_dropdown_hr.png"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Leaves.js is now ~1290 lines – exceeds the 700-line guideline. Consider splitting the ApplyLeave dialog, Approvals tab, All-Leaves table, and Analytics tab into separate components for maintainability.",
+    "The static status-filter Select maps 'pending_l2 => Pending Principal' and 'pending_l3 => Pending HR', but STATUS_CONFIG (source of truth used in badges) says 'pending_l2 => Pending HR' and 'pending_l3 => Pending Principal'. Same inconsistency exists in the Edit-Leave and Bulk-Update selects. Not related to Iter64 but worth fixing – it will mislead HR users when filtering/editing.",
+    "activeTab default is 'all'; no orphan 'types' state was found. Clean removal of Leave Types tab."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123 (no entity_id → 0 employees loaded); Institute Admin inst.admin@sginstitute.in / admin123 (entity_a1b1dc51 → 36 employees, used for balance-chip verification).",
+  "seed_data_creation": "None. entity_a1b1dc51 already has 36 employees with populated leave_balances; used AlphaTest User (first entry) which returned Casual Leave 12 left, Earned Leave 12 left, Medical Leave 10 left.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "For Iter64 verification: log in as inst.admin@sginstitute.in / admin123, open /leaves, click Apply Leave, pick any employee (36 available for entity_a1b1dc51). Balance chips render as '<N> left' next to each SelectItem in the leave-type dropdown (data-testid='leave-type-balance') and 'Balance for <type>: <N> left' appears below (data-testid='selected-type-balance'). Only 3 tabs exist for admins: tab-all-leaves, tab-pending-approvals, tab-leave-analytics. No 'tab-leave-types' should ever be present. If you want an employee-role login, generate one via POST /api/employees + /api/employees/bulk-generate-credentials.",
+  "verified_checklist": {
+    "tab_leave_types_removed": true,
+    "only_three_admin_tabs_present": true,
+    "LeaveTypeManagement.js_file_deleted": true,
+    "no_orphan_import_or_activeTab_types": true,
+    "select-employee_dropdown_loads_employees": "36 for entity_a1b1dc51",
+    "leave-type-balance_chip_rendered_per_option": "3 chips: 12 left / 12 left / 10 left",
+    "selected-type-balance_shown_after_selection": "Balance for Casual Leave: 12 left",
+    "hr_flow_populates_balanceMap_via_/api/leaves/balance/{employee_id}": true,
+    "backend_/api/leaves/types_still_200": true,
+    "backend_/api/me/leave-balance_still_200": true,
+    "leave_policy_page_still_accessible_for_HR_super_admin": "branch_admin sees 'Access Restricted' (expected behaviour); page renders without error",
+    "console_errors_specific_to_this_feature": "None. Unrelated 401/404s exist for notice/notification endpoints across the app.",
+    "employee_role_flow_ui_test": "NOT executed – no employee-role test account in /app/memory/test_credentials.md. Same code path exercised via HR flow."
+  }
+}
