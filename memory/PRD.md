@@ -90,7 +90,20 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 3. **Testing**: 100/100 verified.
 
 ### Iteration 65 (Feb 10, 2026) — Status Label Fix + late-policy migration + Bulk Upload Error UI
-1. **Status filter labels reconciled** — 3 dropdowns (All Leaves filter, Edit dialog, Bulk-Update) were flipped: `pending_l2 → 'Pending Principal'` and `pending_l3 → 'Pending HR'`. Now match STATUS_CONFIG so the badge label = filter label. Also fixed the footer Workflow legend copy (HOD → HR → Principal).
+1. Status filter labels reconciled (`pending_l2='Pending HR'`, `pending_l3='Pending Principal'` across 3 dropdowns).
+2. `late_to_day_ratio` moved to dedicated `entity_payroll_policy` collection (with legacy geofence_configs mirror).
+3. Bulk Upload error UI redesigned — proper table + Download error report CSV.
+4. **Testing**: 9/9 backend + 100% frontend verified (Iter46 report).
+
+### Iteration 66 (Feb 10, 2026) — Unified Department Mapping Module
+1. **NEW page `/department-mapping`** — single-screen workflow for HR/Admin to map every employee to a department AND set HODs. Replaces the piecemeal Departments + Employees editing flow.
+   - Left card: departments list with per-dept HOD picker + "Add a new department" inline form.
+   - Right card: employees table with search, department filter, per-row dept picker (with "+ Create new…" option).
+   - All edits queue locally; single "Save Changes" button submits everything.
+2. **NEW endpoint `POST /api/departments/bulk-assign`** — accepts `new_departments`, `employee_assignments`, `hod_assignments` in one payload. Creates dept if missing, updates employee.department (+mirrors to user.department for /leaves HOD scoping), sets department.hod_id, and elevates the chosen employee's user.role to 'hod'. Returns per-item results so the UI can highlight failures.
+3. **Bug fix (side effect)** — HODs previously couldn't see their department staff because the user record's `role` and `department` weren't being kept in sync with `departments.hod_id`. The bulk-assign path now sets both when the HOD is assigned → /leaves HOD-scoping works. This resolves the original "SGI HODs don't see their team" complaint.
+4. **Navigation** — new sidebar entry "Department Mapping" (Building2 icon) visible to super_admin/admin/hr/institute_admin/branch_admin.
+5. **Testing** — 6/6 backend pytest (`test_iter66_department_mapping.py`) + 100% frontend verified end-to-end (bulk create + reassign + HOD promotion + rollback). Iter47 report. No issues found.
 2. **late_to_day_ratio moved** into dedicated `entity_payroll_policy` collection (`policy_id` / `late_to_day_ratio` / audit fields). `_get_late_mark_policy` reads new collection first with graceful fallback to `geofence_configs` (legacy) and default 3. PUT mirrors to both so downstream readers stay in sync.
 3. **Bulk Upload error UI redesigned**:
    - Backend: Pydantic ValidationErrors formatted as `{field}: {msg}` (max 3 per row), plus friendly hints for common issues (duplicate email, invalid date).
