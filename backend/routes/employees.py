@@ -783,10 +783,30 @@ async def bulk_upload_employees(
                 })
                 
             except Exception as e:
+                # Turn Pydantic ValidationError into a readable per-field message
+                err_msg = str(e)
+                try:
+                    from pydantic import ValidationError
+                    if isinstance(e, ValidationError):
+                        parts = []
+                        for err in e.errors()[:3]:  # First 3 issues per row keep the message compact
+                            loc = ".".join(str(x) for x in err.get("loc", []))
+                            parts.append(f"{loc}: {err.get('msg')}")
+                        err_msg = "; ".join(parts) or err_msg
+                except Exception:
+                    pass
+                # Add a friendly hint for common issues
+                lower = err_msg.lower()
+                if "duplicate key" in lower and "email" in lower:
+                    err_msg = "Email already exists in the system"
+                elif "date_of_joining" in lower and "invalid" in lower:
+                    err_msg = "Invalid date_of_joining — use DD-MM-YYYY or YYYY-MM-DD format"
+                elif "date_of_birth" in lower and "invalid" in lower:
+                    err_msg = "Invalid date_of_birth — use DD-MM-YYYY or YYYY-MM-DD format"
                 results["errors"].append({
                     "row": idx + 2,
                     "email": str(row.get('email', 'N/A')),
-                    "error": str(e)
+                    "error": err_msg,
                 })
         
         await log_audit(current_user, "bulk_upload", "employee", None, f"Bulk uploaded {len(results['success'])} employees, {len(results['errors'])} errors")

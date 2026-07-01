@@ -1,0 +1,41 @@
+{
+  "summary": "Iter65 verification — 3 focused fixes tested end-to-end. (1) Status-filter labels in Leaves.js confirmed consistent with STATUS_CONFIG in all 3 dropdowns (source-verified lines 859-860, 899-900, 1240-1241 = pending_l2→'Pending HR', pending_l3→'Pending Principal') and UI-verified in the All-Leaves status filter which now shows 'Pending HOD / Pending HR / Pending Principal'. (2) Late-mark policy migration works: PUT writes to db.entity_payroll_policy (with policy_id/created_at/updated_at/updated_by) and mirrors to db.geofence_configs; GET reads new collection first with legacy fallback; both bounds (0, 11) return 400 and non-HR returns 401/403; default ratio=3 works when both collections are empty. (3) Bulk-upload error UI is fully wired: results panel + success/error counters + <table> of failed rows + Download error report CSV button — all data-testids present. Backend error formatting confirmed: FAKE_BRANCH returns the friendly 'Branch code X not found in your scope. See the Branches sheet' message with no raw ValidationError stack.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/employees/bulk-upload", "issue": "Pre-existing (NOT iter65 scope): rows with empty required fields (e.g. first_name blank) and invalid dates (e.g. date_of_joining='not-a-date') are silently ACCEPTED instead of being reported as errors. Result: employee created with first_name='nan' and date_of_joining stored as garbage. This is a validation gap in the bulk_upload_employees loop — Pydantic model does not reject empty strings and pandas NaN is coerced. The error-FORMATTING logic (iter65 scope) works correctly for the errors that ARE raised."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/leaves footer 'Leave Approval Workflow' box (Leaves.js lines 1279-1284)", "issues": ["Workflow text says 'HOD (L1) → Principal (L2) → HR (L3) → Approved' and legend says 'Principal: Second approval / HR: Final approval' — but STATUS_CONFIG (and the `approvers` array on lines 490-491, and role permissions on lines 47-51) all say pending_l2 = HR (second) and pending_l3 = Principal (third). The status filter/badges/edit selects are now correct after Iter65, but this footer text still contradicts the actual approval order. Same file, easy fix: swap 'Principal (L2)' ↔ 'HR (L3)' and 'Principal: Second approval' ↔ 'HR: Final approval'."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter65_late_policy_and_bulk_errors.py",
+    "/app/test_reports/pytest/iter65.xml",
+    "/app/test_reports/iter65_leaves_status_filter.png",
+    "/app/test_reports/iter65_bulk_upload_results.png"
+  ],
+  "action_items": [
+    "Fix Leaves.js lines 1279-1284 workflow text: swap 'Principal (L2)' ↔ 'HR (L3)' and 'Principal: Second approval' ↔ 'HR: Final approval' so the footer legend matches STATUS_CONFIG / approvers array / role permissions.",
+    "OPTIONAL follow-up (not iter65 scope): tighten bulk_upload_employees validation to reject empty required fields and invalid dates instead of silently accepting them. Currently rows with blank first_name become 'nan' employees, and unparseable date_of_joining is stored verbatim."
+  ],
+  "critical_code_review_comments": [
+    "Leaves.js is 1290 lines — still exceeds the 700-line guideline; deferred by user for controlled refactor.",
+    "monthly_approval.py PUT /attendance/late-mark-policy correctly upserts new collection AND mirrors legacy — good backward-compat pattern; consider adding a one-time migration script to backfill entity_payroll_policy from existing geofence_configs.late_to_day_ratio rows so the fallback path becomes cold.",
+    "employees.py bulk_upload_employees ValidationError formatting is clean (per-field 'loc: msg', capped at 3 issues per row). Consider extending the friendly-hint list beyond the 3 current cases (duplicate email, invalid DOB/DOJ) to cover the silently-accepted empty-required-field case."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter65_late_policy_and_bulk_errors.py (new)"
+  ],
+  "success_rate": {"backend": "100% (9/9 pytest passed)", "frontend": "100% (status labels + bulk-upload UI + CSV download all verified)"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123; Institute Admin inst.admin@sginstitute.in / admin123 (entity_a1b1dc51). Both read from /app/memory/test_credentials.md.",
+  "seed_data_creation": "4-row test Excel /tmp/iter65_bulk_test.xlsx built at test-time (valid + FAKE_BRANCH + empty-first-name + not-a-date rows). 9 TEST_iter65_/TEST_ui65_ employees created during pytest + Playwright runs were cleaned up via DELETE /api/employees/{id} at teardown (all 9 returned 200).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iter65 status-filter/policy-migration/bulk-upload-UI all verified working. The one remaining Leaves.js inconsistency is the static workflow footer (lines 1279-1284) — a one-line copy fix, not a code refactor. If retesting: log in as inst.admin@sginstitute.in/admin123, /employees → Bulk Upload → upload /tmp/iter65_bulk_test.xlsx (or rebuild from the pytest file). Backend test suite is idempotent (cleans up after itself) and can be re-run at any time via `pytest /app/backend/tests/test_iter65_late_policy_and_bulk_errors.py -v`.",
+  "rca of the issue": "N/A — all 3 iter65 fixes verified working; the two remaining findings (Leaves footer text, silently-accepted empty/bad-date bulk rows) are pre-existing gaps outside the iter65 fix scope but included as follow-ups."
+}

@@ -49,11 +49,18 @@ def _count_weekdays(month: str) -> int:
 
 async def _get_late_mark_policy(entity_id: str) -> dict:
     """Return the late-mark → day-deduction policy for this entity.
-    Reads `late_to_day_ratio` from geofence_configs (default 3 late marks = 1 day cut).
+
+    Reads `late_to_day_ratio` from the dedicated `entity_payroll_policy` collection.
+    Falls back to legacy `geofence_configs.late_to_day_ratio` (Iter62) for backwards
+    compatibility, then defaults to 3 (every 3 late marks = 1 day cut).
     """
-    cfg = await db.geofence_configs.find_one({"entity_id": entity_id}, {"_id": 0}) or {}
-    ratio = int(cfg.get("late_to_day_ratio") or 3)
-    return {"ratio": max(1, ratio)}
+    policy = await db.entity_payroll_policy.find_one({"entity_id": entity_id}, {"_id": 0}) or {}
+    ratio = policy.get("late_to_day_ratio")
+    if ratio is None:
+        # Back-compat: read from the old geofence_configs location if not migrated yet
+        legacy = await db.geofence_configs.find_one({"entity_id": entity_id}, {"_id": 0}) or {}
+        ratio = legacy.get("late_to_day_ratio")
+    return {"ratio": max(1, int(ratio or 3))}
 
 
 async def _get_holidays_set(entity_id: str, month: str) -> set:
@@ -530,16 +537,31 @@ async def set_late_mark_policy(
     entity_id: str, ratio: int,
     current_user: dict = Depends(get_current_user),
 ):
-    """Set how many late marks equal one day's deduction (1-10). Stored on geofence_configs."""
+    """Set how many late marks equal one day's deduction (1-10). Stored on the
+    dedicated `entity_payroll_policy` collection (previously stored on geofence_configs)."""
     if not _is_hr(current_user):
         raise HTTPException(status_code=403, detail="Only HR / Admin can edit late-mark policy")
     if ratio < 1 or ratio > 10:
         raise HTTPException(status_code=400, detail="ratio must be between 1 and 10")
+
+    await db.entity_payroll_policy.update_one(
+        {"entity_id": entity_id},
+        {"$set": {
+            "entity_id": entity_id,
+            "late_to_day_ratio": int(ratio),
+            "updated_by": current_user.get("user_id"),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }, "$setOnInsert": {"policy_id": f"epp_{uuid.uuid4().hex[:8]}",
+                             "created_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    # Mirror to geofence_configs for legacy readers until we deprecate it fully
     await db.geofence_configs.update_one(
         {"entity_id": entity_id},
-        {"$set": {"entity_id": entity_id, "late_to_day_ratio": int(ratio),
-                  "updated_by": current_user.get("user_id"),
-                  "updated_at": datetime.now(timezone.utc).isoformat()}},
-        upsert=True,
+        {"$set": {"late_to_day_ratio": int(ratio)}},
+    )
+    await log_audit(
+        current_user, "set_late_mark_policy", "attendance", entity_id,
+        f"Late-mark ratio for {entity_id} set to {ratio}",
     )
     return {"message": f"Late-mark policy updated: every {ratio} late marks = 1 day deducted"}

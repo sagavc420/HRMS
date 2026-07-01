@@ -856,8 +856,8 @@ export default function Leaves() {
                     <SelectContent>
                       <SelectItem value="all">All Status</SelectItem>
                       <SelectItem value="pending">Pending HOD</SelectItem>
-                      <SelectItem value="pending_l2">Pending Principal</SelectItem>
-                      <SelectItem value="pending_l3">Pending HR</SelectItem>
+                      <SelectItem value="pending_l2">Pending HR</SelectItem>
+                      <SelectItem value="pending_l3">Pending Principal</SelectItem>
                       <SelectItem value="approved">Approved</SelectItem>
                       <SelectItem value="rejected">Rejected</SelectItem>
                     </SelectContent>
@@ -896,8 +896,8 @@ export default function Leaves() {
                     <SelectTrigger className="w-[180px]" data-testid="bulk-status-select"><SelectValue placeholder="Set Status…" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="pending">Pending HOD</SelectItem>
-                      <SelectItem value="pending_l2">Pending Principal</SelectItem>
-                      <SelectItem value="pending_l3">Pending HR</SelectItem>
+                      <SelectItem value="pending_l2">Pending HR</SelectItem>
+                      <SelectItem value="pending_l3">Pending Principal</SelectItem>
                       <SelectItem value="approved">Approved</SelectItem>
                       <SelectItem value="rejected">Rejected</SelectItem>
                       <SelectItem value="cancelled">Cancelled</SelectItem>
@@ -1237,8 +1237,8 @@ export default function Leaves() {
                     <SelectTrigger data-testid="edit-leave-status"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="pending">Pending HOD</SelectItem>
-                      <SelectItem value="pending_l2">Pending Principal</SelectItem>
-                      <SelectItem value="pending_l3">Pending HR</SelectItem>
+                      <SelectItem value="pending_l2">Pending HR</SelectItem>
+                      <SelectItem value="pending_l3">Pending Principal</SelectItem>
                       <SelectItem value="approved">Approved</SelectItem>
                       <SelectItem value="rejected">Rejected</SelectItem>
                       <SelectItem value="cancelled">Cancelled</SelectItem>

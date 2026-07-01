@@ -593,39 +593,80 @@ export default function Employees() {
                 
                 {/* Upload Results */}
                 {uploadResults && (
-                  <div className="p-4 border rounded-lg">
-                    <h4 className="font-medium mb-3">Upload Results</h4>
+                  <div className="p-4 border rounded-lg" data-testid="bulk-upload-results">
+                    <div className="flex items-center justify-between mb-3">
+                      <h4 className="font-medium">Upload Results</h4>
+                      {uploadResults.errors?.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const rows = [['Row', 'Email', 'Reason']];
+                            uploadResults.errors.forEach(e => rows.push([
+                              e.row, e.email || '',
+                              (e.error || '').replace(/"/g, '""'),
+                            ]));
+                            const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+                            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                            const a = document.createElement('a');
+                            a.href = URL.createObjectURL(blob);
+                            a.download = `bulk_upload_errors_${new Date().toISOString().slice(0,10)}.csv`;
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+                            URL.revokeObjectURL(a.href);
+                          }}
+                          data-testid="bulk-upload-errors-csv-btn"
+                        >
+                          <Download className="w-3 h-3 mr-1" /> Download error report
+                        </Button>
+                      )}
+                    </div>
                     <div className="grid grid-cols-3 gap-4 text-center mb-4">
                       <div className="p-2 bg-slate-100 rounded">
                         <p className="text-2xl font-bold">{uploadResults.total_rows}</p>
                         <p className="text-xs text-slate-500">Total Rows</p>
                       </div>
                       <div className="p-2 bg-green-100 rounded">
-                        <p className="text-2xl font-bold text-green-700">{uploadResults.success?.length || 0}</p>
+                        <p className="text-2xl font-bold text-green-700" data-testid="bulk-upload-success-count">{uploadResults.success?.length || 0}</p>
                         <p className="text-xs text-green-600">Success</p>
                       </div>
                       <div className="p-2 bg-red-100 rounded">
-                        <p className="text-2xl font-bold text-red-700">{uploadResults.errors?.length || 0}</p>
+                        <p className="text-2xl font-bold text-red-700" data-testid="bulk-upload-error-count">{uploadResults.errors?.length || 0}</p>
                         <p className="text-xs text-red-600">Errors</p>
                       </div>
                     </div>
-                    
+
                     {uploadResults.errors?.length > 0 && (
-                      <div className="mt-2">
-                        <p className="text-sm font-medium text-red-600 mb-2">Errors:</p>
-                        <div className="max-h-32 overflow-y-auto space-y-1">
-                          {uploadResults.errors.map((err, idx) => (
-                            <div key={idx} className="text-xs p-2 bg-red-50 rounded flex items-start gap-2">
-                              <XCircle className="w-3 h-3 text-red-500 mt-0.5 flex-shrink-0" />
-                              <span>Row {err.row}: {err.error} ({err.email})</span>
-                            </div>
-                          ))}
+                      <div className="mt-2" data-testid="bulk-upload-errors">
+                        <p className="text-sm font-medium text-red-600 mb-2">
+                          Failed rows ({uploadResults.errors.length}) — fix these in Excel and re-upload only those rows:
+                        </p>
+                        <div className="max-h-72 overflow-y-auto border rounded-md">
+                          <table className="w-full text-xs">
+                            <thead className="bg-red-50 sticky top-0">
+                              <tr>
+                                <th className="text-left px-2 py-1.5 font-semibold text-red-700">Row</th>
+                                <th className="text-left px-2 py-1.5 font-semibold text-red-700">Email</th>
+                                <th className="text-left px-2 py-1.5 font-semibold text-red-700">Reason</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {uploadResults.errors.map((err, idx) => (
+                                <tr key={idx} className="border-t border-red-100" data-testid={`bulk-upload-error-row-${err.row}`}>
+                                  <td className="px-2 py-1.5 font-mono font-semibold text-red-800 whitespace-nowrap">Row {err.row}</td>
+                                  <td className="px-2 py-1.5 text-slate-700 whitespace-nowrap">{err.email || '—'}</td>
+                                  <td className="px-2 py-1.5 text-red-700 break-words">{err.error}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
                       </div>
                     )}
-                    
+
                     {uploadResults.success?.length > 0 && (
-                      <div className="mt-2">
+                      <div className="mt-3">
                         <p className="text-sm font-medium text-green-600 mb-2">
                           Successfully Added ({uploadResults.success.length}):
                         </p>
