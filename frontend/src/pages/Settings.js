@@ -20,6 +20,7 @@ import {
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { safeJson } from '../lib/safeJson';
 export default function Settings() {
   const { user, refreshUser } = useAuth();
   const { theme, setTheme } = useTheme();
@@ -407,8 +408,10 @@ export default function Settings() {
                   const newP = e.target.elements['new-password'].value;
                   const conf = e.target.elements['confirm-password'].value;
                   if (!curr || !newP) { toast.error('Please fill all fields'); return; }
-                  if (newP.length < 4) { toast.error('New password must be at least 4 characters'); return; }
+                  if (newP.length < 6) { toast.error('New password must be at least 6 characters'); return; }
                   if (newP !== conf) { toast.error('Passwords do not match'); return; }
+                  if (newP === curr) { toast.error('New password must be different from current password'); return; }
+                  const form = e.target;
                   try {
                     const token = localStorage.getItem('hrms-token');
                     const res = await fetch(`${API_URL}/api/auth/change-password`, {
@@ -417,9 +420,14 @@ export default function Settings() {
                       body: JSON.stringify({ current_password: curr, new_password: newP }),
                       credentials: 'include',
                     });
-                    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Failed'); }
+                    const data = await safeJson(res);
+                    if (!res.ok) {
+                      let detail = data.detail;
+                      if (Array.isArray(detail)) detail = detail.map(d => (d && d.msg) ? d.msg : JSON.stringify(d)).join(' ');
+                      throw new Error(detail || data.message || `Failed (HTTP ${res.status})`);
+                    }
                     toast.success('Password changed successfully!');
-                    e.target.reset();
+                    form.reset();
                   } catch (err) { toast.error(err.message); }
                 }}>
                   <div className="space-y-2">
@@ -436,7 +444,7 @@ export default function Settings() {
                     <Input
                       id="new-password"
                       type="password"
-                      placeholder="Min 4 characters"
+                      placeholder="Min 6 characters"
                       data-testid="new-password-input"
                     />
                   </div>

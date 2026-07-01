@@ -23,6 +23,7 @@ import BirthdayNotification from './BirthdayNotification';
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { safeJson } from '../lib/safeJson';
 
 // Maps each sidebar path to the enabled_modules key the institute must have ticked.
 // Items NOT in this map are always shown (Dashboard, Employees, Settings, etc.).
@@ -184,8 +185,9 @@ export default function Layout() {
 
   const handleChangePassword = async () => {
     if (!pwdForm.current || !pwdForm.newPwd) { toast.error('Please fill all fields'); return; }
-    if (pwdForm.newPwd.length < 4) { toast.error('New password must be at least 4 characters'); return; }
+    if (pwdForm.newPwd.length < 6) { toast.error('New password must be at least 6 characters'); return; }
     if (pwdForm.newPwd !== pwdForm.confirm) { toast.error('Passwords do not match'); return; }
+    if (pwdForm.newPwd === pwdForm.current) { toast.error('New password must be different from current password'); return; }
     setPwdSaving(true);
     try {
       const token = localStorage.getItem('hrms-token');
@@ -195,7 +197,13 @@ export default function Layout() {
         body: JSON.stringify({ current_password: pwdForm.current, new_password: pwdForm.newPwd }),
         credentials: 'include',
       });
-      if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Failed'); }
+      const data = await safeJson(res);
+      if (!res.ok) {
+        // Normalise FastAPI's occasional array-shaped detail so we never render [object]
+        let detail = data.detail;
+        if (Array.isArray(detail)) detail = detail.map(d => (d && d.msg) ? d.msg : JSON.stringify(d)).join(' ');
+        throw new Error(detail || data.message || `Failed (HTTP ${res.status})`);
+      }
       toast.success('Password changed successfully!');
       setShowPasswordChange(false);
       setPwdForm({ current: '', newPwd: '', confirm: '' });
@@ -479,7 +487,7 @@ export default function Layout() {
             <div>
               <Label className="text-xs">New Password *</Label>
               <Input type="password" value={pwdForm.newPwd} onChange={e => setPwdForm(p => ({ ...p, newPwd: e.target.value }))}
-                placeholder="Min 4 characters" data-testid="pwd-new" />
+                placeholder="Min 6 characters" data-testid="pwd-new" />
             </div>
             <div>
               <Label className="text-xs">Confirm New Password *</Label>
