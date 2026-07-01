@@ -85,7 +85,18 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 4. **Testing**: 12/12 backend pytest pass + frontend 4/4 verified.
 
 ### Iteration 64 (Feb 9, 2026) — Removed Redundant Leave-Types Tab + Balance-in-Dropdown
-1. **REMOVED** the "Leave Types" tab from /leaves — Leave Policy page already handles leave-type quotas so it was duplicated. Deleted `/app/frontend/src/components/LeaveTypeManagement.js`, removed the import + tab + TabsContent from `Leaves.js`, and reverted tab grid to 3 columns for admins.
+1. **REMOVED** the "Leave Types" tab from /leaves — Leave Policy page already handles it.
+2. **Balance-in-dropdown** in Apply Leave — each leave type shows a "N left" chip.
+3. **Testing**: 100/100 verified.
+
+### Iteration 65 (Feb 10, 2026) — Status Label Fix + late-policy migration + Bulk Upload Error UI
+1. **Status filter labels reconciled** — 3 dropdowns (All Leaves filter, Edit dialog, Bulk-Update) were flipped: `pending_l2 → 'Pending Principal'` and `pending_l3 → 'Pending HR'`. Now match STATUS_CONFIG so the badge label = filter label. Also fixed the footer Workflow legend copy (HOD → HR → Principal).
+2. **late_to_day_ratio moved** into dedicated `entity_payroll_policy` collection (`policy_id` / `late_to_day_ratio` / audit fields). `_get_late_mark_policy` reads new collection first with graceful fallback to `geofence_configs` (legacy) and default 3. PUT mirrors to both so downstream readers stay in sync.
+3. **Bulk Upload error UI redesigned**:
+   - Backend: Pydantic ValidationErrors formatted as `{field}: {msg}` (max 3 per row), plus friendly hints for common issues (duplicate email, invalid date).
+   - Frontend: replaced the small 4-row div with a full `<table>` (data-testid `bulk-upload-errors`) columns Row / Email / Reason, max-h-72 scroll, plus a "Download error report" button (data-testid `bulk-upload-errors-csv-btn`) that emits CSV.
+4. **DEFERRED**: Leaves.js 1290-line split → too much shared state, controlled refactor postponed.
+5. **Testing**: 9/9 backend pytest + 100% frontend (`test_iter65_late_policy_and_bulk_errors.py`). Iter46 report.
 2. **NEW — Balance-in-dropdown** for Apply Leave. Every Leave Type SelectItem now renders a small emerald chip on the right showing remaining balance (e.g. "12 left"). A summary sentence below the selector shows "Balance for {type}: N left" once a type is chosen. Balance data is fetched via `/api/me/leave-balance` (employee) and `/api/leaves/balance/{employee_id}` (HR flow), then stored in a `balanceMap` state keyed by employee → type.
 3. Backend endpoints `/api/leaves/types` remain in place (returns built-ins) but no UI consumes them for admin management now.
 4. **Testing**: 100/100 (backend + frontend) verified by testing_agent_v3 (Iter64 report). Chips render as "12 left / 12 left / 10 left" against Casual/Earned/Medical leaves for entity_a1b1dc51 employees.

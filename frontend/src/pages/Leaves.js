@@ -1276,12 +1276,12 @@ export default function Leaves() {
               <h4 className="font-medium text-slate-900 dark:text-white">Leave Approval Workflow</h4>
               <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
                 Leave requests follow a 3-level approval hierarchy: 
-                <span className="font-medium"> Employee submits → HOD (L1) → Principal (L2) → HR (L3) → Approved</span>
+                <span className="font-medium"> Employee submits → HOD (L1) → HR (L2) → Principal (L3) → Approved</span>
               </p>
               <div className="flex gap-4 mt-2 text-xs text-slate-500">
                 <span>HOD: First approval</span>
-                <span>Principal: Second approval</span>
-                <span>HR: Final approval</span>
+                <span>HR: Second approval</span>
+                <span>Principal: Final approval</span>
               </div>
             </div>
           </div>
