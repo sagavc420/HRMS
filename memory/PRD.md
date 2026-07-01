@@ -79,7 +79,16 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 6. **Testing**: 14/14 pytest pass (`/app/backend/tests/test_iter62_monthly_approval.py`).
 
 ### Iteration 63 (Feb 9, 2026) — Bulk UID/Password + Mobile Dialog Fix + Custom Leave Types
-1. **NEW — Bulk credentials Excel** (`POST /api/employees/bulk-generate-credentials?entity_id=&only_missing=`):
+1. **Bulk credentials Excel** (`POST /api/employees/bulk-generate-credentials?entity_id=&only_missing=`) — generates random passwords and returns .xlsx with Credentials + Summary sheets.
+2. **Mobile bottom-nav fix** — CSS rule `body[data-scroll-locked] [data-testid="mobile-bottom-nav"] { display:none !important; }` hides the mobile nav whenever any Radix dialog opens.
+3. **Leave Types CRUD** — added `/api/leaves/types` module (deferred to Iter64 for UI removal; endpoints remain reachable for future use).
+4. **Testing**: 12/12 backend pytest pass + frontend 4/4 verified.
+
+### Iteration 64 (Feb 9, 2026) — Removed Redundant Leave-Types Tab + Balance-in-Dropdown
+1. **REMOVED** the "Leave Types" tab from /leaves — Leave Policy page already handles leave-type quotas so it was duplicated. Deleted `/app/frontend/src/components/LeaveTypeManagement.js`, removed the import + tab + TabsContent from `Leaves.js`, and reverted tab grid to 3 columns for admins.
+2. **NEW — Balance-in-dropdown** for Apply Leave. Every Leave Type SelectItem now renders a small emerald chip on the right showing remaining balance (e.g. "12 left"). A summary sentence below the selector shows "Balance for {type}: N left" once a type is chosen. Balance data is fetched via `/api/me/leave-balance` (employee) and `/api/leaves/balance/{employee_id}` (HR flow), then stored in a `balanceMap` state keyed by employee → type.
+3. Backend endpoints `/api/leaves/types` remain in place (returns built-ins) but no UI consumes them for admin management now.
+4. **Testing**: 100/100 (backend + frontend) verified by testing_agent_v3 (Iter64 report). Chips render as "12 left / 12 left / 10 left" against Casual/Earned/Medical leaves for entity_a1b1dc51 employees.
    - `only_missing=true`: generates a 10-char random password & creates a user account for every employee in scope that doesn't already have one. Returns an .xlsx download with two sheets — `Credentials` (Employee ID / Name / Dept / Designation / Email / Password / Action) and `Summary` (created / reset / skipped counts).
    - `only_missing=false`: also resets passwords for everyone already linked. Audit-logged.
    - Response headers `X-Created`, `X-Reset`, `X-Skipped-No-Email`, `X-Errors` for the toast counts.
