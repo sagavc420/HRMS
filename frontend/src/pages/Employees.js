@@ -240,12 +240,29 @@ export default function Employees() {
   };
 
   const handleGenerateCredentials = async () => {
-    const onlyMissing = window.confirm(
+    // Default = safe path. Only generate credentials for employees WITHOUT an
+    // existing account. To force-reset all passwords, the user must type
+    // "RESET ALL" so it can't happen by accident.
+    const forceReset = window.prompt(
       'Generate credentials for employees WITHOUT a user account yet?\n\n' +
-      'Click OK to generate ONLY for new employees (recommended).\n' +
-      'Click Cancel to RESET passwords for ALL employees in your scope (use with care!).'
+      '• Click OK (leave blank) to generate ONLY for new employees (recommended).\n' +
+      '• Type RESET ALL to force-reset passwords for ALL employees in your scope.\n' +
+      '• Click Cancel to abort.'
     );
-    if (onlyMissing === null) return;
+    if (forceReset === null) return; // Cancelled
+    const shouldResetAll = forceReset.trim().toUpperCase() === 'RESET ALL';
+    if (forceReset.trim() && !shouldResetAll) {
+      toast.error('Aborted: to force-reset, you must type RESET ALL exactly.');
+      return;
+    }
+    if (shouldResetAll) {
+      const confirmed = window.confirm(
+        'You are about to RESET passwords for ALL employees in your scope. ' +
+        'This will overwrite existing passwords. Continue?'
+      );
+      if (!confirmed) return;
+    }
+    const onlyMissing = !shouldResetAll;
     setIsGeneratingCreds(true);
     try {
       const token = localStorage.getItem('hrms-token');
@@ -264,7 +281,8 @@ export default function Employees() {
       }
       const created = response.headers.get('x-created') || '0';
       const reset = response.headers.get('x-reset') || '0';
-      const skipped = response.headers.get('x-skipped-no-email') || '0';
+      const skippedExisting = response.headers.get('x-skipped-existing') || '0';
+      const skippedNoEmail = response.headers.get('x-skipped-no-email') || '0';
       const blob = await response.blob();
       const dl = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -275,7 +293,7 @@ export default function Employees() {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(dl);
       toast.success(
-        `Downloaded credentials sheet — ${created} new user(s), ${reset} password reset(s), ${skipped} skipped (no email)`
+        `Downloaded credentials — ${created} new user(s), ${reset} reset, ${skippedExisting} skipped (already had account), ${skippedNoEmail} skipped (no email)`
       );
     } catch (e) {
       toast.error(e.message);

@@ -361,9 +361,17 @@ async def forgot_password(request: Request):
         "otp_sent": True
     }
 
-    user = await db.users.find_one({"email": email}, {"_id": 0})
+    # Case-insensitive lookup — legacy users may have mixed-case emails stored
+    import re as _re
+    user = await db.users.find_one(
+        {"email": {"$regex": f"^{_re.escape(email)}$", "$options": "i"}},
+        {"_id": 0}
+    )
     if not user:
         return generic_response
+
+    # Persist the canonical stored email so reset-password can find the exact row
+    stored_email = user.get("email", email)
 
     import random
     otp = str(random.randint(100000, 999999))
@@ -372,6 +380,7 @@ async def forgot_password(request: Request):
     await db.password_resets.delete_many({"email": email})
     await db.password_resets.insert_one({
         "email": email,
+        "stored_email": stored_email,
         "otp": otp,
         "expires_at": expires.isoformat(),
         "used": False,
@@ -441,15 +450,27 @@ async def reset_password(request: Request):
     if datetime.now(timezone.utc) > expires:
         raise HTTPException(status_code=400, detail="Verification code has expired. Please request a new one.")
 
-    # Update password
-    await db.users.update_one(
-        {"email": email},
+    # Locate the user case-insensitively so mixed-case stored emails still match.
+    # Update by user_id (guaranteed unique) so the write cannot silently no-op.
+    import re as _re
+    user = await db.users.find_one(
+        {"email": {"$regex": f"^{_re.escape(email)}$", "$options": "i"}},
+        {"_id": 0}
+    )
+    if not user:
+        raise HTTPException(status_code=400, detail="No account found for this email. Please contact HR.")
+
+    update_result = await db.users.update_one(
+        {"user_id": user["user_id"]},
         {"$set": {
             "password_hash": hash_password(new_password),
             "must_change_password": False,
+            "is_active": True,
             "password_changed_at": datetime.now(timezone.utc).isoformat()
         }}
     )
+    if update_result.matched_count == 0:
+        raise HTTPException(status_code=500, detail="Failed to update password. Please contact HR.")
     await db.password_resets.update_one({"email": email, "otp": otp}, {"$set": {"used": True}})
 
     return {"message": "Password reset successfully. You can now login with your new password."}

@@ -25,3 +25,12 @@
 - Provider: Resend
 - Sender: `hrms@sginstitute.in`
 - Verified domain: `sginstitute.in`
+
+## Auth Fix Notes (Iter 48 — 2026-02-07)
+- Bulk-generate-credentials now case-insensitively checks `users` for existing
+  accounts. When `only_missing=true`, dangling employees get linked to their
+  existing user but their password is NEVER overwritten. Frontend now requires
+  typing `RESET ALL` explicitly to force-reset all passwords.
+- `/api/auth/forgot-password` + `/api/auth/reset-password` now use
+  case-insensitive email lookup and update by `user_id` (guaranteed unique) so
+  mixed-case stored emails don't cause silent no-op updates.

@@ -512,6 +512,19 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **Frontend** `CreateUser.js` — fully refactored permissions state from `Set` to array (works around the eslint `react-hooks/set-state-in-effect` false positive that was previously blocking lint).
 - **Testing**: 6/6 new pytest in `test_iter47_inheritance_and_analytics.py` PASS (auto-inherit on create-entity, auto-inherit on institute wizard for each branch, manual endpoint idempotency, auth required, employee_id filter narrows to zero on bogus id, employee_id filter isolates to one staff). Combined regression: 22/22 across iter 39+40+46+47 branches suites + 13/13 leave-policy regression.
 
+### Iteration 48 (Feb 2026) — P0 Auth Fix: Bulk Password Overwrite + Reset-Password Case Handling
+- **Bug reported**: (1) `bulk-generate-credentials` was overwriting existing user passwords when it should only generate for new employees. (2) Password-reset flow: newly generated password did not actually log the user in.
+- **Root cause (Bug 1)**: In `/app/backend/routes/employees.py` the `only_missing=True` branch filtered employees by `employees.user_id` absent, but then did a plain `users.find_one({email: X})` and if a `users` row existed for that email — with a stored user_id that was simply not backfilled on the employee — the code fell through into a password-reset branch and clobbered the existing account.
+- **Root cause (Bug 2)**: `/api/auth/reset-password` and `/api/auth/forgot-password` did a case-sensitive `users.find_one({email: X})`, whereas login uses a case-insensitive regex match. Users with mixed-case stored emails had the reset silently no-op the update (`update_one` matched 0 docs), leaving the old password in place.
+- **Fix (Backend `employees.py`)**: When `only_missing=True`, if a matching users row exists we now (a) backfill the missing `employees.user_id` link and (b) SKIP without touching the password. New `X-Skipped-Existing` response header + `Skipped (already has account)` metric in the downloaded Excel summary.
+- **Fix (Backend `routes/auth.py`)**: Both forgot/reset use case-insensitive regex to locate the user, then update by `user_id` (unique). `reset-password` explicitly checks `matched_count` and raises 500 if the update didn't land. `password_resets` collection also stores the canonical `stored_email` for debugging.
+- **Fix (Frontend `Employees.js`)**: `window.confirm` (accidental Cancel = force-reset) replaced with a `window.prompt` that requires typing `RESET ALL` verbatim to force-reset all passwords. Default action is safe (only_missing=true). Toast now shows all four counters (created / reset / skipped-existing / skipped-no-email).
+- **Verification**: End-to-end curl regression:
+  - forgot-password + reset-password + login with new pw → PASS
+  - Mixed-case email in forgot-password still delivers OTP → PASS
+  - Bulk-generate with existing user + dangling employee → password preserved, link backfilled, `X-Skipped-Existing=1`, `X-Reset=0` → PASS
+  - Newly created user's bulk-generated password logs in successfully → PASS
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
