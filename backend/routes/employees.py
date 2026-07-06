@@ -288,8 +288,14 @@ async def get_employee(employee_id: str, current_user: dict = Depends(require_pe
 @router.put("/employees/{employee_id}")
 async def update_employee(employee_id: str, emp_data: dict, current_user: dict = Depends(require_permission("employees.edit"))):
     await _assert_employee_in_scope(current_user, employee_id)
-    # Check salary edit permission if salary fields are being modified
-    salary_fields = ["basic_salary", "pay_scale"]
+    # Check salary edit permission if ANY salary/deduction field is being modified
+    salary_fields = [
+        "basic_salary", "pay_scale", "gross_salary", "agp", "da", "hra", "cla",
+        "hod_allowance", "special_allowance", "other_allowance", "consolidated_salary",
+        "provident_fund", "profession_tax", "bus", "accommodation", "tds",
+        "localmart", "other_deduction",
+        "pf_applicable", "pt_applicable", "local_mart_applicable",
+    ]
     if any(f in emp_data for f in salary_fields):
         if not await check_permission(current_user, "employees.edit_salary"):
             raise HTTPException(status_code=403, detail="Cannot modify salary fields")

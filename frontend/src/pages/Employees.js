@@ -75,8 +75,10 @@ export default function Employees() {
     gender: '', date_of_birth: '', category: '', department: '', designation: '',
     date_of_joining: '', appointment_type: 'Permanent',
     salary_type: 'breakdown', consolidated_salary: '',
-    gross_salary: '', basic_salary: '', agp: '', da: '', hra: '', cla: '', other_allowance: '',
+    gross_salary: '', basic_salary: '', agp: '', da: '', hra: '', cla: '',
+    hod_allowance: '', special_allowance: '', other_allowance: '',
     provident_fund: '', profession_tax: '', bus: '', accommodation: '', tds: '', localmart: '', other_deduction: '',
+    pf_applicable: true, pt_applicable: true, local_mart_applicable: true,
     highest_qualification: '', specialization: '', experience_years: 0, address: '',
     bank_name: '', bank_account: '', ifsc_code: ''
   };
@@ -136,6 +138,8 @@ export default function Employees() {
           da: parseFloat(formData.da) || 0,
           hra: parseFloat(formData.hra) || 0,
           cla: parseFloat(formData.cla) || 0,
+          hod_allowance: parseFloat(formData.hod_allowance) || 0,
+          special_allowance: parseFloat(formData.special_allowance) || 0,
           other_allowance: parseFloat(formData.other_allowance) || 0,
           provident_fund: parseFloat(formData.provident_fund) || 0,
           profession_tax: parseFloat(formData.profession_tax) || 0,
@@ -144,6 +148,9 @@ export default function Employees() {
           tds: parseFloat(formData.tds) || 0,
           localmart: parseFloat(formData.localmart) || 0,
           other_deduction: parseFloat(formData.other_deduction) || 0,
+          pf_applicable: formData.pf_applicable !== false,
+          pt_applicable: formData.pt_applicable !== false,
+          local_mart_applicable: formData.local_mart_applicable !== false,
           experience_years: parseInt(formData.experience_years) || 0,
           entity_id: formData.entity_id || selectedEntity?.entity_id || entities?.[0]?.entity_id
         }),
@@ -493,6 +500,50 @@ export default function Employees() {
     } catch (e) { toast.error(e.message); }
   };
 
+  const [bulkEditData, setBulkEditData] = useState({}); // { field_key: value } for enabled fields
+  const [bulkEditEnabled, setBulkEditEnabled] = useState({}); // { field_key: bool } — only enabled fields are applied
+
+  const handleBulkFieldUpdate = async () => {
+    const ids = selectedRows.length > 0 ? selectedRows : bulkDesigData.employee_ids;
+    if (ids.length === 0) { toast.error('Select employees first'); return; }
+    // Assemble the payload from only the enabled fields
+    const payload = {};
+    for (const key of Object.keys(bulkEditEnabled)) {
+      if (!bulkEditEnabled[key]) continue;
+      const v = bulkEditData[key];
+      // Numeric fields → parseFloat; boolean flags → as-is
+      const numericFields = new Set(['basic_salary','agp','da','hra','cla','hod_allowance','special_allowance','other_allowance','provident_fund','profession_tax','tds','bus','accommodation','localmart','other_deduction','consolidated_salary']);
+      const boolFields = new Set(['pf_applicable','pt_applicable','local_mart_applicable']);
+      if (numericFields.has(key)) payload[key] = parseFloat(v) || 0;
+      else if (boolFields.has(key)) payload[key] = Boolean(v);
+      else payload[key] = v;
+    }
+    if (Object.keys(payload).length === 0) {
+      toast.error('Tick at least one field to update');
+      return;
+    }
+    try {
+      const token = localStorage.getItem('hrms-token');
+      let successCount = 0;
+      for (const empId of ids) {
+        const res = await fetch(`${API_URL}/api/employees/${empId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+          body: JSON.stringify(payload),
+          credentials: 'include'
+        });
+        if (res.ok) successCount++;
+      }
+      toast.success(`Updated ${Object.keys(payload).length} field(s) for ${successCount}/${ids.length} employees`);
+      setBulkDesigOpen(false);
+      setBulkEditData({});
+      setBulkEditEnabled({});
+      setBulkDesigData({ employee_ids: [], designation: '' });
+      setSelectedRows([]);
+      fetchEmployees();
+    } catch (e) { toast.error(e.message || 'Bulk update failed'); }
+  };
+
   const handleBulkDesignationUpdate = async () => {
     const ids = selectedRows.length > 0 ? selectedRows : bulkDesigData.employee_ids;
     if (ids.length === 0 || !bulkDesigData.designation) {
@@ -570,7 +621,7 @@ export default function Employees() {
               <>
                 <Button variant="outline" className="border-indigo-400 text-indigo-700 hover:bg-indigo-50" onClick={() => setBulkDesigOpen(true)} data-testid="bulk-designation-btn">
                   <Edit className="w-4 h-4 mr-2" />
-                  Update Designation ({selectedRows.length})
+                  Bulk Edit ({selectedRows.length})
                 </Button>
                 <Button variant="outline" className="border-amber-500 text-amber-700 hover:bg-amber-50" onClick={openResetBulk} data-testid="bulk-reset-pwd-btn">
                   <KeyRound className="w-4 h-4 mr-2" />
@@ -946,6 +997,14 @@ export default function Employees() {
                       <Input type="number" value={formData.cla} onChange={(e) => setFormData({ ...formData, cla: e.target.value })} placeholder="City Living" data-testid="cla-input" />
                     </div>
                     <div className="space-y-1">
+                      <Label>H.O.D. Allowance</Label>
+                      <Input type="number" value={formData.hod_allowance} onChange={(e) => setFormData({ ...formData, hod_allowance: e.target.value })} placeholder="HOD Allowance" data-testid="hod-allow-input" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Special Allowance</Label>
+                      <Input type="number" value={formData.special_allowance} onChange={(e) => setFormData({ ...formData, special_allowance: e.target.value })} placeholder="Special Allowance" data-testid="special-allow-input" />
+                    </div>
+                    <div className="space-y-1">
                       <Label>Other Allowance</Label>
                       <Input type="number" value={formData.other_allowance} onChange={(e) => setFormData({ ...formData, other_allowance: e.target.value })} data-testid="other-allow-input" />
                     </div>
@@ -953,14 +1012,25 @@ export default function Employees() {
 
                   {/* Deductions */}
                   <p className="text-xs font-semibold text-red-600 pt-2 border-t">Deductions (Monthly in INR)</p>
+                  <p className="text-[11px] text-slate-500 -mt-1">Leave a deduction at 0 and tick &quot;auto&quot; to compute per SGI slab rules from the manual template.</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
                     <div className="space-y-1">
-                      <Label>Provident Fund</Label>
-                      <Input type="number" value={formData.provident_fund} onChange={(e) => setFormData({ ...formData, provident_fund: e.target.value })} data-testid="pf-input" />
+                      <Label className="flex items-center justify-between">
+                        Provident Fund
+                        <span className="text-[10px] font-normal flex items-center gap-1">
+                          <input type="checkbox" checked={formData.pf_applicable !== false} onChange={(e) => setFormData({ ...formData, pf_applicable: e.target.checked })} data-testid="pf-applicable-toggle" /> auto
+                        </span>
+                      </Label>
+                      <Input type="number" value={formData.provident_fund} onChange={(e) => setFormData({ ...formData, provident_fund: e.target.value })} data-testid="pf-input" placeholder={formData.pf_applicable ? '0 = auto-slab' : 'Not applicable'} disabled={formData.pf_applicable === false && !formData.provident_fund} />
                     </div>
                     <div className="space-y-1">
-                      <Label>Prof. Tax</Label>
-                      <Input type="number" value={formData.profession_tax} onChange={(e) => setFormData({ ...formData, profession_tax: e.target.value })} data-testid="pt-input" />
+                      <Label className="flex items-center justify-between">
+                        Prof. Tax
+                        <span className="text-[10px] font-normal flex items-center gap-1">
+                          <input type="checkbox" checked={formData.pt_applicable !== false} onChange={(e) => setFormData({ ...formData, pt_applicable: e.target.checked })} data-testid="pt-applicable-toggle" /> auto
+                        </span>
+                      </Label>
+                      <Input type="number" value={formData.profession_tax} onChange={(e) => setFormData({ ...formData, profession_tax: e.target.value })} data-testid="pt-input" placeholder={formData.pt_applicable ? '0 = auto-slab' : 'Not applicable'} />
                     </div>
                     <div className="space-y-1">
                       <Label>TDS</Label>
@@ -977,8 +1047,13 @@ export default function Employees() {
                       <Input type="number" value={formData.accommodation} onChange={(e) => setFormData({ ...formData, accommodation: e.target.value })} data-testid="accommodation-input" />
                     </div>
                     <div className="space-y-1">
-                      <Label>Localmart</Label>
-                      <Input type="number" value={formData.localmart} onChange={(e) => setFormData({ ...formData, localmart: e.target.value })} data-testid="localmart-input" />
+                      <Label className="flex items-center justify-between">
+                        Local Mart
+                        <span className="text-[10px] font-normal flex items-center gap-1">
+                          <input type="checkbox" checked={formData.local_mart_applicable !== false} onChange={(e) => setFormData({ ...formData, local_mart_applicable: e.target.checked })} data-testid="localmart-applicable-toggle" /> auto
+                        </span>
+                      </Label>
+                      <Input type="number" value={formData.localmart} onChange={(e) => setFormData({ ...formData, localmart: e.target.value })} data-testid="localmart-input" placeholder={formData.local_mart_applicable ? '0 = auto-slab' : 'Not applicable'} />
                     </div>
                     <div className="space-y-1">
                       <Label>Other Deduction</Label>
@@ -1334,6 +1409,72 @@ export default function Employees() {
                 <div><Label className="text-xs">Qualification</Label><Input value={editingEmployee.highest_qualification || ''} onChange={(e) => setEditingEmployee({...editingEmployee, highest_qualification: e.target.value})} /></div>
                 <div><Label className="text-xs">Experience (yrs)</Label><Input type="number" value={editingEmployee.experience_years || 0} onChange={(e) => setEditingEmployee({...editingEmployee, experience_years: parseInt(e.target.value) || 0})} /></div>
               </div>
+
+              {/* Salary Section */}
+              <p className="text-xs font-semibold text-emerald-600 pt-3 border-t">Salary Components (Monthly ₹)</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div><Label className="text-xs">Salary Type</Label>
+                  <Select value={editingEmployee.salary_type || 'breakdown'} onValueChange={(v) => setEditingEmployee({...editingEmployee, salary_type: v})}>
+                    <SelectTrigger data-testid="edit-salary-type"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="breakdown">Breakdown</SelectItem>
+                      <SelectItem value="consolidated">Consolidated</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {editingEmployee.salary_type === 'consolidated' && (
+                  <div><Label className="text-xs">Consolidated Salary</Label><Input type="number" value={editingEmployee.consolidated_salary ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, consolidated_salary: parseFloat(e.target.value) || 0})} data-testid="edit-consolidated" /></div>
+                )}
+              </div>
+              {editingEmployee.salary_type !== 'consolidated' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div><Label className="text-xs">Pay (Basic)</Label><Input type="number" value={editingEmployee.basic_salary ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, basic_salary: parseFloat(e.target.value) || 0})} data-testid="edit-basic" /></div>
+                    <div><Label className="text-xs">AGP</Label><Input type="number" value={editingEmployee.agp ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, agp: parseFloat(e.target.value) || 0})} data-testid="edit-agp" /></div>
+                    <div><Label className="text-xs">D.A.</Label><Input type="number" value={editingEmployee.da ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, da: parseFloat(e.target.value) || 0})} data-testid="edit-da" /></div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div><Label className="text-xs">H.R.A.</Label><Input type="number" value={editingEmployee.hra ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hra: parseFloat(e.target.value) || 0})} data-testid="edit-hra" /></div>
+                    <div><Label className="text-xs">C.L.A.</Label><Input type="number" value={editingEmployee.cla ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, cla: parseFloat(e.target.value) || 0})} data-testid="edit-cla" /></div>
+                    <div><Label className="text-xs">H.O.D. Allowance</Label><Input type="number" value={editingEmployee.hod_allowance ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hod_allowance: parseFloat(e.target.value) || 0})} data-testid="edit-hod-allow" /></div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div><Label className="text-xs">Special Allowance</Label><Input type="number" value={editingEmployee.special_allowance ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, special_allowance: parseFloat(e.target.value) || 0})} data-testid="edit-special-allow" /></div>
+                    <div><Label className="text-xs">Other Allowance</Label><Input type="number" value={editingEmployee.other_allowance ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, other_allowance: parseFloat(e.target.value) || 0})} data-testid="edit-other-allow" /></div>
+                  </div>
+                </>
+              )}
+
+              {/* Deductions */}
+              <p className="text-xs font-semibold text-red-600 pt-3 border-t">Deductions (Monthly ₹)</p>
+              <p className="text-[10px] text-slate-500 -mt-1">Leave at 0 with &quot;auto&quot; ticked → SGI slab formulas apply automatically (matches manual template).</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <Label className="text-xs flex items-center justify-between">Provident Fund
+                    <span className="text-[10px] font-normal flex items-center gap-1"><input type="checkbox" checked={editingEmployee.pf_applicable !== false} onChange={(e) => setEditingEmployee({...editingEmployee, pf_applicable: e.target.checked})} data-testid="edit-pf-applicable" /> auto</span>
+                  </Label>
+                  <Input type="number" value={editingEmployee.provident_fund ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, provident_fund: parseFloat(e.target.value) || 0})} data-testid="edit-pf" placeholder={editingEmployee.pf_applicable === false ? 'N/A' : '0 = auto'} />
+                </div>
+                <div>
+                  <Label className="text-xs flex items-center justify-between">Prof. Tax
+                    <span className="text-[10px] font-normal flex items-center gap-1"><input type="checkbox" checked={editingEmployee.pt_applicable !== false} onChange={(e) => setEditingEmployee({...editingEmployee, pt_applicable: e.target.checked})} data-testid="edit-pt-applicable" /> auto</span>
+                  </Label>
+                  <Input type="number" value={editingEmployee.profession_tax ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, profession_tax: parseFloat(e.target.value) || 0})} data-testid="edit-pt" placeholder={editingEmployee.pt_applicable === false ? 'N/A' : '0 = auto'} />
+                </div>
+                <div>
+                  <Label className="text-xs flex items-center justify-between">Local Mart
+                    <span className="text-[10px] font-normal flex items-center gap-1"><input type="checkbox" checked={editingEmployee.local_mart_applicable !== false} onChange={(e) => setEditingEmployee({...editingEmployee, local_mart_applicable: e.target.checked})} data-testid="edit-localmart-applicable" /> auto</span>
+                  </Label>
+                  <Input type="number" value={editingEmployee.localmart ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, localmart: parseFloat(e.target.value) || 0})} data-testid="edit-localmart" placeholder={editingEmployee.local_mart_applicable === false ? 'N/A' : '0 = auto'} />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div><Label className="text-xs">Bus</Label><Input type="number" value={editingEmployee.bus ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, bus: parseFloat(e.target.value) || 0})} data-testid="edit-bus" /></div>
+                <div><Label className="text-xs">Staff Quarters</Label><Input type="number" value={editingEmployee.accommodation ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, accommodation: parseFloat(e.target.value) || 0})} data-testid="edit-accommodation" /></div>
+                <div><Label className="text-xs">TDS</Label><Input type="number" value={editingEmployee.tds ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, tds: parseFloat(e.target.value) || 0})} data-testid="edit-tds" /></div>
+                <div><Label className="text-xs">Other Deduction</Label><Input type="number" value={editingEmployee.other_deduction ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, other_deduction: parseFloat(e.target.value) || 0})} data-testid="edit-other-ded" /></div>
+              </div>
+
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="outline" onClick={() => setEditDialogOpen(false)}>Cancel</Button>
                 <Button className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" onClick={handleEditEmployee} data-testid="save-edit-employee-btn">
@@ -1345,36 +1486,109 @@ export default function Employees() {
         </DialogContent>
       </Dialog>
 
-      {/* Bulk Designation Update Dialog */}
+      {/* Bulk Update Fields Dialog — supports designation + all salary + deduction fields */}
       <Dialog open={bulkDesigOpen} onOpenChange={setBulkDesigOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Bulk Update Designation</DialogTitle>
-            <DialogDescription>Update designation for {selectedRows.length} selected employee(s)</DialogDescription>
+            <DialogTitle>Bulk Update — {selectedRows.length} employee(s)</DialogTitle>
+            <DialogDescription>Tick the checkbox next to each field you want to update. Only ticked fields are applied.</DialogDescription>
           </DialogHeader>
           <div className="space-y-4 mt-3">
+            {/* Selected preview */}
             <div className="text-sm text-slate-600">
-              <p className="font-medium mb-2">Selected employees:</p>
-              <div className="max-h-32 overflow-y-auto space-y-1">
-                {selectedRows.map(id => {
-                  const emp = employees.find(e => e.employee_id === id);
+              <div className="max-h-24 overflow-y-auto space-y-0.5">
+                {selectedRows.slice(0, 8).map((id) => {
+                  const emp = employees.find((e) => e.employee_id === id);
                   return emp ? (
-                    <div key={id} className="flex items-center justify-between text-xs bg-slate-50 p-1.5 rounded">
+                    <div key={id} className="flex items-center justify-between text-[11px] bg-slate-50 dark:bg-slate-800 p-1 rounded">
                       <span>{emp.first_name} {emp.last_name}</span>
-                      <span className="text-slate-400">{emp.designation || 'No designation'}</span>
+                      <span className="text-slate-400">{emp.designation || '—'}</span>
                     </div>
                   ) : null;
                 })}
+                {selectedRows.length > 8 && <div className="text-[11px] text-slate-500">…and {selectedRows.length - 8} more</div>}
               </div>
             </div>
-            <div>
-              <Label>New Designation</Label>
-              <Input value={bulkDesigData.designation} onChange={(e) => setBulkDesigData({...bulkDesigData, designation: e.target.value})} placeholder="e.g., Senior Assistant Professor" data-testid="bulk-designation-input" />
+
+            {/* Bulk edit fields — rendered inline (nested components cause input focus loss on every render) */}
+            <p className="text-xs font-semibold text-slate-600 border-t pt-2">Identity</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-2">
+              {[
+                { k: 'designation', label: 'Designation' },
+                { k: 'department', label: 'Department' },
+                { k: 'category', label: 'Category' },
+                { k: 'appointment_type', label: 'Appointment Type' },
+              ].map((f) => (
+                <div key={f.k} className="flex items-center gap-2">
+                  <input type="checkbox" checked={!!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditEnabled({ ...bulkEditEnabled, [f.k]: e.target.checked })} data-testid={`bulk-en-${f.k}`} />
+                  <Label className="text-xs flex-shrink-0 w-32">{f.label}</Label>
+                  <Input value={bulkEditData[f.k] ?? ''} disabled={!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditData({ ...bulkEditData, [f.k]: e.target.value })} data-testid={`bulk-val-${f.k}`} className="h-8 text-sm" />
+                </div>
+              ))}
             </div>
-            <div className="flex justify-end gap-3">
-              <Button variant="outline" onClick={() => setBulkDesigOpen(false)}>Cancel</Button>
-              <Button className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" onClick={handleBulkDesignationUpdate} data-testid="confirm-bulk-designation-btn">
-                Update {selectedRows.length} Employee(s)
+
+            <p className="text-xs font-semibold text-emerald-700 border-t pt-2">Salary Components (₹)</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-2">
+              {[
+                { k: 'basic_salary', label: 'Pay (Basic)' },
+                { k: 'agp', label: 'AGP' },
+                { k: 'da', label: 'D.A.' },
+                { k: 'hra', label: 'H.R.A.' },
+                { k: 'cla', label: 'C.L.A.' },
+                { k: 'hod_allowance', label: 'H.O.D. Allowance' },
+                { k: 'special_allowance', label: 'Special Allowance' },
+                { k: 'other_allowance', label: 'Other Allowance' },
+                { k: 'consolidated_salary', label: 'Consolidated Salary' },
+              ].map((f) => (
+                <div key={f.k} className="flex items-center gap-2">
+                  <input type="checkbox" checked={!!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditEnabled({ ...bulkEditEnabled, [f.k]: e.target.checked })} data-testid={`bulk-en-${f.k}`} />
+                  <Label className="text-xs flex-shrink-0 w-32">{f.label}</Label>
+                  <Input type="number" value={bulkEditData[f.k] ?? ''} disabled={!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditData({ ...bulkEditData, [f.k]: e.target.value })} data-testid={`bulk-val-${f.k}`} className="h-8 text-sm" />
+                </div>
+              ))}
+            </div>
+
+            <p className="text-xs font-semibold text-red-700 border-t pt-2">Deductions (₹) — set to 0 + toggle applicability for slab-auto</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-2">
+              {[
+                { k: 'provident_fund', label: 'Provident Fund', type: 'num' },
+                { k: 'pf_applicable', label: 'PF applicable', type: 'bool' },
+                { k: 'profession_tax', label: 'Prof. Tax', type: 'num' },
+                { k: 'pt_applicable', label: 'Prof. Tax applicable', type: 'bool' },
+                { k: 'localmart', label: 'Local Mart', type: 'num' },
+                { k: 'local_mart_applicable', label: 'Local Mart applicable', type: 'bool' },
+                { k: 'bus', label: 'Bus', type: 'num' },
+                { k: 'accommodation', label: 'Staff Quarters', type: 'num' },
+                { k: 'tds', label: 'TDS', type: 'num' },
+                { k: 'other_deduction', label: 'Other Deduction', type: 'num' },
+              ].map((f) => (
+                <div key={f.k} className="flex items-center gap-2">
+                  <input type="checkbox" checked={!!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditEnabled({ ...bulkEditEnabled, [f.k]: e.target.checked })} data-testid={`bulk-en-${f.k}`} />
+                  <Label className="text-xs flex-shrink-0 w-32">{f.label}</Label>
+                  {f.type === 'bool' ? (
+                    <Select value={String(bulkEditData[f.k] ?? 'true')} onValueChange={(v) => setBulkEditData({ ...bulkEditData, [f.k]: v === 'true' })} disabled={!bulkEditEnabled[f.k]}>
+                      <SelectTrigger className="h-8 text-sm" data-testid={`bulk-val-${f.k}`}><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="true">Yes (applicable)</SelectItem>
+                        <SelectItem value="false">No (not applicable)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input type="number" value={bulkEditData[f.k] ?? ''} disabled={!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditData({ ...bulkEditData, [f.k]: e.target.value })} data-testid={`bulk-val-${f.k}`} className="h-8 text-sm" />
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-3 border-t pt-3">
+              <Button variant="outline" onClick={() => { setBulkDesigOpen(false); setBulkEditData({}); setBulkEditEnabled({}); }}>Cancel</Button>
+              <Button
+                className="bg-[#DC2626] hover:bg-[#B91C1C] text-white"
+                onClick={handleBulkFieldUpdate}
+                disabled={Object.values(bulkEditEnabled).filter(Boolean).length === 0}
+                data-testid="confirm-bulk-fields-btn"
+              >
+                Apply to {selectedRows.length} employee(s)
               </Button>
             </div>
           </div>

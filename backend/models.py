@@ -221,6 +221,8 @@ class Employee(BaseModel):
     da: float = 0
     hra: float = 0
     cla: float = 0
+    hod_allowance: float = 0
+    special_allowance: float = 0
     other_allowance: float = 0
     # Deduction components
     provident_fund: float = 0
@@ -230,6 +232,11 @@ class Employee(BaseModel):
     tds: float = 0
     localmart: float = 0
     other_deduction: float = 0
+    # Applicability flags — auto-slab-compute PF / PT / Local Mart when True and the
+    # fixed amount above is 0 (matches SGI manual salary template formulas)
+    pf_applicable: bool = True
+    pt_applicable: bool = True
+    local_mart_applicable: bool = True
     # Qualifications & experience
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
@@ -275,6 +282,8 @@ class EmployeeCreate(BaseModel):
     da: float = 0
     hra: float = 0
     cla: float = 0
+    hod_allowance: float = 0
+    special_allowance: float = 0
     other_allowance: float = 0
     provident_fund: float = 0
     profession_tax: float = 0
@@ -283,6 +292,9 @@ class EmployeeCreate(BaseModel):
     tds: float = 0
     localmart: float = 0
     other_deduction: float = 0
+    pf_applicable: bool = True
+    pt_applicable: bool = True
+    local_mart_applicable: bool = True
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
     experience_years: int = 0

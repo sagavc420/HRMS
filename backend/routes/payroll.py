@@ -108,6 +108,44 @@ async def _resolve_default_cla(entity_id: str, designation: str) -> float:
     return float(cfg.get("cla", 0)) if cfg else 0
 
 
+def _compute_pf_slab(basic_plus_da: float) -> float:
+    """SGI PF formula (matches manual salary template):
+       If (BASIC + DA) <= 15000 → 12% of (BASIC + DA).  Else → flat ₹1800.
+    """
+    if basic_plus_da <= 0:
+        return 0
+    if basic_plus_da <= 15000:
+        return round(basic_plus_da * 0.12, 2)
+    return 1800.0
+
+
+def _compute_profession_tax_slab(gross_salary: float) -> float:
+    """SGI Profession Tax slab (Maharashtra):
+       7501 ≤ gross ≤ 10000 → ₹175
+       gross ≥ 10001         → ₹200
+       else                  → 0
+    """
+    if gross_salary >= 10001:
+        return 200.0
+    if 7501 <= gross_salary <= 10000:
+        return 175.0
+    return 0
+
+
+def _compute_local_mart_slab(gross_salary: float) -> float:
+    """SGI Local Mart deduction (matches manual template):
+       15001 ≤ gross ≤ 50000 → ₹1000
+       50001 ≤ gross ≤ 75000 → ₹1500
+       gross > 75000         → ₹1500
+       else                  → 0
+    """
+    if gross_salary > 50000:
+        return 1500.0
+    if 15001 <= gross_salary <= 50000:
+        return 1000.0
+    return 0
+
+
 async def _compute_payroll_for_employee(
     emp: dict, working_days: int, present_days: int, approved_leave_days: float,
     late_marks: int = 0, manual_overrides: Optional[Dict[str, float]] = None
@@ -132,10 +170,25 @@ async def _compute_payroll_for_employee(
         consolidated = float(emp.get("consolidated_salary") or 0)
         basic_earned = _prorate(consolidated, payable_days, working_days)
         gross = basic_earned
-        # ONLY profession tax (slab) + manual deductions apply for consolidated
-        professional_tax = float(emp.get("profession_tax") or 0) or (200 if gross > 15000 else 0)
+        # Slab-computed deductions (respect per-employee applicability flags)
+        pt_stored = float(emp.get("profession_tax") or 0)
+        if pt_stored > 0:
+            professional_tax = pt_stored
+        elif emp.get("pt_applicable", True):
+            professional_tax = _compute_profession_tax_slab(gross)
+        else:
+            professional_tax = 0
         advance = float(overrides.get("advance", 0))
-        local_mart = float(overrides.get("local_mart_deduction", emp.get("localmart") or 0))
+        lm_override = overrides.get("local_mart_deduction")
+        lm_stored = float(emp.get("localmart") or 0)
+        if lm_override is not None:
+            local_mart = float(lm_override)
+        elif lm_stored > 0:
+            local_mart = lm_stored
+        elif emp.get("local_mart_applicable", True):
+            local_mart = _compute_local_mart_slab(consolidated)
+        else:
+            local_mart = 0
         other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
         total_ded = round(professional_tax + advance + local_mart + other_deductions, 2)
         net_salary = round(gross - total_ded, 2)
@@ -146,6 +199,7 @@ async def _compute_payroll_for_employee(
             "pay": consolidated, "agp": 0, "gross_basic": consolidated,
             "basic_salary": basic_earned,
             "grade_pay": 0, "da": 0, "hra": 0, "cla": 0, "ta": 0,
+            "hod_allowance": 0,
             "allowance": 0, "special_allowance": 0, "research_allowance": 0,
             "other_allowances": 0, "arrears": 0,
             "gross_salary": gross,
@@ -178,11 +232,11 @@ async def _compute_payroll_for_employee(
     # If CLA not set on employee, fall back to designation-level default
     if cla_amt <= 0:
         cla_amt = await _resolve_default_cla(emp.get("entity_id"), emp.get("designation", ""))
-    allowance_amt = float(emp.get("other_allowance") or 0)
+    hod_allowance_amt = float(emp.get("hod_allowance") or 0)
     special_allowance_amt = float(overrides.get("special_allowance", emp.get("special_allowance") or 0))
-    # NOTE: legacy field — many employees have "other_allowance" populated as Special Allowance
+    allowance_amt = float(emp.get("other_allowance") or 0)
+    # Legacy fallback: many older employees stored their Special Allowance under `other_allowance`
     if special_allowance_amt <= 0 and allowance_amt > 0:
-        # Treat employee.other_allowance as Special Allowance when no separate field present
         special_allowance_amt = allowance_amt
         allowance_amt = 0
 
@@ -191,21 +245,56 @@ async def _compute_payroll_for_employee(
     da = _prorate(da_amt, payable_days, working_days)
     hra = _prorate(hra_amt, payable_days, working_days)
     cla = _prorate(cla_amt, payable_days, working_days)
+    hod_allowance = _prorate(hod_allowance_amt, payable_days, working_days)
     allowance = _prorate(allowance_amt, payable_days, working_days)
     special_allowance = _prorate(special_allowance_amt, payable_days, working_days)
     arrears = float(overrides.get("arrears", 0))
 
-    gross = round(basic_earned + da + hra + cla + allowance + special_allowance + arrears, 2)
+    gross = round(basic_earned + da + hra + cla + hod_allowance + allowance + special_allowance + arrears, 2)
 
-    # Deductions
-    pf = float(emp.get("provident_fund") or 0)
-    profession_tax = float(emp.get("profession_tax") or 0) or (200 if gross > 15000 else 0)
+    # ---------- Deductions ----------
+    # PF: If stored amount > 0 → use it verbatim. Otherwise, if flag says PF applies, compute
+    # via SGI slab (12% of BASIC+DA capped at ₹1800). Both use the FULL basic+da (not prorated).
+    pf_stored = float(emp.get("provident_fund") or 0)
+    pf_applicable = emp.get("pf_applicable", True)
+    if pf_stored > 0:
+        pf = pf_stored
+    elif pf_applicable:
+        pf = _compute_pf_slab(gross_basic + da_amt)  # slab uses UN-prorated basic+da
+    else:
+        pf = 0
+
+    # Profession Tax: fixed override or slab-computed on gross salary
+    pt_stored = float(emp.get("profession_tax") or 0)
+    pt_applicable = emp.get("pt_applicable", True)
+    if pt_stored > 0:
+        profession_tax = pt_stored
+    elif pt_applicable:
+        profession_tax = _compute_profession_tax_slab(gross)
+    else:
+        profession_tax = 0
+
     bus_charges = float(overrides.get("bus_charges", emp.get("bus") or 0))
     staff_quarters = float(overrides.get("staff_quarters", emp.get("accommodation") or 0))
     tds = float(overrides.get("tds", emp.get("tds") or 0))
     advance = float(overrides.get("advance", 0))
     electricity = float(overrides.get("electricity", 0))
-    local_mart = float(overrides.get("local_mart_deduction", emp.get("localmart") or 0))
+
+    # Local Mart: fixed override or slab based on UN-prorated gross salary
+    lm_stored = float(emp.get("localmart") or 0)
+    lm_applicable = emp.get("local_mart_applicable", True)
+    lm_override = overrides.get("local_mart_deduction")
+    if lm_override is not None:
+        local_mart = float(lm_override)
+    elif lm_stored > 0:
+        local_mart = lm_stored
+    elif lm_applicable:
+        # Compute on the full (un-prorated) gross to match Excel manual behaviour
+        full_gross = round(gross_basic + da_amt + hra_amt + cla_amt + hod_allowance_amt + allowance_amt + special_allowance_amt, 2)
+        local_mart = _compute_local_mart_slab(full_gross)
+    else:
+        local_mart = 0
+
     other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
 
     # Late penalty: every 3 late marks = half-day cut
@@ -228,6 +317,7 @@ async def _compute_payroll_for_employee(
         "basic_salary": basic_earned,
         "grade_pay": agp,  # back-compat
         "da": da, "hra": hra, "cla": cla, "ta": 0,
+        "hod_allowance": hod_allowance,
         "allowance": allowance, "special_allowance": special_allowance,
         "research_allowance": 0,
         "other_allowances": 0,

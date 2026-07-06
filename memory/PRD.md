@@ -545,6 +545,41 @@ Reported by user: "institute admin geo fence setting missing for sanjay ghodawat
 - curl: Institute admin `POST /api/employees/reset-passwords` for employee in their subtree → 200, JSON with plaintext password, `must_change_password=true`
 - Frontend E2E: logged in as `inst.admin@sginstitute.in` → Employees > 3-dot menu shows "Reset Password" (amber) → confirm dialog → New Credentials screen with password + Copy button; Export CSV button visible; Attendance > Geo-Fence tab shows their institute's config; Attendance > Face ID shows 4 registrations.
 
+### Iteration 53 (Feb 2026) — Payroll SGI-slab compute + Bulk salary field editor
+Reported by user: "add all fields/detail from salary template for individual edit as well as bulk edit... in payroll can't display deduction like PF, tax, local mart for June when May calculated correctly. Match the manual salary template attached."
+
+**Analyzed** the attached `TEACHING (ENGINEERING).xlsx` template. It has 30+ columns with these formulas hard-baked in Excel:
+- PF: `IF((BASIC+DA) ≤ 15000, (BASIC+DA)×12%, 1800)`
+- Profession Tax: 7501-10000 → ₹175, ≥10001 → ₹200
+- Local Mart: 15001-50000 → ₹1000, >50000 → ₹1500
+- Gross Basic = PAY + AGP; all earnings prorated by PRESENT_DAYS/MONTHLY_DAYS
+
+**Backend changes**:
+- `models.py` — added `hod_allowance`, `special_allowance` explicit fields to `Employee` + `EmployeeCreate`. Also `pf_applicable`, `pt_applicable`, `local_mart_applicable` booleans (default True).
+- `routes/payroll.py` — added `_compute_pf_slab`, `_compute_profession_tax_slab`, `_compute_local_mart_slab` matching Excel formulas exactly. `_compute_payroll_for_employee` now reads `hod_allowance` explicitly, and if `provident_fund`/`profession_tax`/`localmart` fixed amounts are 0 AND the applicability flag is True, it auto-computes via slab. Fixed amount always wins if > 0. Same fix applied to consolidated flow.
+- `routes/employees.py` PUT `/employees/{id}` — extended `salary_fields` permission list to cover all 20+ new salary/deduction fields.
+
+**Frontend changes** (`Employees.js`):
+- **Individual edit dialog** — added Salary section with Pay, AGP, DA, HRA, CLA, **HOD Allowance**, **Special Allowance**, Other Allowance. Added Deductions section with PF/PT/Local Mart each having an inline **"auto" toggle** (checkbox) that controls the applicability flag. Bus / Staff Quarters / TDS / Other Deduction included.
+- **Individual add dialog** — added HOD Allowance, Special Allowance + auto toggles.
+- **Bulk Edit dialog** (renamed from "Update Designation") — now supports 23 fields grouped into Identity / Salary Components (9) / Deductions (10). Each row has a checkbox — only ticked fields are applied. Boolean fields (PF/PT/Local Mart applicable) use a Yes/No dropdown. Input focus preserved via inline JSX (fixed the nested-component focus-loss bug).
+- Button label updated: "Update Designation" → "Bulk Edit".
+
+**Verified**:
+- **Unit tests on the slab formulas** match the exact numbers in the user's Excel:
+  - `PF(46400+9280)` = 1800 ✓
+  - `PT(gross=62762)` = 200 ✓
+  - `LocalMart(gross=62762)` = 1500 ✓
+  - Full end-to-end sim on DR. THIKANE (Excel row 9): gross=62762, PF=1800, PT=200, LM=1500, Total Ded=3500, Net=59262 — matches Excel exactly.
+- Frontend E2E: Edit dialog shows all new fields; Bulk Edit dialog shows 23 checkboxes; input focus preserved on typing.
+
+**Note to user**: Existing employees with `provident_fund=0` in DB will now auto-compute PF via slab (was returning 0 before — this was the June bug). If specific employees should NOT have PF at all, toggle "PF applicable" OFF in their Edit dialog.
+
+**Deferred to next session** (per user's TOP 2 pick):
+- Per-employee custom check-in time (10:30 late cutoff override)
+- Payroll preview with edit access after HR lock
+- PDF/Excel print sheet matching the exact 30-column Excel layout with SGI header
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
