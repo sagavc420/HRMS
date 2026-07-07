@@ -532,6 +532,7 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
     body = await request.json()
     body.pop("_id", None)
     body.pop("payroll_id", None)
+    persist_to_master = bool(body.pop("persist_to_master", False))
     body["updated_at"] = datetime.now(timezone.utc).isoformat()
     body["updated_by"] = current_user.get("user_id")
 
@@ -590,10 +591,57 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Payroll record not found")
 
+    # Optionally persist the CTC-structure earnings + permanent deductions back to the
+    # employee master record so next month's payroll auto-applies these values without
+    # HR having to re-enter them.
+    persisted_fields = []
+    if persist_to_master and existing.get("employee_id"):
+        # Map payroll-field → employee-field. Only CTC-structure earnings + permanent
+        # deductions are propagated — per-month one-offs (arrears, advance, tds override,
+        # electricity, late_penalty, lop_amount) intentionally stay per-month.
+        payroll_to_emp = {
+            "pay": "basic_salary",
+            "agp": "agp",
+            "da": "da",
+            "hra": "hra",
+            "cla": "cla",
+            "hod_allowance": "hod_allowance",
+            "special_allowance": "special_allowance",
+            "allowance": "other_allowance",
+            "consolidated_salary": "consolidated_salary",
+            "salary_type": "salary_type",
+            "pf": "provident_fund",
+            "professional_tax": "profession_tax",
+            "bus_charges": "bus",
+            "staff_quarters": "accommodation",
+            "local_mart_deduction": "localmart",
+            "other_deductions": "other_deduction",
+        }
+        emp_update = {}
+        for pay_key, emp_key in payroll_to_emp.items():
+            if pay_key in body:
+                emp_update[emp_key] = body[pay_key]
+        if emp_update:
+            emp_update["updated_at"] = datetime.now(timezone.utc).isoformat()
+            emp_update["salary_updated_by"] = current_user.get("user_id")
+            await db.employees.update_one(
+                {"employee_id": existing["employee_id"]},
+                {"$set": emp_update}
+            )
+            persisted_fields = list(emp_update.keys())
+            await log_audit(
+                current_user, "salary_master_update", "employee", existing["employee_id"],
+                f"Payroll {payroll_id}: persisted {persisted_fields} to employee master (auto-apply next month)"
+            )
+
     await log_audit(current_user, "update", "payroll", payroll_id,
-                    f"Modified payroll record {payroll_id}: {list(body.keys())}")
+                    f"Modified payroll record {payroll_id}: {list(body.keys())}"
+                    + (f" | persisted-to-master: {persisted_fields}" if persisted_fields else ""))
     updated = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0})
-    return updated or {"message": "Payroll record updated"}
+    if updated is None:
+        return {"message": "Payroll record updated", "persisted_to_master": persisted_fields}
+    updated["_persisted_to_master"] = persisted_fields
+    return updated
 
 
 

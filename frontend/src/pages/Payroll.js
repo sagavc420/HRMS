@@ -441,6 +441,15 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           <DialogHeader>
             <DialogTitle>Edit Payroll – {editingPayroll && getEmployeeName(editingPayroll.employee_id)}</DialogTitle>
             <p className="text-xs text-slate-500">{editingPayroll && formatMonth(editingPayroll.month)} · Admin / HR / Finance can edit values; system recomputes Gross & Net automatically.</p>
+            {editingPayroll && (
+              <div className="mt-2 p-2 rounded bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 text-[11px] text-emerald-900 dark:text-emerald-100">
+                <strong>Basis:</strong> Payable Days {editingPayroll.payable_days ?? '—'} / Working Days {editingPayroll.working_days ?? '—'}
+                {editingPayroll.approved_leave_days !== undefined && (
+                  <> · Present {editingPayroll.present_days ?? 0} + Approved Leaves {editingPayroll.approved_leave_days ?? 0}</>
+                )}
+                {' '}(from HR&apos;s locked monthly approval — salary uses <strong>payable days</strong>, not just present days).
+              </div>
+            )}
           </DialogHeader>
           {editingPayroll && (
             <form
@@ -461,6 +470,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                     if (editingPayroll[f] !== undefined && editingPayroll[f] !== '') payload[f] = Number(editingPayroll[f]) || 0;
                   }
                   if (editingPayroll.status) payload.status = editingPayroll.status;
+                  if (editingPayroll._persist_to_master) payload.persist_to_master = true;
                   const res = await fetch(`${API_URL}/api/payroll/${editingPayroll.payroll_id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json', ...getHeaders() },
@@ -468,7 +478,13 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                     credentials: 'include'
                   });
                   if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Update failed'); }
-                  toast.success('Payroll updated');
+                  const updated = await res.json();
+                  const persistedFields = Array.isArray(updated?._persisted_to_master) ? updated._persisted_to_master : [];
+                  if (persistedFields.length > 0) {
+                    toast.success(`Payroll updated + ${persistedFields.length} field(s) saved to employee master — will auto-apply next month`);
+                  } else {
+                    toast.success('Payroll updated');
+                  }
                   setEditingPayroll(null);
                   fetchPayroll();
                 } catch (err) { toast.error(err.message); }
@@ -583,6 +599,24 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                     <SelectItem value="corrections_needed">Corrections Needed</SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+
+              <div className="border-t pt-3 bg-blue-50 dark:bg-blue-950/30 -mx-4 px-4 py-3 rounded">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!!editingPayroll._persist_to_master}
+                    onChange={(e) => setEditingPayroll({ ...editingPayroll, _persist_to_master: e.target.checked })}
+                    className="mt-1"
+                    data-testid="persist-to-master-toggle"
+                  />
+                  <div className="flex-1">
+                    <p className="text-sm font-medium text-blue-900 dark:text-blue-100">Also save to Employee Master (auto-apply every month)</p>
+                    <p className="text-[11px] text-blue-800/80 dark:text-blue-200/80 mt-0.5">
+                      When ticked, the CTC-structure earnings + permanent deductions (PF, PT, Bus, Staff Quarters, Local Mart, Other Deduction) you edit here will also update the employee&apos;s master record — so next month&apos;s payroll uses these values automatically without re-entry.
+                    </p>
+                  </div>
+                </label>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">

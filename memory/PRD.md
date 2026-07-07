@@ -580,6 +580,21 @@ Reported by user: "add all fields/detail from salary template for individual edi
 - Payroll preview with edit access after HR lock
 - PDF/Excel print sheet matching the exact 30-column Excel layout with SGI header
 
+### Iteration 54 (Feb 2026) — Persist-to-Employee-Master + Payable-days basis banner
+Reported by user: "deduction of staff quarter and other is not concider all deduction should be concider... ones details are saved after changes it will automatically apply for every month only hr will verify ones and locked it and then payroll will generate... payable days locked according salary will generate not according to present days"
+
+**Root cause**: HR was editing per-month payroll records (staff_quarters, other_deductions, etc.) but those edits weren't propagating back to the employee master. Next month's payroll would revert to the master's original zeros — HR had to re-enter every month.
+
+**Fix**:
+- **Backend** `PUT /api/payroll/{id}` accepts an optional `persist_to_master: bool`. When true, the following payroll fields are mirrored back to the employee master: `pay→basic_salary`, `agp`, `da`, `hra`, `cla`, `hod_allowance`, `special_allowance`, `allowance→other_allowance`, `consolidated_salary`, `salary_type`, `pf→provident_fund`, `professional_tax→profession_tax`, `bus_charges→bus`, `staff_quarters→accommodation`, `local_mart_deduction→localmart`, `other_deductions→other_deduction`. Per-month one-offs (arrears, advance, tds, electricity, late_penalty, lop_amount) intentionally stay per-month. Audit-logged separately as `salary_master_update`.
+- **Frontend** — Payroll edit dialog adds a **"Also save to Employee Master (auto-apply every month)"** checkbox above the Save button. When ticked, success toast reads *"Payroll updated + N field(s) saved to employee master — will auto-apply next month"*.
+- **Frontend** — Payroll edit dialog header now shows a **Basis banner**: `Payable Days X / Working Days Y · Present + Approved Leaves` — explicitly confirms salary uses **payable_days** (not just present_days) from HR's locked monthly approval.
+
+**Verified E2E**:
+- Employee starts with `accommodation=0, other_deduction=0` → HR edits June payroll (`staff_quarters=5000, other_deductions=500, persist_to_master=true`) → payroll totals correctly (total_ded=9000, net=52200) AND employee master is updated (`accommodation=5000, other_deduction=500`). Next month's `_compute_payroll_for_employee` will pick these up automatically.
+
+**Note to user (Dnyanada Dongare EMP2112AC4C)**: On production redeploy, edit her June payroll one time — tick "Also save to Employee Master" — and enter her Staff Quarters + Other deduction amounts. From July onwards those values will apply automatically without any re-entry.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
