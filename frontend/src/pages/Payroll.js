@@ -176,6 +176,36 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     } catch { toast.error('Export failed'); }
   };
 
+  const handleSalaryStatementDownload = async (category) => {
+    if (!selectedEntity?.entity_id) {
+      toast.error('Please pick a specific institute (not the trust root) before downloading the statement.');
+      return;
+    }
+    if (!monthFilter) {
+      toast.error('Please pick a month first.');
+      return;
+    }
+    try {
+      const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter });
+      if (category) params.append('category', category);
+      const res = await fetch(`${API_URL}/api/payroll/statement/download?${params}`, { headers: getHeaders(), credentials: 'include' });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.detail || `Failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const catLabel = (category || 'ALL').replace(/\s+/g, '_');
+      a.download = `salary_statement_${catLabel}_${monthFilter}.xlsx`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${category || 'full'} salary statement`);
+    } catch (e) {
+      toast.error(e.message || 'Failed to download statement');
+    }
+  };
+
   const downloadSlip = async (pay) => {
     try {
       const res = await fetch(`${API_URL}/api/payroll/${pay.payroll_id}/slip`, { headers: getHeaders(), credentials: 'include' });
@@ -280,6 +310,19 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               <Button variant="outline" onClick={handleBankExport} data-testid="bank-export-btn">
                 <Download className="w-4 h-4 mr-1.5" />Bank Export
               </Button>
+            )}
+            {(canApprovePayroll || canEditPayroll) && (
+              <>
+                <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => handleSalaryStatementDownload('Teaching')} data-testid="dl-statement-teaching">
+                  <Download className="w-4 h-4 mr-1.5" />Statement (Teaching)
+                </Button>
+                <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => handleSalaryStatementDownload('Non-Teaching')} data-testid="dl-statement-nonteaching">
+                  <Download className="w-4 h-4 mr-1.5" />Statement (Non-Teaching)
+                </Button>
+                <Button variant="outline" className="border-slate-500 text-slate-700 hover:bg-slate-50" onClick={() => handleSalaryStatementDownload(null)} data-testid="dl-statement-all">
+                  <Download className="w-4 h-4 mr-1.5" />Statement (All)
+                </Button>
+              </>
             )}
           </div>
         </CardContent>
@@ -1186,9 +1229,9 @@ export default function Payroll() {
   const isAdmin = ['hr', 'admin', 'super_admin', 'finance'].includes(userRole);
   const isFinance = ['finance', 'super_admin'].includes(userRole);
   const canGeneratePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);
-  const canApprovePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);
+  const canApprovePayroll = ['hr', 'admin', 'super_admin', 'institute_admin', 'branch_admin'].includes(userRole);
   // Only Super Admin and Finance Manager can edit individual payroll attributes
-  const canEditPayroll = ['super_admin', 'admin', 'hr', 'finance', 'finance_head'].includes(userRole);
+  const canEditPayroll = ['super_admin', 'admin', 'hr', 'finance', 'finance_head', 'institute_admin', 'branch_admin'].includes(userRole);
 
   useEffect(() => {
     const fetchEmployees = async () => {

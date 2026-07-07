@@ -440,7 +440,7 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
     now_time = now.strftime("%H:%M:%S")
     now_hm = now.strftime("%H:%M")
 
-    # Get timing config
+    # Get timing config — geofence provides institute defaults, employee overrides win.
     checkin_start = geofence.get("checkin_start", "07:00") if geofence else "07:00"
     checkin_end = geofence.get("checkin_end", "11:00") if geofence else "11:00"
     checkout_start = geofence.get("checkout_start", "16:00") if geofence else "16:00"
@@ -448,6 +448,12 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
     late_mark_after = geofence.get("late_mark_after", "09:15") if geofence else "09:15"
     morning_half_day_after = geofence.get("morning_half_day_after", "11:00") if geofence else "11:00"
     evening_half_day_before = geofence.get("evening_half_day_before", "13:00") if geofence else "13:00"
+
+    # Per-employee overrides (allows some staff to check-in till 10:30 without a late mark)
+    if employee.get("late_check_in_after"):
+        late_mark_after = employee["late_check_in_after"]
+    if employee.get("morning_half_day_after"):
+        morning_half_day_after = employee["morning_half_day_after"]
 
     # Determine action
     action = data.action

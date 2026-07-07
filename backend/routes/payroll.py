@@ -1199,6 +1199,262 @@ async def get_payroll_reports(
             } for p in payrolls]
         }
 
+@router.get("/payroll/statement/download")
+async def download_sgi_salary_statement(
+    entity_id: str,
+    month: str,
+    category: Optional[str] = None,  # e.g., "Teaching" / "Non-Teaching"
+    current_user: dict = Depends(get_current_user),
+):
+    """Download SGI monthly salary statement matching the manual Excel template exactly.
+
+    30-column format:
+      Cols A-L: SR.NO, NAME, DESIG, PAY, AGP, GROSS_BASIC, DA, HRA, CLA, HOD_ALLOW, SPECIAL_ALLOW, GROSS_SALARY (monthly CTC)
+      Cols M-U: PRESENT_DAYS, BASIC, DA, HRA, CLA, HOD_ALLOW, SPECIAL_ALLOW, ARREARS, GROSS_SALARY (current-month earnings)
+      Cols V-AF: PF, PT, BUS, TDS, ADVANCE, STAFF_QTRS, ELECTRICITY, LOCAL_MART, TOTAL_DED, NET_PAY, SIGNATURE (deductions + summary)
+    """
+    role = (current_user.get("role") or "").lower()
+    if role not in ("super_admin", "admin", "hr", "institute_admin", "branch_admin", "finance", "finance_head"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Finance can download the salary statement")
+
+    entity = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0}) or {}
+    payrolls = await db.payroll.find({"entity_id": entity_id, "month": month}, {"_id": 0}).sort("employee_id", 1).to_list(2000)
+    if not payrolls:
+        raise HTTPException(status_code=404, detail=f"No payroll records found for {month} in this institute.")
+
+    emp_ids = [p["employee_id"] for p in payrolls]
+    emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(len(emp_ids) + 10)
+    emp_map = {e["employee_id"]: e for e in emps}
+
+    # Category filter (Teaching / Non-Teaching)
+    if category:
+        payrolls = [p for p in payrolls if (emp_map.get(p["employee_id"], {}).get("category") or "").lower() == category.lower()]
+        if not payrolls:
+            raise HTTPException(status_code=404, detail=f"No {category} employees found for {month}.")
+
+    # Build workbook manually via openpyxl so we get merged cells + styling exactly like the SGI template
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Salary Statement"
+
+    # Style shortcuts
+    thin = Side(border_style="thin", color="000000")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    bold = Font(name="Arial", size=10, bold=True)
+    hdr_font = Font(name="Arial", size=11, bold=True)
+    grey_fill = PatternFill(start_color="E8E8E8", end_color="E8E8E8", fill_type="solid")
+
+    total_cols = 32
+    last_col_letter = get_column_letter(total_cols)
+
+    # === Header ===
+    trust_name = "Sou. Sushila Danchand Ghodawat Charitable Trust's"
+    institute_name = entity.get("name") or "Sanjay Ghodawat Institute"
+    try:
+        month_dt = datetime.strptime(month, "%Y-%m")
+        month_label = month_dt.strftime("%B %Y").upper()
+    except Exception:
+        month_label = month
+    cat_prefix = (category or "").upper() + " STAFF" if category else "STAFF"
+    title = f"{cat_prefix} SALARY STATEMENT - {month_label}"
+
+    ws.merge_cells(f"A1:{last_col_letter}1")
+    ws["A1"] = trust_name
+    ws["A1"].font = Font(name="Arial", size=12, bold=True)
+    ws["A1"].alignment = center
+
+    ws.merge_cells(f"A2:{last_col_letter}2")
+    ws["A2"] = institute_name
+    ws["A2"].font = Font(name="Arial", size=12, bold=True)
+    ws["A2"].alignment = center
+
+    ws.merge_cells(f"A3:{last_col_letter}3")
+    ws["A3"] = title
+    ws["A3"].font = Font(name="Arial", size=11, bold=True)
+    ws["A3"].alignment = center
+
+    # Determine monthly days from first payroll (all should match; use for the "MONTHLY DAYS" note)
+    monthly_days = int(payrolls[0].get("working_days") or 30)
+    ws["Q5"] = f"MONTHLY DAYS: {monthly_days}"
+    ws["Q5"].font = bold
+    ws["Q5"].alignment = center
+
+    # === Header rows 6-7 (2-tier: super header + column header) ===
+    # Row 6: super-headers
+    ws.merge_cells("A6:C6"); ws["A6"] = ""
+    ws.merge_cells("D6:L6"); ws["D6"] = "MONTHLY CTC"
+    ws.merge_cells("M6:U6"); ws["M6"] = "EARNED THIS MONTH"
+    ws.merge_cells("V6:AD6"); ws["V6"] = "DEDUCTIONS"
+    ws.merge_cells("AE6:AG6"); ws["AE6"] = ""
+    for cell_ref in ["D6", "M6", "V6"]:
+        c = ws[cell_ref]
+        c.font = hdr_font; c.alignment = center; c.fill = grey_fill; c.border = box
+
+    # Row 7: exact column labels matching the manual template
+    headers_row7 = [
+        # A-L (12 cols)
+        "SR. NO.", "NAME OF THE EMPLOYEE", "DESIGNATION",
+        "PAY", "AGP", "GROSS BASIC",
+        "D.A.", "H.R.A.", "C.L.A.", "H.O.D. ALLOWANCE", "SPECIAL ALLOWANCE", "GROSS SALARY",
+        # M-U (9 cols)
+        "PRESENT DAYS", "BASIC", "D.A.", "H.R.A.", "C.L.A.", "H.O.D. ALLOWANCE", "SPECIAL ALLOWANCE", "ARREARS", "GROSS SALARY",
+        # V-AD (9 cols) — deductions
+        "PROVIDENT FUND", "PROFESSION TAX", "BUS CHARGES", "TDS", "ADVANCE", "STAFF QUARTERS", "ELECTRICITY", "LOCAL MART DEDUCTION", "TOTAL DEDUCTION",
+        # AE-AG (3 cols)
+        "NET PAYABLE", "SIGNATURE", "",
+    ]
+    for idx, h in enumerate(headers_row7, start=1):
+        c = ws.cell(row=7, column=idx, value=h)
+        c.font = bold; c.alignment = center; c.fill = grey_fill; c.border = box
+
+    # === Data rows ===
+    data_start = 8
+    totals = {k: 0.0 for k in ["pay","agp","gross_basic","da","hra","cla","hod","special","gross_sal_ctc","basic","da2","hra2","cla2","hod2","special2","arrears","gross_sal_earned","pf","pt","bus","tds","adv","sq","elec","lm","tot_ded","net"]}
+
+    for i, p in enumerate(payrolls, start=1):
+        emp = emp_map.get(p["employee_id"], {})
+        row = data_start + i - 1
+        name = f"{emp.get('first_name','')} {emp.get('last_name','')}".strip() or emp.get("employee_id", "")
+        desig = emp.get("designation", "")
+
+        pay = float(emp.get("basic_salary") or p.get("pay") or 0)
+        agp = float(emp.get("agp") or p.get("agp") or 0)
+        gross_basic = pay + agp
+        da_ctc = float(emp.get("da") or 0)
+        hra_ctc = float(emp.get("hra") or 0)
+        cla_ctc = float(emp.get("cla") or 0)
+        hod_ctc = float(emp.get("hod_allowance") or 0)
+        special_ctc = float(emp.get("special_allowance") or emp.get("other_allowance") or 0)
+        gross_sal_ctc = gross_basic + da_ctc + hra_ctc + cla_ctc + hod_ctc + special_ctc
+
+        present = float(p.get("payable_days") or p.get("present_days") or 0)
+        basic_earned = float(p.get("basic_salary") or 0)
+        da_e = float(p.get("da") or 0)
+        hra_e = float(p.get("hra") or 0)
+        cla_e = float(p.get("cla") or 0)
+        hod_e = float(p.get("hod_allowance") or 0)
+        special_e = float(p.get("special_allowance") or p.get("allowance") or 0)
+        arrears = float(p.get("arrears") or 0)
+        gross_sal_earned = float(p.get("gross_salary") or 0)
+
+        pf = float(p.get("pf") or 0)
+        pt = float(p.get("professional_tax") or 0)
+        bus = float(p.get("bus_charges") or 0)
+        tds = float(p.get("tds") or 0)
+        adv = float(p.get("advance") or 0)
+        sq = float(p.get("staff_quarters") or 0)
+        elec = float(p.get("electricity") or 0)
+        lm = float(p.get("local_mart_deduction") or 0)
+        tot_ded = float(p.get("total_deductions") or 0)
+        net = float(p.get("net_salary") or 0)
+
+        vals = [
+            i, name, desig,
+            pay, agp, gross_basic,
+            da_ctc, hra_ctc, cla_ctc, hod_ctc, special_ctc, gross_sal_ctc,
+            present,
+            basic_earned, da_e, hra_e, cla_e, hod_e, special_e, arrears, gross_sal_earned,
+            pf, pt, bus, tds, adv, sq, elec, lm, tot_ded,
+            net, "", "",
+        ]
+        for col, v in enumerate(vals, start=1):
+            c = ws.cell(row=row, column=col, value=v if not isinstance(v, float) or v != 0 else v)
+            c.border = box
+            if col == 2:  # Name — left align
+                c.alignment = left
+                c.font = Font(name="Arial", size=9)
+            elif col == 3:  # Designation
+                c.alignment = left
+                c.font = Font(name="Arial", size=9)
+            else:
+                c.alignment = center
+                c.font = Font(name="Arial", size=9)
+                if isinstance(v, (int, float)) and col >= 4 and col != 13:
+                    c.number_format = "#,##0"
+
+        # Update totals
+        totals["pay"] += pay; totals["agp"] += agp; totals["gross_basic"] += gross_basic
+        totals["da"] += da_ctc; totals["hra"] += hra_ctc; totals["cla"] += cla_ctc
+        totals["hod"] += hod_ctc; totals["special"] += special_ctc; totals["gross_sal_ctc"] += gross_sal_ctc
+        totals["basic"] += basic_earned; totals["da2"] += da_e; totals["hra2"] += hra_e
+        totals["cla2"] += cla_e; totals["hod2"] += hod_e; totals["special2"] += special_e
+        totals["arrears"] += arrears; totals["gross_sal_earned"] += gross_sal_earned
+        totals["pf"] += pf; totals["pt"] += pt; totals["bus"] += bus; totals["tds"] += tds
+        totals["adv"] += adv; totals["sq"] += sq; totals["elec"] += elec; totals["lm"] += lm
+        totals["tot_ded"] += tot_ded; totals["net"] += net
+
+    # === Totals row ===
+    total_row = data_start + len(payrolls)
+    ws.cell(row=total_row, column=1, value="").border = box
+    tot_label = ws.cell(row=total_row, column=2, value="TOTAL")
+    tot_label.font = bold; tot_label.alignment = center; tot_label.fill = grey_fill; tot_label.border = box
+    ws.cell(row=total_row, column=3, value="").border = box
+    tot_vals = [
+        totals["pay"], totals["agp"], totals["gross_basic"],
+        totals["da"], totals["hra"], totals["cla"], totals["hod"], totals["special"], totals["gross_sal_ctc"],
+        "",  # present days column — no total
+        totals["basic"], totals["da2"], totals["hra2"], totals["cla2"], totals["hod2"], totals["special2"], totals["arrears"], totals["gross_sal_earned"],
+        totals["pf"], totals["pt"], totals["bus"], totals["tds"], totals["adv"], totals["sq"], totals["elec"], totals["lm"], totals["tot_ded"],
+        totals["net"], "", "",
+    ]
+    for col, v in enumerate(tot_vals, start=4):
+        c = ws.cell(row=total_row, column=col, value=v)
+        c.font = bold; c.alignment = center; c.fill = grey_fill; c.border = box
+        if isinstance(v, (int, float)):
+            c.number_format = "#,##0"
+
+    # === Column widths ===
+    widths = {
+        1: 5, 2: 30, 3: 22,  # SR NO, Name, Desig
+        4: 9, 5: 8, 6: 10,   # Pay, AGP, Gross Basic
+        7: 8, 8: 8, 9: 8, 10: 10, 11: 12, 12: 12,  # DA HRA CLA HOD Special Gross Sal
+        13: 9,  # Present days
+        14: 9, 15: 8, 16: 8, 17: 8, 18: 10, 19: 12, 20: 8, 21: 12,  # earnings (basic to gross_sal_earned)
+        22: 10, 23: 10, 24: 8, 25: 8, 26: 8, 27: 11, 28: 10, 29: 12, 30: 11,  # deductions
+        31: 11, 32: 12,  # net, signature
+    }
+    for col_num, w in widths.items():
+        ws.column_dimensions[get_column_letter(col_num)].width = w
+
+    # Row heights
+    ws.row_dimensions[6].height = 22
+    ws.row_dimensions[7].height = 45
+
+    # Freeze panes below the header
+    ws.freeze_panes = "A8"
+
+    # Landscape + fit to page
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_options.horizontalCentered = True
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    await log_audit(
+        current_user, "download", "payroll_statement", None,
+        f"Downloaded SGI salary statement — {entity_id} / {month} / {category or 'ALL'} — {len(payrolls)} employees"
+    )
+
+    safe_cat = (category or "ALL").replace(" ", "_")
+    filename = f"salary_statement_{safe_cat}_{month}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/payroll/reports/download")
 async def download_payroll_report(
     entity_id: Optional[str] = None,

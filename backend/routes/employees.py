@@ -296,6 +296,7 @@ async def update_employee(employee_id: str, emp_data: dict, current_user: dict =
         "localmart", "other_deduction",
         "pf_applicable", "pt_applicable", "local_mart_applicable",
     ]
+    # Attendance-override fields (late_check_in_after, morning_half_day_after) are non-salary — gated by employees.edit only
     if any(f in emp_data for f in salary_fields):
         if not await check_permission(current_user, "employees.edit_salary"):
             raise HTTPException(status_code=403, detail="Cannot modify salary fields")

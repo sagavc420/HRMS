@@ -595,6 +595,31 @@ Reported by user: "deduction of staff quarter and other is not concider all dedu
 
 **Note to user (Dnyanada Dongare EMP2112AC4C)**: On production redeploy, edit her June payroll one time — tick "Also save to Employee Master" — and enter her Staff Quarters + Other deduction amounts. From July onwards those values will apply automatically without any re-entry.
 
+### Iteration 55 (Feb 2026) — Per-employee timing override + SGI Statement Excel export + Payroll edit access broadened
+Requests: (1) Per-employee 10:30 late check-in cutoff; (2) Payroll preview with edit access after HR lock; (3) PDF/Excel print sheet matching manual template exactly.
+
+**Feature 1 — Per-employee late-cutoff (`late_check_in_after`) + half-day cutoff (`morning_half_day_after`)**
+- **Backend models.py**: Added two Optional[str] fields to `Employee` and `EmployeeCreate`. Values are "HH:MM" 24-hour; blank/None means inherit institute default.
+- **Backend `attendance.py`**: check-in late detection now reads the employee's `late_check_in_after` first — if set, uses it as the strict cutoff (grace=0). Otherwise falls back to entity's `work_start_time` + `grace_period`. Same for `morning_half_day_after` in the leave-days-of-month calc.
+- **Backend `face.py`**: face-checkin flow now applies per-employee overrides for `late_mark_after` and `morning_half_day_after`.
+- **Frontend Employees.js**: New "Attendance Overrides" section in Edit dialog with two inputs (HH:MM). Bulk Edit dialog also gets both fields under a new "Attendance Overrides" section.
+
+**Feature 2 — Payroll edit access after HR lock**
+- Backend `PUT /api/payroll/{id}` never had a status-based lock (only role-based). Frontend `canApprovePayroll` + `canEditPayroll` now also include `institute_admin` + `branch_admin` so institute-scoped admins can view/edit and download salary statements.
+- Payroll Edit dialog already shows the **Basis banner** (payable days / working days) from Iter 54 confirming salary uses payable_days after HR lock.
+
+**Feature 3 — SGI Salary Statement Excel export matching manual template exactly**
+- New endpoint `GET /api/payroll/statement/download?entity_id=X&month=YYYY-MM&category=Teaching|Non-Teaching|null`.
+- Produces an .xlsx file with the same 32-column layout, super-headers (Monthly CTC | Earned This Month | Deductions), and totals row as the manual template. Trust name, institute name, "TEACHING STAFF SALARY STATEMENT - <MONTH> <YEAR>", MONTHLY DAYS note.
+- All columns match: SR NO, NAME, DESIGNATION, PAY, AGP, GROSS BASIC, DA, HRA, CLA, H.O.D. ALLOWANCE, SPECIAL ALLOWANCE, GROSS SALARY (CTC), PRESENT DAYS, prorated BASIC/DA/HRA/CLA/HOD/SPECIAL/ARREARS, GROSS SALARY (Earned), PROVIDENT FUND, PROFESSION TAX, BUS CHARGES, TDS, ADVANCE, STAFF QUARTERS, ELECTRICITY, LOCAL MART DEDUCTION, TOTAL DEDUCTION, NET PAYABLE, SIGNATURE.
+- Landscape A4 + fit-to-width, freeze panes at row 8, bordered cells, grey-shaded headers.
+- 3 download buttons in Payroll tab: "Statement (Teaching)", "Statement (Non-Teaching)", "Statement (All)".
+
+**Verified E2E**:
+- Simulated DR. THIKANE (Teaching, breakdown, 45k+9k) → downloaded Excel matches the manual template exactly: PAY=37400, AGP=9000, GROSS_BASIC=46400, DA=9280, HRA=4640, HOD=800, SPECIAL=1642, GROSS_SALARY=62762, PF=1800, PT=200, LM=1500, TOTAL_DED=3500, **NET=59262** — all fields match Excel cell-for-cell.
+- Employee PUT with `late_check_in_after=10:30` → persisted correctly.
+- Frontend E2E: Edit dialog shows "Attendance Overrides" section with two HH:MM inputs and helpful hints.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

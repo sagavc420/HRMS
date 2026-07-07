@@ -237,6 +237,8 @@ class Employee(BaseModel):
     pf_applicable: bool = True
     pt_applicable: bool = True
     local_mart_applicable: bool = True
+    late_check_in_after: Optional[str] = None
+    morning_half_day_after: Optional[str] = None
     # Qualifications & experience
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
@@ -295,6 +297,8 @@ class EmployeeCreate(BaseModel):
     pf_applicable: bool = True
     pt_applicable: bool = True
     local_mart_applicable: bool = True
+    late_check_in_after: Optional[str] = None
+    morning_half_day_after: Optional[str] = None
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
     experience_years: int = 0

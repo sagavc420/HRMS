@@ -115,6 +115,12 @@ async def geo_check_in(data: GeoCheckIn, current_user: dict = Depends(get_curren
             )
         grace = geofence.get("grace_period", 10)
         work_start = geofence.get("work_start_time", "09:00")
+        # Per-employee override — if set, use it instead of institute default work_start_time.
+        # This lets some staff check-in later without a late mark (e.g., 10:30 for admin staff).
+        emp_late_cutoff = employee.get("late_check_in_after")
+        if emp_late_cutoff:
+            work_start = emp_late_cutoff
+            grace = 0  # override already IS the cutoff — no additional grace on top
         try:
             start_dt = datetime.strptime(work_start, "%H:%M")
             grace_dt = start_dt + timedelta(minutes=grace)
@@ -632,6 +638,12 @@ async def comprehensive_attendance_report(
         checkout_end = gf.get("checkout_end", "20:00") if gf else "20:00"
         morning_half = gf.get("morning_half_day_after", "11:00") if gf else "11:00"
         evening_half = gf.get("evening_half_day_before", "13:00") if gf else "13:00"
+
+        # Per-employee overrides (some staff have relaxed cutoffs, e.g. 10:30)
+        if emp.get("late_check_in_after"):
+            late_after = emp["late_check_in_after"]
+        if emp.get("morning_half_day_after"):
+            morning_half = emp["morning_half_day_after"]
 
         ci_hm = (r.get("check_in") or "")[:5]
         co_hm = (r.get("check_out") or "")[:5]

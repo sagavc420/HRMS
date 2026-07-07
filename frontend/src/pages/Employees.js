@@ -514,8 +514,10 @@ export default function Employees() {
       // Numeric fields → parseFloat; boolean flags → as-is
       const numericFields = new Set(['basic_salary','agp','da','hra','cla','hod_allowance','special_allowance','other_allowance','provident_fund','profession_tax','tds','bus','accommodation','localmart','other_deduction','consolidated_salary']);
       const boolFields = new Set(['pf_applicable','pt_applicable','local_mart_applicable']);
+      const timeFields = new Set(['late_check_in_after','morning_half_day_after']);
       if (numericFields.has(key)) payload[key] = parseFloat(v) || 0;
       else if (boolFields.has(key)) payload[key] = Boolean(v);
+      else if (timeFields.has(key)) payload[key] = (v || '').trim() || null;
       else payload[key] = v;
     }
     if (Object.keys(payload).length === 0) {
@@ -1410,6 +1412,21 @@ export default function Employees() {
                 <div><Label className="text-xs">Experience (yrs)</Label><Input type="number" value={editingEmployee.experience_years || 0} onChange={(e) => setEditingEmployee({...editingEmployee, experience_years: parseInt(e.target.value) || 0})} /></div>
               </div>
 
+              {/* Attendance Overrides — per-employee custom timings */}
+              <p className="text-xs font-semibold text-indigo-600 pt-3 border-t">Attendance Overrides (blank = use institute default)</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs">Late-Mark Cutoff (HH:MM)</Label>
+                  <Input placeholder="e.g. 10:30" value={editingEmployee.late_check_in_after || ''} onChange={(e) => setEditingEmployee({...editingEmployee, late_check_in_after: e.target.value})} data-testid="edit-late-cutoff" />
+                  <p className="text-[10px] text-slate-500 mt-0.5">Check-ins on or before this time won&apos;t be marked late for this employee.</p>
+                </div>
+                <div>
+                  <Label className="text-xs">Half-Day Cutoff (HH:MM)</Label>
+                  <Input placeholder="e.g. 12:00" value={editingEmployee.morning_half_day_after || ''} onChange={(e) => setEditingEmployee({...editingEmployee, morning_half_day_after: e.target.value})} data-testid="edit-halfday-cutoff" />
+                  <p className="text-[10px] text-slate-500 mt-0.5">Check-ins after this time will count as a morning half-day.</p>
+                </div>
+              </div>
+
               {/* Salary Section */}
               <p className="text-xs font-semibold text-emerald-600 pt-3 border-t">Salary Components (Monthly ₹)</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1523,6 +1540,20 @@ export default function Employees() {
                   <input type="checkbox" checked={!!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditEnabled({ ...bulkEditEnabled, [f.k]: e.target.checked })} data-testid={`bulk-en-${f.k}`} />
                   <Label className="text-xs flex-shrink-0 w-32">{f.label}</Label>
                   <Input value={bulkEditData[f.k] ?? ''} disabled={!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditData({ ...bulkEditData, [f.k]: e.target.value })} data-testid={`bulk-val-${f.k}`} className="h-8 text-sm" />
+                </div>
+              ))}
+            </div>
+
+            <p className="text-xs font-semibold text-indigo-600 border-t pt-2">Attendance Overrides (blank = institute default)</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-2">
+              {[
+                { k: 'late_check_in_after', label: 'Late-Mark Cutoff' },
+                { k: 'morning_half_day_after', label: 'Half-Day Cutoff' },
+              ].map((f) => (
+                <div key={f.k} className="flex items-center gap-2">
+                  <input type="checkbox" checked={!!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditEnabled({ ...bulkEditEnabled, [f.k]: e.target.checked })} data-testid={`bulk-en-${f.k}`} />
+                  <Label className="text-xs flex-shrink-0 w-32">{f.label}</Label>
+                  <Input placeholder="HH:MM (e.g. 10:30)" value={bulkEditData[f.k] ?? ''} disabled={!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditData({ ...bulkEditData, [f.k]: e.target.value })} data-testid={`bulk-val-${f.k}`} className="h-8 text-sm" />
                 </div>
               ))}
             </div>
