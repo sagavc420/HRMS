@@ -733,8 +733,10 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
     snapshot_by_emp = {e.get("employee_id"): e for e in approval.get("employees_snapshot", [])}
 
     employees = await db.employees.find({"entity_id": entity_id, "is_active": {"$ne": False}}, {"_id": 0}).to_list(1000)
+    if category:
+        employees = [e for e in employees if (e.get("category") or "").strip().lower() == category.strip().lower()]
     if not employees:
-        raise HTTPException(status_code=404, detail="No employees found for this entity")
+        raise HTTPException(status_code=404, detail=f"No {category + ' ' if category else ''}employees found for this entity")
 
     generated = 0
     skipped = 0

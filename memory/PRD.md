@@ -643,6 +643,16 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 
 **For Franky**: After redeploy, HR should (a) go to Attendance → Face ID → click **Reset** next to Franky → (b) ask Franky to re-register from Settings in good lighting → (c) approve. If it STILL fails, HR can go to Employees → Edit Franky → set Face-Match Tolerance to `0.53` (slightly relaxed but still secure).
 
+### Iteration 57 (Jun 2026) — Payable-days payroll basis + Auto-refresh from Master + ESIC + Branch move + Category filter
+- **Payable-days calculation (FIX)**: Salary now prorated on `payable_days / month_days` (calendar days). Payable Days = month days − unapproved absences; week-offs, paid holidays & approved paid leaves count as payable (matches manual SGI Excel). Snapshot `payable_days` (incl. paid holidays & late-mark deductions) is now consumed by payroll generate/refresh. New `month_days` field on PayrollRecord.
+- **Double-deduction FIX**: LOP is no longer a separate deduction (earnings proration already covers absences) — `lop_amount` = 0 and excluded from total in PUT recompute. Auto late-penalty removed (snapshot payable already deducts late marks); late_penalty is manual-only now.
+- **Auto-refresh from Master**: GET /api/payroll?month=... (HR/Admin/Finance roles) auto-recomputes stale records from the CURRENT employee master + locked snapshot (`_refresh_stale_payrolls`). Skips finalized/paid and manually-edited (updated_by) records; preserves per-month one-offs (arrears, advance, electricity, esi). Fixes "June doesn't reflect corrected employee details".
+- **ESIC**: manual deduction field (`esi`) — editable in payroll edit dialog (breakdown + consolidated), included in total_deductions, new ESIC column in SGI Statement Excel (33 cols, after Profession Tax).
+- **Branch move**: individual (Branch select in Employee Edit dialog, `edit-entity`) + bulk (Move to Branch in Bulk Edit, `bulk-en-entity_id`). Backend syncs `users.entity_id` on move.
+- **Teaching/Non-Teaching filter**: `POST /api/payroll/generate-bulk?category=Teaching` (case-insensitive) + Staff Category select in Bulk Generate dialog (`bulk-category-select`). Statement download already had category buttons.
+- **Removed 'New User' tab** from Super Admin Panel (users are created via Employee Master); 8 tabs remain.
+- Tested: testing_agent iteration_67 (9/10 backend; category-filter edit had been lost to a file-write race, re-applied and re-verified via curl: Teaching→1 generated, Non-Teaching→1 generated). Regression tests: /app/backend/tests/test_iter67_payroll_refresh_esic.py
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
