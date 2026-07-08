@@ -355,9 +355,13 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
     entity_id = employee["entity_id"]
     emp_id = employee["employee_id"]
 
-    # Step 1: Verify geo-fence
+    # Step 1: Verify geo-fence — walk up entity hierarchy so that sub-entities
+    # (e.g. "CSE Diploma") inherit the parent institute's geofence when they
+    # don't have their own. This fixes the "distance not matched" issue for
+    # staff mapped to sub-entities.
     from routes.attendance import haversine
-    geofence = await db.geofence_configs.find_one({"entity_id": entity_id}, {"_id": 0})
+    from helpers.entity_tree import find_effective_geofence
+    geofence = await find_effective_geofence(entity_id)
     distance = None
     inside = True
 
@@ -386,10 +390,19 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
 
     dist = euclidean_distance(data.descriptor, stored_desc)
     similarity = cosine_similarity(data.descriptor, stored_desc)
-    # Tightened from 0.6 → 0.5 — face-api.js recommends 0.5 for strict matching.
-    # 0.6 was loose enough that a different employee in the same institute could
-    # accidentally pass the threshold (security incident reported Iter 60).
+    # Global default 0.5 (strict) — face-api.js recommends 0.5 for security.
+    # Per-employee override allowed for edge cases where face captures inconsistently
+    # (poor lighting at registration, unique features, etc.). Backend clamps at 0.55
+    # to prevent HR from accidentally weakening security across the board.
     MATCH_THRESHOLD = 0.5
+    emp_override = employee.get("face_match_tolerance")
+    if emp_override is not None:
+        try:
+            emp_override = float(emp_override)
+            if 0.5 <= emp_override <= 0.55:
+                MATCH_THRESHOLD = emp_override
+        except (TypeError, ValueError):
+            pass
 
     if dist > MATCH_THRESHOLD:
         await log_audit(current_user, "face_mismatch", "attendance", emp_id,

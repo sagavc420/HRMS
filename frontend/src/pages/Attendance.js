@@ -1377,6 +1377,29 @@ function FaceRegistrationList({ entityId }) {
     } catch (e) { toast.error(e.message); }
   };
 
+  const handleResetAllForEmployee = async (employeeId, employeeName) => {
+    if (!window.confirm(
+      `Reset ALL face records for ${employeeName}?\n\n` +
+      `This deletes every pending + approved face descriptor for this employee, ` +
+      `and clears their face_registered flag. Use this when face-match keeps failing ` +
+      `(e.g., poor initial capture) — the employee can then re-register from Settings.`
+    )) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/face/registration/${employeeId}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}` },
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Reset failed');
+      }
+      toast.success(`All face records cleared for ${employeeName}. Ask them to re-register from Settings > Security.`);
+      fetchRegs();
+    } catch (e) { toast.error(e.message); }
+  };
+
   const handleCleanupDuplicates = async () => {
     if (!window.confirm('Run cleanup? This removes stale duplicate approved face records (keeps the latest one per employee). Useful when employees report face mismatch errors after re-registering.')) return;
     try {
@@ -1494,10 +1517,16 @@ function FaceRegistrationList({ entityId }) {
                       <TableCell className="text-sm text-slate-500">{reg.department || '-'}</TableCell>
                       <TableCell className="text-xs text-slate-400">{reg.created_at ? new Date(reg.created_at).toLocaleDateString('en-IN') : '-'}</TableCell>
                       <TableCell className="text-right">
+                        <Button size="sm" variant="ghost" className="h-7 text-amber-600 hover:text-amber-700 hover:bg-amber-50"
+                          onClick={() => handleResetAllForEmployee(reg.employee_id, reg.employee_name || reg.employee_id)}
+                          data-testid={`reset-all-face-${reg.employee_id}`}
+                          title="Reset ALL face records for this employee (they can then re-register from Settings)">
+                          <RefreshCw className="w-3.5 h-3.5 mr-1" /> Reset
+                        </Button>
                         <Button size="sm" variant="ghost" className="h-7 text-red-600 hover:text-red-700 hover:bg-red-50"
                           onClick={() => handleDeleteOne(reg.registration_id, reg.employee_name || reg.employee_id)}
                           data-testid={`delete-face-${reg.registration_id}`}
-                          title="Delete face record (employee will need to re-register)">
+                          title="Delete this specific face record only">
                           <Trash2 className="w-3.5 h-3.5" />
                         </Button>
                       </TableCell>

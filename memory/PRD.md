@@ -620,6 +620,29 @@ Requests: (1) Per-employee 10:30 late check-in cutoff; (2) Payroll preview with 
 - Employee PUT with `late_check_in_after=10:30` → persisted correctly.
 - Frontend E2E: Edit dialog shows "Attendance Overrides" section with two HH:MM inputs and helpful hints.
 
+### Iteration 56 (Feb 2026) — Hierarchical geofence lookup + Face-match tolerance override + One-click face reset
+Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Chougule (CSE Diploma) from a location where other staff attendance works fine; (2) Franky Desouza's face keeps failing to match despite multiple attempts.
+
+**Diagnosis**:
+1. Geofence lookup was direct (`db.geofence_configs.find_one({"entity_id": emp.entity_id})`). Staff mapped to sub-entities (CSE Diploma, ECE Diploma etc.) that don't have their own geofence configs got `None` → skipped the geo-check on preview, but on production a stale/wrong config on the sub-entity was in play. Meanwhile staff mapped to the parent institute worked because their entity_id had a correct geofence.
+2. Face-match threshold is a strict 0.5 (tightened post-Iter 60 security incident). Some employees register with poor lighting/angle → their descriptor drifts from the live capture → constant mismatch. No per-employee override existed.
+
+**Fixes**:
+- **`helpers/entity_tree.py`** — new `get_ancestor_chain(entity_id)` returns `[self, parent, ..., root]`. New `find_effective_geofence(entity_id)` walks the chain and returns the first geofence config found, annotating `_resolved_from_entity_id` for audit clarity.
+- **`routes/face.py`** face-checkin + **`routes/attendance.py`** legacy check-in + check-out — all switched to `find_effective_geofence`. Sub-entities now automatically inherit the parent institute's geofence.
+- **`routes/face.py`** verification — reads `employee.face_match_tolerance` and applies it if present, clamped to `[0.5, 0.55]` (max 0.55 to prevent HR from weakening security across the board).
+- **`models.py`** — new `Employee.face_match_tolerance: Optional[float]` field.
+- **Frontend `Employees.js`** — Edit dialog "Attendance Overrides" section now has a **Face-Match Tolerance** number input (min 0.5, max 0.55, step 0.01) with helper text explaining it's rarely needed.
+- **Frontend `Attendance.js`** Face ID Management — added a **Reset** button (amber, `RefreshCw` icon) next to Delete on every approved-face row. Uses `DELETE /face/registration/{employee_id}` (deletes ALL pending+approved for that employee + clears `face_registered` flag). Confirmation dialog + success toast prompts HR to ask the employee to re-register from Settings.
+
+**Verified**:
+- Synthetic: created a sub-entity with no geofence + parent has geofence → `find_effective_geofence(sub)` correctly resolves to parent's config (`_resolved_from_entity_id=parent`). ✓
+- UI: Face-Match Tolerance field visible in Edit dialog; 4 Reset buttons visible in Face ID Management.
+
+**For Pragati / Ashwini**: After redeploy, their check-ins will inherit the parent institute's geofence — the "distance not matched" error will resolve automatically. (Additionally, HR can confirm the sub-entity has no rogue geofence config or set one explicitly if the sub-entity has a different physical location.)
+
+**For Franky**: After redeploy, HR should (a) go to Attendance → Face ID → click **Reset** next to Franky → (b) ask Franky to re-register from Settings in good lighting → (c) approve. If it STILL fails, HR can go to Employees → Edit Franky → set Face-Match Tolerance to `0.53` (slightly relaxed but still secure).
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

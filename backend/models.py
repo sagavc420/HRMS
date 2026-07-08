@@ -239,6 +239,7 @@ class Employee(BaseModel):
     local_mart_applicable: bool = True
     late_check_in_after: Optional[str] = None
     morning_half_day_after: Optional[str] = None
+    face_match_tolerance: Optional[float] = None
     # Qualifications & experience
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
@@ -299,6 +300,7 @@ class EmployeeCreate(BaseModel):
     local_mart_applicable: bool = True
     late_check_in_after: Optional[str] = None
     morning_half_day_after: Optional[str] = None
+    face_match_tolerance: Optional[float] = None
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
     experience_years: int = 0

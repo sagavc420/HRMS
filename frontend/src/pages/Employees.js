@@ -1414,7 +1414,7 @@ export default function Employees() {
 
               {/* Attendance Overrides — per-employee custom timings */}
               <p className="text-xs font-semibold text-indigo-600 pt-3 border-t">Attendance Overrides (blank = use institute default)</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <Label className="text-xs">Late-Mark Cutoff (HH:MM)</Label>
                   <Input placeholder="e.g. 10:30" value={editingEmployee.late_check_in_after || ''} onChange={(e) => setEditingEmployee({...editingEmployee, late_check_in_after: e.target.value})} data-testid="edit-late-cutoff" />
@@ -1424,6 +1424,11 @@ export default function Employees() {
                   <Label className="text-xs">Half-Day Cutoff (HH:MM)</Label>
                   <Input placeholder="e.g. 12:00" value={editingEmployee.morning_half_day_after || ''} onChange={(e) => setEditingEmployee({...editingEmployee, morning_half_day_after: e.target.value})} data-testid="edit-halfday-cutoff" />
                   <p className="text-[10px] text-slate-500 mt-0.5">Check-ins after this time will count as a morning half-day.</p>
+                </div>
+                <div>
+                  <Label className="text-xs">Face-Match Tolerance</Label>
+                  <Input type="number" step="0.01" min="0.5" max="0.55" placeholder="0.50 (default)" value={editingEmployee.face_match_tolerance ?? ''} onChange={(e) => setEditingEmployee({...editingEmployee, face_match_tolerance: e.target.value === '' ? null : parseFloat(e.target.value)})} data-testid="edit-face-tolerance" />
+                  <p className="text-[10px] text-slate-500 mt-0.5">Rarely needed. Bump to 0.52-0.55 if face keeps failing to match despite good lighting. Max 0.55.</p>
                 </div>
               </div>
 

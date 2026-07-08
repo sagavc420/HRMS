@@ -7,7 +7,7 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission, check_permission
-from helpers.entity_tree import get_descendant_entity_ids
+from helpers.entity_tree import get_descendant_entity_ids, find_effective_geofence
 from config import *
 from models import *
 
@@ -100,7 +100,7 @@ async def geo_check_in(data: GeoCheckIn, current_user: dict = Depends(get_curren
         "$or": [{"check_out": None}, {"check_out": {"$exists": False}}]
     }, {"_id": 0})
 
-    geofence = await db.geofence_configs.find_one({"entity_id": entity_id}, {"_id": 0})
+    geofence = await find_effective_geofence(entity_id)
     distance = None
     inside = True
     late = False
@@ -178,7 +178,7 @@ async def get_my_attendance_status(current_user: dict = Depends(get_current_user
         {"employee_id": employee["employee_id"], "date": today},
         {"_id": 0}
     )
-    geofence = await db.geofence_configs.find_one({"entity_id": employee["entity_id"]}, {"_id": 0})
+    geofence = await find_effective_geofence(employee["entity_id"])
 
     return {
         "has_employee_profile": True,
