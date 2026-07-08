@@ -307,6 +307,12 @@ async def update_employee(employee_id: str, emp_data: dict, current_user: dict =
         raise HTTPException(status_code=404, detail="Employee not found")
     
     emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    # Branch/entity move — keep the linked user account's entity in sync
+    if "entity_id" in emp_data and emp and emp.get("email"):
+        await db.users.update_one(
+            {"email": emp["email"]},
+            {"$set": {"entity_id": emp_data["entity_id"]}}
+        )
     await log_audit(current_user, "update", "employee", employee_id, f"Updated employee fields: {list(emp_data.keys())}")
     return emp
 

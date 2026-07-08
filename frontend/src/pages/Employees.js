@@ -1368,6 +1368,18 @@ export default function Employees() {
           </DialogHeader>
           {editingEmployee && (
             <div className="space-y-4 mt-3">
+              <div>
+                <Label className="text-xs font-semibold text-blue-700">Branch / Institute</Label>
+                <Select value={editingEmployee.entity_id || ''} onValueChange={(v) => setEditingEmployee({...editingEmployee, entity_id: v})}>
+                  <SelectTrigger data-testid="edit-entity"><SelectValue placeholder="Select branch" /></SelectTrigger>
+                  <SelectContent>
+                    {entities?.map(entity => (
+                      <SelectItem key={entity.entity_id} value={entity.entity_id}>{entity.name} {entity.code ? `(${entity.code})` : ''}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-[10px] text-slate-500 mt-0.5">Change this to move the employee to a different branch — attendance, payroll and geofence will follow the new branch.</p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div><Label className="text-xs">First Name</Label><Input value={editingEmployee.first_name || ''} onChange={(e) => setEditingEmployee({...editingEmployee, first_name: e.target.value})} data-testid="edit-first-name" /></div>
                 <div><Label className="text-xs">Middle Name</Label><Input value={editingEmployee.middle_name || ''} onChange={(e) => setEditingEmployee({...editingEmployee, middle_name: e.target.value})} /></div>
@@ -1547,6 +1559,20 @@ export default function Employees() {
                   <Input value={bulkEditData[f.k] ?? ''} disabled={!bulkEditEnabled[f.k]} onChange={(e) => setBulkEditData({ ...bulkEditData, [f.k]: e.target.value })} data-testid={`bulk-val-${f.k}`} className="h-8 text-sm" />
                 </div>
               ))}
+            </div>
+
+            <p className="text-xs font-semibold text-blue-700 border-t pt-2">Move to Branch / Institute</p>
+            <div className="flex items-center gap-2">
+              <input type="checkbox" checked={!!bulkEditEnabled.entity_id} onChange={(e) => setBulkEditEnabled({ ...bulkEditEnabled, entity_id: e.target.checked })} data-testid="bulk-en-entity_id" />
+              <Label className="text-xs flex-shrink-0 w-32">Branch</Label>
+              <Select value={bulkEditData.entity_id || ''} onValueChange={(v) => setBulkEditData({ ...bulkEditData, entity_id: v })} disabled={!bulkEditEnabled.entity_id}>
+                <SelectTrigger className="h-8 text-sm" data-testid="bulk-val-entity_id"><SelectValue placeholder="Select target branch" /></SelectTrigger>
+                <SelectContent>
+                  {entities?.map((entity) => (
+                    <SelectItem key={entity.entity_id} value={entity.entity_id}>{entity.name} {entity.code ? `(${entity.code})` : ''}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             <p className="text-xs font-semibold text-indigo-600 border-t pt-2">Attendance Overrides (blank = institute default)</p>

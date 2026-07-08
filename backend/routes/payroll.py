@@ -70,20 +70,6 @@ async def _count_approved_leave_days(employee_id: str, month: str) -> float:
     return round(total_paid, 1)
 
 
-def _compute_payable_breakdown(working_days: int, present_days: int, approved_leave_days: float,
-                                gross: float):
-    """Returns (payable_days, unapproved_absent_days, lop_amount).
-
-    Rule: Payable Days = Present Days + Approved Leave Days
-    LOP applies only to unauthorised/unapproved absences.
-    """
-    payable_days = present_days + approved_leave_days
-    unapproved_absent = max(0.0, working_days - payable_days)
-    per_day = (gross / working_days) if working_days > 0 else 0
-    lop_amount = round(unapproved_absent * per_day, 2)
-    return round(payable_days, 1), round(unapproved_absent, 1), lop_amount
-
-
 def _prorate(amount: float, payable_days: float, working_days: int) -> float:
     """Pro-rate a monthly amount by attendance. Defensive against zero working_days."""
     if working_days <= 0:
@@ -148,7 +134,8 @@ def _compute_local_mart_slab(gross_salary: float) -> float:
 
 async def _compute_payroll_for_employee(
     emp: dict, working_days: int, present_days: int, approved_leave_days: float,
-    late_marks: int = 0, manual_overrides: Optional[Dict[str, float]] = None
+    late_marks: int = 0, manual_overrides: Optional[Dict[str, float]] = None,
+    payable_days: Optional[float] = None, month: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Pure salary calculator — used by both /generate and /generate-bulk.
 
@@ -162,13 +149,18 @@ async def _compute_payroll_for_employee(
     overrides = manual_overrides or {}
     salary_type = (emp.get("salary_type") or "breakdown").lower()
 
-    payable_days, unapproved_absent_days, _ = _compute_payable_breakdown(
-        working_days, present_days, approved_leave_days, 1
-    )
+    # Payable-days basis: Payable Days = Month Days − unapproved absences.
+    # Week-offs, paid holidays and approved paid leaves all count as payable.
+    month_days = _calendar_days_in_month(month) if month else int(working_days or 30)
+    if payable_days is None:
+        unapproved = max(0.0, float(working_days or 0) - float(present_days or 0) - float(approved_leave_days or 0))
+        payable_days = max(0.0, month_days - unapproved)
+    payable_days = round(min(float(payable_days), float(month_days)), 1)
+    unapproved_absent_days = round(max(0.0, month_days - payable_days), 1)
 
     if salary_type == "consolidated":
         consolidated = float(emp.get("consolidated_salary") or 0)
-        basic_earned = _prorate(consolidated, payable_days, working_days)
+        basic_earned = _prorate(consolidated, payable_days, month_days)
         gross = basic_earned
         # Slab-computed deductions (respect per-employee applicability flags)
         pt_stored = float(emp.get("profession_tax") or 0)
@@ -190,7 +182,8 @@ async def _compute_payroll_for_employee(
         else:
             local_mart = 0
         other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
-        total_ded = round(professional_tax + advance + local_mart + other_deductions, 2)
+        esi = float(overrides.get("esi", 0))
+        total_ded = round(professional_tax + esi + advance + local_mart + other_deductions, 2)
         net_salary = round(gross - total_ded, 2)
 
         return {
@@ -203,7 +196,7 @@ async def _compute_payroll_for_employee(
             "allowance": 0, "special_allowance": 0, "research_allowance": 0,
             "other_allowances": 0, "arrears": 0,
             "gross_salary": gross,
-            "pf": 0, "esi": 0,
+            "pf": 0, "esi": esi,
             "professional_tax": professional_tax,
             "tds": 0, "leave_deduction": 0, "late_penalty": 0,
             "bus_charges": 0, "advance": advance,
@@ -213,11 +206,12 @@ async def _compute_payroll_for_employee(
             "total_deductions": total_ded,
             "net_salary": net_salary,
             "working_days": working_days, "present_days": present_days,
+            "month_days": month_days,
             "approved_leave_days": approved_leave_days,
             "unapproved_absent_days": unapproved_absent_days,
             "payable_days": payable_days,
             "lop_amount": 0,
-            "attendance_percentage": round((payable_days / working_days * 100) if working_days else 100, 2),
+            "attendance_percentage": round((payable_days / month_days * 100) if month_days else 100, 2),
         }
 
     # ---------- Breakdown (Permanent) ----------
@@ -240,14 +234,14 @@ async def _compute_payroll_for_employee(
         special_allowance_amt = allowance_amt
         allowance_amt = 0
 
-    # Prorate every monthly earning by payable_days/working_days
-    basic_earned = _prorate(gross_basic, payable_days, working_days)
-    da = _prorate(da_amt, payable_days, working_days)
-    hra = _prorate(hra_amt, payable_days, working_days)
-    cla = _prorate(cla_amt, payable_days, working_days)
-    hod_allowance = _prorate(hod_allowance_amt, payable_days, working_days)
-    allowance = _prorate(allowance_amt, payable_days, working_days)
-    special_allowance = _prorate(special_allowance_amt, payable_days, working_days)
+    # Prorate every monthly earning by payable_days / month_days (calendar days)
+    basic_earned = _prorate(gross_basic, payable_days, month_days)
+    da = _prorate(da_amt, payable_days, month_days)
+    hra = _prorate(hra_amt, payable_days, month_days)
+    cla = _prorate(cla_amt, payable_days, month_days)
+    hod_allowance = _prorate(hod_allowance_amt, payable_days, month_days)
+    allowance = _prorate(allowance_amt, payable_days, month_days)
+    special_allowance = _prorate(special_allowance_amt, payable_days, month_days)
     arrears = float(overrides.get("arrears", 0))
 
     gross = round(basic_earned + da + hra + cla + hod_allowance + allowance + special_allowance + arrears, 2)
@@ -296,17 +290,19 @@ async def _compute_payroll_for_employee(
         local_mart = 0
 
     other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
+    esi = float(overrides.get("esi", 0))
 
-    # Late penalty: every 3 late marks = half-day cut
-    per_day = gross_basic / working_days if working_days else 0
-    late_penalty = (late_marks // 3) * (per_day / 2) if late_marks >= 3 else 0
+    # Late penalty is manual-only now — the locked monthly snapshot already deducts
+    # late-mark days from payable_days, so auto-computing here would double-deduct.
+    late_penalty = float(overrides.get("late_penalty", 0))
 
-    # LOP for unapproved absences
-    lop_amount = round(unapproved_absent_days * (gross / working_days if working_days else 0), 2)
+    # LOP is fully handled by prorating earnings on payable days — no separate deduction
+    # (a separate LOP line on top of proration double-deducted absences).
+    lop_amount = 0
 
     total_ded = round(
-        pf + profession_tax + tds + bus_charges + advance + staff_quarters
-        + electricity + local_mart + other_deductions + late_penalty + lop_amount, 2
+        pf + esi + profession_tax + tds + bus_charges + advance + staff_quarters
+        + electricity + local_mart + other_deductions + late_penalty, 2
     )
     net_salary = round(gross - total_ded, 2)
 
@@ -323,7 +319,7 @@ async def _compute_payroll_for_employee(
         "other_allowances": 0,
         "arrears": arrears,
         "gross_salary": gross,
-        "pf": pf, "esi": 0,
+        "pf": pf, "esi": esi,
         "professional_tax": profession_tax,
         "tds": tds, "leave_deduction": 0,
         "late_penalty": round(late_penalty, 2),
@@ -334,11 +330,12 @@ async def _compute_payroll_for_employee(
         "total_deductions": total_ded,
         "net_salary": net_salary,
         "working_days": working_days, "present_days": present_days,
+        "month_days": month_days,
         "approved_leave_days": approved_leave_days,
         "unapproved_absent_days": unapproved_absent_days,
         "payable_days": payable_days,
         "lop_amount": lop_amount,
-        "attendance_percentage": round((payable_days / working_days * 100) if working_days else 100, 2),
+        "attendance_percentage": round((payable_days / month_days * 100) if month_days else 100, 2),
     }
 
 
@@ -359,10 +356,11 @@ async def _get_locked_attendance(employee_id: str, entity_id: str, month: str):
         # Employee was not part of the approved snapshot — treat as not approved
         return None
     return {
-        "working_days": int(approval.get("working_days") or 0),
+        "working_days": int(snap.get("working_days") or approval.get("working_days") or 0),
         "present_days": int(snap.get("present_days") or 0),
         "approved_leave_days": float(snap.get("approved_leave_days") or 0),
         "late_marks": int(snap.get("late_marks") or 0),
+        "payable_days": float(snap["payable_days"]) if snap.get("payable_days") is not None else None,
         "approval_id": approval.get("approval_id"),
     }
 
@@ -404,6 +402,8 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
         present_days=locked["present_days"],
         approved_leave_days=locked["approved_leave_days"],
         late_marks=locked["late_marks"],
+        payable_days=locked["payable_days"],
+        month=payroll_data.month,
     )
 
     payroll = PayrollRecord(
@@ -424,6 +424,69 @@ async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Dep
         f"Generated payroll for {payroll_data.employee_id}, month {payroll_data.month}, net: {computed['net_salary']:.0f}"
     )
     return payroll
+
+async def _refresh_stale_payrolls(payrolls: list) -> list:
+    """Auto-refresh un-verified, never-manually-edited payroll records from the CURRENT
+    employee master + locked attendance snapshot. This makes salary corrections done in
+    the Employee Master reflect immediately in already-generated months (e.g. June)
+    without HR having to delete/regenerate.
+
+    Skips records that are finalized / paid or were manually edited (updated_by set).
+    Processed / verified / approved records DO refresh (status & approval flags are kept) —
+    HR corrections in the master must reflect until the money actually goes out.
+    Per-month one-off values (arrears, advance, electricity, ESIC) are preserved.
+    """
+    approvals_cache: Dict[tuple, Optional[dict]] = {}
+    emp_ids = list({p["employee_id"] for p in payrolls})
+    emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(len(emp_ids) + 10)
+    emp_map = {e["employee_id"]: e for e in emps}
+
+    compare_keys = ["basic_salary", "da", "hra", "cla", "hod_allowance", "allowance",
+                    "special_allowance", "gross_salary", "pf", "esi", "professional_tax",
+                    "tds", "bus_charges", "staff_quarters", "local_mart_deduction",
+                    "other_deductions", "total_deductions", "net_salary", "payable_days"]
+
+    for p in payrolls:
+        if (p.get("status") or "").lower() in ("finalized", "paid") or p.get("updated_by"):
+            continue
+        emp = emp_map.get(p["employee_id"])
+        if not emp:
+            continue
+        key = (p.get("entity_id"), p.get("month"))
+        if key not in approvals_cache:
+            approvals_cache[key] = await db.monthly_attendance_approvals.find_one(
+                {"entity_id": key[0], "month": key[1], "locked": True}, {"_id": 0}
+            )
+        approval = approvals_cache[key]
+        snap = None
+        if approval:
+            snap = next((e for e in approval.get("employees_snapshot", [])
+                         if e.get("employee_id") == p["employee_id"]), None)
+        working = int((snap or {}).get("working_days") or (approval or {}).get("working_days")
+                      or p.get("working_days") or 0)
+        present = int((snap or {}).get("present_days") or p.get("present_days") or 0)
+        leaves = float((snap or {}).get("approved_leave_days") or p.get("approved_leave_days") or 0)
+        payable = None
+        if snap and snap.get("payable_days") is not None:
+            payable = float(snap["payable_days"])
+        # Preserve per-month manual one-offs; auto late-penalty is dropped (payable days
+        # from the snapshot already account for late-mark deductions)
+        overrides = {k: float(p.get(k) or 0) for k in ("arrears", "advance", "electricity", "esi")}
+        try:
+            computed = await _compute_payroll_for_employee(
+                emp, working_days=working, present_days=present, approved_leave_days=leaves,
+                manual_overrides=overrides, payable_days=payable, month=p.get("month"),
+            )
+        except Exception as e:
+            logger.warning(f"payroll refresh failed for {p.get('payroll_id')}: {e}")
+            continue
+        changed = any(abs(float(p.get(k) or 0) - float(computed.get(k) or 0)) > 0.01 for k in compare_keys)
+        if changed or p.get("late_penalty") != computed.get("late_penalty") or p.get("lop_amount") != computed.get("lop_amount"):
+            update = {**computed, "refreshed_at": datetime.now(timezone.utc).isoformat()}
+            await db.payroll.update_one({"payroll_id": p["payroll_id"]}, {"$set": update})
+            p.update(update)
+    return payrolls
+
 
 @router.get("/payroll")
 async def get_payroll_records(
@@ -475,6 +538,10 @@ async def get_payroll_records(
         query["status"] = status
     
     payrolls = await db.payroll.find(query, {"_id": 0}).to_list(5000)
+
+    # Auto-refresh stale records from the employee master when HR/Admin views a month
+    if month and payrolls and (user_role or "").lower() in ("super_admin", "admin", "hr", "finance", "finance_head", "institute_admin", "branch_admin"):
+        payrolls = await _refresh_stale_payrolls(payrolls)
     return payrolls
 
 @router.put("/payroll/{payroll_id}/verify")
@@ -558,16 +625,16 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
             body["basic_salary"] = round(basic, 2)
             # Force unused breakdown fields to 0
             for k in ("da", "hra", "cla", "ta", "allowance", "special_allowance",
-                      "research_allowance", "other_allowances", "arrears", "pf", "esi"):
+                      "research_allowance", "other_allowances", "arrears", "pf"):
                 body[k] = 0
             prof_tax = float(merged.get("professional_tax") or 0)
+            esi = float(merged.get("esi") or 0)
             tds = float(merged.get("tds") or 0)
             advance = float(merged.get("advance") or 0)
             local_mart = float(merged.get("local_mart_deduction") or 0)
             other_ded = float(merged.get("other_deductions") or 0)
-            lop = float(merged.get("lop_amount") or 0)
             late_pen = float(merged.get("late_penalty") or 0)
-            total_ded = prof_tax + tds + advance + local_mart + other_ded + lop + late_pen
+            total_ded = prof_tax + esi + tds + advance + local_mart + other_ded + late_pen
             body["professional_tax"] = round(prof_tax, 2)
             body["total_deductions"] = round(total_ded, 2)
             body["net_salary"] = round(gross - total_ded, 2)
@@ -578,9 +645,10 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
             gross = sum(float(merged.get(k) or 0) for k in keys)
             body["gross_salary"] = round(gross, 2)
 
+            # LOP is excluded — absences are already reflected in the prorated earnings
             ded_keys = ["pf", "esi", "professional_tax", "tds", "leave_deduction", "late_penalty",
                         "bus_charges", "advance", "staff_quarters", "electricity",
-                        "local_mart_deduction", "other_deductions", "lop_amount"]
+                        "local_mart_deduction", "other_deductions"]
             total_ded = sum(float(merged.get(k) or 0) for k in ded_keys)
             body["total_deductions"] = round(total_ded, 2)
             body["net_salary"] = round(gross - total_ded, 2)
@@ -646,9 +714,10 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
 
 
 @router.post("/payroll/generate-bulk")
-async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict = Depends(require_permission("payroll.generate"))):
-    """Generate payroll for all active employees in an entity. Requires HR to have locked
-    the month's attendance via /api/attendance/monthly-approval first."""
+async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[str] = None, current_user: dict = Depends(require_permission("payroll.generate"))):
+    """Generate payroll for all active employees in an entity (optionally filtered by
+    Teaching / Non-Teaching category). Requires HR to have locked the month's attendance
+    via /api/attendance/monthly-approval first."""
     approval = await db.monthly_attendance_approvals.find_one(
         {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0}
     )
@@ -686,10 +755,12 @@ async def generate_bulk_payroll(entity_id: str, month: str, current_user: dict =
         try:
             computed = await _compute_payroll_for_employee(
                 emp,
-                working_days=int(approval.get("working_days") or 0),
+                working_days=int(snap.get("working_days") or approval.get("working_days") or 0),
                 present_days=int(snap.get("present_days") or 0),
                 approved_leave_days=float(snap.get("approved_leave_days") or 0),
                 late_marks=int(snap.get("late_marks") or 0),
+                payable_days=float(snap["payable_days"]) if snap.get("payable_days") is not None else None,
+                month=month,
             )
 
             # Skip employees with zero salary configured to avoid junk records
@@ -1208,10 +1279,10 @@ async def download_sgi_salary_statement(
 ):
     """Download SGI monthly salary statement matching the manual Excel template exactly.
 
-    30-column format:
+    30-column format + ESIC:
       Cols A-L: SR.NO, NAME, DESIG, PAY, AGP, GROSS_BASIC, DA, HRA, CLA, HOD_ALLOW, SPECIAL_ALLOW, GROSS_SALARY (monthly CTC)
-      Cols M-U: PRESENT_DAYS, BASIC, DA, HRA, CLA, HOD_ALLOW, SPECIAL_ALLOW, ARREARS, GROSS_SALARY (current-month earnings)
-      Cols V-AF: PF, PT, BUS, TDS, ADVANCE, STAFF_QTRS, ELECTRICITY, LOCAL_MART, TOTAL_DED, NET_PAY, SIGNATURE (deductions + summary)
+      Cols M-U: PAYABLE_DAYS, BASIC, DA, HRA, CLA, HOD_ALLOW, SPECIAL_ALLOW, ARREARS, GROSS_SALARY (current-month earnings)
+      Cols V-AH: PF, PT, ESIC, BUS, TDS, ADVANCE, STAFF_QTRS, ELECTRICITY, LOCAL_MART, TOTAL_DED, NET_PAY, SIGNATURE (deductions + summary)
     """
     role = (current_user.get("role") or "").lower()
     if role not in ("super_admin", "admin", "hr", "institute_admin", "branch_admin", "finance", "finance_head"):
@@ -1250,7 +1321,7 @@ async def download_sgi_salary_statement(
     hdr_font = Font(name="Arial", size=11, bold=True)
     grey_fill = PatternFill(start_color="E8E8E8", end_color="E8E8E8", fill_type="solid")
 
-    total_cols = 32
+    total_cols = 33
     last_col_letter = get_column_letter(total_cols)
 
     # === Header ===
@@ -1280,7 +1351,7 @@ async def download_sgi_salary_statement(
     ws["A3"].alignment = center
 
     # Determine monthly days from first payroll (all should match; use for the "MONTHLY DAYS" note)
-    monthly_days = int(payrolls[0].get("working_days") or 30)
+    monthly_days = int(payrolls[0].get("month_days") or payrolls[0].get("working_days") or 30)
     ws["Q5"] = f"MONTHLY DAYS: {monthly_days}"
     ws["Q5"].font = bold
     ws["Q5"].alignment = center
@@ -1290,8 +1361,8 @@ async def download_sgi_salary_statement(
     ws.merge_cells("A6:C6"); ws["A6"] = ""
     ws.merge_cells("D6:L6"); ws["D6"] = "MONTHLY CTC"
     ws.merge_cells("M6:U6"); ws["M6"] = "EARNED THIS MONTH"
-    ws.merge_cells("V6:AD6"); ws["V6"] = "DEDUCTIONS"
-    ws.merge_cells("AE6:AG6"); ws["AE6"] = ""
+    ws.merge_cells("V6:AE6"); ws["V6"] = "DEDUCTIONS"
+    ws.merge_cells("AF6:AH6"); ws["AF6"] = ""
     for cell_ref in ["D6", "M6", "V6"]:
         c = ws[cell_ref]
         c.font = hdr_font; c.alignment = center; c.fill = grey_fill; c.border = box
@@ -1304,9 +1375,9 @@ async def download_sgi_salary_statement(
         "D.A.", "H.R.A.", "C.L.A.", "H.O.D. ALLOWANCE", "SPECIAL ALLOWANCE", "GROSS SALARY",
         # M-U (9 cols)
         "PRESENT DAYS", "BASIC", "D.A.", "H.R.A.", "C.L.A.", "H.O.D. ALLOWANCE", "SPECIAL ALLOWANCE", "ARREARS", "GROSS SALARY",
-        # V-AD (9 cols) — deductions
-        "PROVIDENT FUND", "PROFESSION TAX", "BUS CHARGES", "TDS", "ADVANCE", "STAFF QUARTERS", "ELECTRICITY", "LOCAL MART DEDUCTION", "TOTAL DEDUCTION",
-        # AE-AG (3 cols)
+        # V-AE (10 cols) — deductions
+        "PROVIDENT FUND", "PROFESSION TAX", "ESIC", "BUS CHARGES", "TDS", "ADVANCE", "STAFF QUARTERS", "ELECTRICITY", "LOCAL MART DEDUCTION", "TOTAL DEDUCTION",
+        # AF-AH (3 cols)
         "NET PAYABLE", "SIGNATURE", "",
     ]
     for idx, h in enumerate(headers_row7, start=1):
@@ -1315,7 +1386,7 @@ async def download_sgi_salary_statement(
 
     # === Data rows ===
     data_start = 8
-    totals = {k: 0.0 for k in ["pay","agp","gross_basic","da","hra","cla","hod","special","gross_sal_ctc","basic","da2","hra2","cla2","hod2","special2","arrears","gross_sal_earned","pf","pt","bus","tds","adv","sq","elec","lm","tot_ded","net"]}
+    totals = {k: 0.0 for k in ["pay","agp","gross_basic","da","hra","cla","hod","special","gross_sal_ctc","basic","da2","hra2","cla2","hod2","special2","arrears","gross_sal_earned","pf","pt","esic","bus","tds","adv","sq","elec","lm","tot_ded","net"]}
 
     for i, p in enumerate(payrolls, start=1):
         emp = emp_map.get(p["employee_id"], {})
@@ -1345,6 +1416,7 @@ async def download_sgi_salary_statement(
 
         pf = float(p.get("pf") or 0)
         pt = float(p.get("professional_tax") or 0)
+        esic = float(p.get("esi") or 0)
         bus = float(p.get("bus_charges") or 0)
         tds = float(p.get("tds") or 0)
         adv = float(p.get("advance") or 0)
@@ -1360,7 +1432,7 @@ async def download_sgi_salary_statement(
             da_ctc, hra_ctc, cla_ctc, hod_ctc, special_ctc, gross_sal_ctc,
             present,
             basic_earned, da_e, hra_e, cla_e, hod_e, special_e, arrears, gross_sal_earned,
-            pf, pt, bus, tds, adv, sq, elec, lm, tot_ded,
+            pf, pt, esic, bus, tds, adv, sq, elec, lm, tot_ded,
             net, "", "",
         ]
         for col, v in enumerate(vals, start=1):
@@ -1385,7 +1457,7 @@ async def download_sgi_salary_statement(
         totals["basic"] += basic_earned; totals["da2"] += da_e; totals["hra2"] += hra_e
         totals["cla2"] += cla_e; totals["hod2"] += hod_e; totals["special2"] += special_e
         totals["arrears"] += arrears; totals["gross_sal_earned"] += gross_sal_earned
-        totals["pf"] += pf; totals["pt"] += pt; totals["bus"] += bus; totals["tds"] += tds
+        totals["pf"] += pf; totals["pt"] += pt; totals["esic"] += esic; totals["bus"] += bus; totals["tds"] += tds
         totals["adv"] += adv; totals["sq"] += sq; totals["elec"] += elec; totals["lm"] += lm
         totals["tot_ded"] += tot_ded; totals["net"] += net
 
@@ -1400,7 +1472,7 @@ async def download_sgi_salary_statement(
         totals["da"], totals["hra"], totals["cla"], totals["hod"], totals["special"], totals["gross_sal_ctc"],
         "",  # present days column — no total
         totals["basic"], totals["da2"], totals["hra2"], totals["cla2"], totals["hod2"], totals["special2"], totals["arrears"], totals["gross_sal_earned"],
-        totals["pf"], totals["pt"], totals["bus"], totals["tds"], totals["adv"], totals["sq"], totals["elec"], totals["lm"], totals["tot_ded"],
+        totals["pf"], totals["pt"], totals["esic"], totals["bus"], totals["tds"], totals["adv"], totals["sq"], totals["elec"], totals["lm"], totals["tot_ded"],
         totals["net"], "", "",
     ]
     for col, v in enumerate(tot_vals, start=4):
@@ -1416,8 +1488,8 @@ async def download_sgi_salary_statement(
         7: 8, 8: 8, 9: 8, 10: 10, 11: 12, 12: 12,  # DA HRA CLA HOD Special Gross Sal
         13: 9,  # Present days
         14: 9, 15: 8, 16: 8, 17: 8, 18: 10, 19: 12, 20: 8, 21: 12,  # earnings (basic to gross_sal_earned)
-        22: 10, 23: 10, 24: 8, 25: 8, 26: 8, 27: 11, 28: 10, 29: 12, 30: 11,  # deductions
-        31: 11, 32: 12,  # net, signature
+        22: 10, 23: 10, 24: 8, 25: 8, 26: 8, 27: 8, 28: 11, 29: 10, 30: 12, 31: 11,  # deductions incl ESIC
+        32: 11, 33: 12,  # net, signature
     }
     for col_num, w in widths.items():
         ws.column_dimensions[get_column_letter(col_num)].width = w

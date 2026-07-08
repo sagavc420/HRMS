@@ -55,6 +55,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [showRejectDialog, setShowRejectDialog] = useState(null);
   const [editingPayroll, setEditingPayroll] = useState(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState('all');
   const [formData, setFormData] = useState({ employee_id: '', month: monthFilter });
 
   const fetchPayroll = useCallback(async () => {
@@ -95,7 +96,8 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     if (!selectedEntity) { toast.error('Select an institute first'); return; }
     setGenerating(true);
     try {
-      const res = await fetch(`${API_URL}/api/payroll/generate-bulk?entity_id=${selectedEntity.entity_id}&month=${monthFilter}`, {
+      const catParam = bulkCategory && bulkCategory !== 'all' ? `&category=${encodeURIComponent(bulkCategory)}` : '';
+      const res = await fetch(`${API_URL}/api/payroll/generate-bulk?entity_id=${selectedEntity.entity_id}&month=${monthFilter}${catParam}`, {
         method: 'POST', headers: getHeaders(), credentials: 'include'
       });
       if (res.ok) {
@@ -294,6 +296,17 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                     <DialogHeader><DialogTitle>Bulk Generate Payroll</DialogTitle></DialogHeader>
                     <div className="space-y-4 mt-4">
                       <p className="text-sm text-slate-600">Generate payroll for all active employees in <strong>{selectedEntity?.name || 'selected institute'}</strong> for <strong>{formatMonth(monthFilter)}</strong>.</p>
+                      <div className="space-y-1.5">
+                        <Label>Staff Category</Label>
+                        <Select value={bulkCategory} onValueChange={setBulkCategory}>
+                          <SelectTrigger data-testid="bulk-category-select"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Staff</SelectItem>
+                            <SelectItem value="Teaching">Teaching</SelectItem>
+                            <SelectItem value="Non-Teaching">Non-Teaching</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
                       <p className="text-xs text-amber-600">Employees with existing payroll for this month will be skipped.</p>
                       <div className="flex justify-end gap-3 pt-2">
                         <Button variant="outline" onClick={() => setIsBulkDialogOpen(false)}>Cancel</Button>
@@ -425,7 +438,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   <CardContent className="space-y-1.5 text-sm px-3 pb-3">
                     {((selectedPayroll.salary_type || 'breakdown') === 'consolidated' ? [
                       ['Pay (CTC)', selectedPayroll.consolidated_salary],
-                      [`Present / Working`, `${selectedPayroll.present_days}/${selectedPayroll.working_days}`, true],
+                      [`Payable / Month Days`, `${selectedPayroll.payable_days ?? selectedPayroll.present_days}/${selectedPayroll.month_days || selectedPayroll.working_days}`, true],
                       ['Basic (earned)', selectedPayroll.basic_salary],
                     ] : [
                       ['Pay', selectedPayroll.pay],
@@ -449,6 +462,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   <CardContent className="space-y-1.5 text-sm px-3 pb-3">
                     {[
                       ['PF', selectedPayroll.pf],
+                      ['ESIC', selectedPayroll.esi],
                       ['Prof. Tax', selectedPayroll.professional_tax],
                       ['TDS', selectedPayroll.tds],
                       ['Bus Charges', selectedPayroll.bus_charges],
@@ -486,11 +500,11 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
             <p className="text-xs text-slate-500">{editingPayroll && formatMonth(editingPayroll.month)} · Admin / HR / Finance can edit values; system recomputes Gross & Net automatically.</p>
             {editingPayroll && (
               <div className="mt-2 p-2 rounded bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 text-[11px] text-emerald-900 dark:text-emerald-100">
-                <strong>Basis:</strong> Payable Days {editingPayroll.payable_days ?? '—'} / Working Days {editingPayroll.working_days ?? '—'}
+                <strong>Basis:</strong> Payable Days {editingPayroll.payable_days ?? '—'} / Month Days {editingPayroll.month_days || editingPayroll.working_days || '—'}
                 {editingPayroll.approved_leave_days !== undefined && (
                   <> · Present {editingPayroll.present_days ?? 0} + Approved Leaves {editingPayroll.approved_leave_days ?? 0}</>
                 )}
-                {' '}(from HR&apos;s locked monthly approval — salary uses <strong>payable days</strong>, not just present days).
+                {' '}(Payable Days = month days − unapproved absences; week-offs, holidays &amp; paid leaves count as payable. Salary is prorated on <strong>payable days</strong>).
               </div>
             )}
           </DialogHeader>
@@ -605,12 +619,14 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <p className="col-span-2 text-xs font-semibold uppercase text-slate-500">Deductions</p>
                 {(editingPayroll.salary_type === 'consolidated' ? [
                   ['Professional Tax', 'professional_tax'],
+                  ['ESIC', 'esi'],
                   ['TDS', 'tds'],
                   ['Advance', 'advance'],
                   ['Local Mart Deduction', 'local_mart_deduction'],
                   ['Other Deductions', 'other_deductions'],
                 ] : [
                   ['Provident Fund', 'pf'],
+                  ['ESIC', 'esi'],
                   ['Professional Tax', 'professional_tax'],
                   ['TDS', 'tds'],
                   ['Bus Charges', 'bus_charges'],

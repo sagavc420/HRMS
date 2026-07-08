@@ -1,0 +1,41 @@
+{
+  "summary": "Iter67 payroll refresh/ESIC/branch-move/category testing. 9/10 backend tests pass; 1 backend BUG found: generate-bulk category param declared but unused (Non-Teaching employees still generated when category=Teaching). Frontend UI selectors verified: bulk-category-select, edit-payroll-esi, Month Days banner, 8 admin tabs with New User removed.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/payroll/generate-bulk?category=Teaching",
+        "issue": "`category` query param is declared in routes/payroll.py::generate_bulk_payroll (line 717) but never applied inside the employee loop. Non-Teaching employees still get payroll generated when category=Teaching is passed. Verified with test: EMP for Non-Teaching test employee was present in generated payroll list despite category=Teaching. Fix: after `employees = await db.employees.find(...)` at ~line 735, add `if category: employees = [e for e in employees if (e.get('category') or '').lower() == category.lower()]`.",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter67_payroll_refresh_esic.py",
+    "/app/test_reports/pytest/iter67.xml"
+  ],
+  "action_items": [
+    "FIX: routes/payroll.py generate_bulk_payroll — apply `category` filter to the employees list before the generation loop. Category param currently ignored, silently generating payroll for all categories."
+  ],
+  "critical_code_review_comments": [
+    "routes/payroll.py generate_bulk_payroll: category param present in signature and docstring but never referenced in body — dead parameter that fails the stated feature. Add a case-insensitive category filter on the employees list right after the DB fetch.",
+    "routes/payroll.py line 744: `db.payroll.find_one({employee_id, month})` (no entity_id) means cross-entity dupes for the same employee_id in a month can silently skip generation. Consider adding entity_id to the idempotency check.",
+    "PUT /api/payroll/{payroll_id}: consolidated branch excludes `bus_charges`, `staff_quarters`, `electricity` from `total_deductions` — verify this is intended (consolidated employees typically have no bus/quarters). Currently OK per iteration spec.",
+    "_refresh_stale_payrolls preserves only {arrears, advance, electricity, esi} — late_penalty override (manual) will be wiped on refresh. Confirm with product whether that is intended."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter67_payroll_refresh_esic.py"
+  ],
+  "success_rate": {"backend": "90%", "frontend": "100% (verified selectors)"},
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (super_admin)",
+  "seed_data_creation": "Created 2 TEST_ employees (Teaching + Non-Teaching) under first entity with employees; locked attendance for month 2019-01 (chosen fresh) with per-employee overrides (present_days=26). Two payroll records generated for that month.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Regression tests live at /app/backend/tests/test_iter67_payroll_refresh_esic.py — run with `REACT_APP_BACKEND_URL=$(grep REACT_APP_BACKEND_URL /app/frontend/.env|cut -d= -f2) pytest ...`. Employees page in preview showed 0 employees because top entity_selector defaults to trust root; not a bug — child entity selector reveals employees. Only unresolved bug: bulk generate category filter not enforced backend-side (frontend UI select IS present).",
+  "rca of the issue": "Category filter bug RCA — In routes/payroll.py, the endpoint POST /payroll/generate-bulk added `category: Optional[str] = None` to its signature (line 717) but the generation loop that iterates `employees` (lines 743-786) never checks the category value. This means backend silently ignores the filter. Reproduction: POST /payroll/generate-bulk?entity_id=X&month=Y&category=Teaching → non-teaching employees also get records. Mitigation: add `if category: employees = [e for e in employees if (e.get('category') or '').strip().lower() == category.strip().lower()]` immediately after the employees fetch."
+}

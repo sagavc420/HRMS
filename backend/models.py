@@ -511,10 +511,11 @@ class PayrollRecord(BaseModel):
     net_salary: float = 0
     attendance_percentage: float = 0
     working_days: int = 0
+    month_days: int = 0                      # Calendar days in the month (proration denominator)
     present_days: int = 0
     approved_leave_days: float = 0           # Paid leaves (CL/SL/EL/CompOff) — count as present
     unapproved_absent_days: float = 0        # Unauthorised / unapproved absent → LOP
-    payable_days: float = 0                  # = present_days + approved_leave_days
+    payable_days: float = 0                  # = month_days − unapproved absences (weekoffs/holidays/paid leave count)
     lop_amount: float = 0                    # Salary deducted for unapproved absences
     status: str = "draft"
     processed_date: Optional[str] = None

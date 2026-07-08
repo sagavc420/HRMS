@@ -10,7 +10,6 @@ import { Textarea } from '../components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { CorrectionRequestsAdmin } from '../components/CorrectionRequestsAdmin';
 import MasterDirectory from '../components/MasterDirectory';
-import CreateUser from '../components/CreateUser';
 import DepartmentsManager from '../components/DepartmentsManager';
 import SystemConfig from '../components/SystemConfig';
 import RoleManagement from './RoleManagement';
@@ -1049,12 +1048,9 @@ export default function AdminPanel() {
 
       <Tabs defaultValue="directory" className="w-full">
         <div className="overflow-x-auto">
-        <TabsList className="grid w-full min-w-[900px] md:min-w-0 grid-cols-9">
+        <TabsList className="grid w-full min-w-[800px] md:min-w-0 grid-cols-8">
           <TabsTrigger value="directory" data-testid="tab-directory" className="flex items-center gap-1.5">
             <Users className="w-4 h-4" /> Directory
-          </TabsTrigger>
-          <TabsTrigger value="new-user" data-testid="tab-new-user" className="flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4" /> New User
           </TabsTrigger>
           <TabsTrigger value="roles" data-testid="tab-roles" className="flex items-center gap-1.5">
             <Shield className="w-4 h-4" /> Roles
@@ -1081,7 +1077,6 @@ export default function AdminPanel() {
         </div>
 
         <TabsContent value="directory" className="mt-6"><MasterDirectory /></TabsContent>
-        <TabsContent value="new-user" className="mt-6"><CreateUser /></TabsContent>
         <TabsContent value="roles" className="mt-6"><RoleManagement embedded /></TabsContent>
         <TabsContent value="face" className="mt-6"><FaceRegistrationManagement /></TabsContent>
         <TabsContent value="corrections" className="mt-6"><CorrectionRequestsAdmin isSuperAdmin={true} /></TabsContent>
