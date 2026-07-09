@@ -226,6 +226,7 @@ class Employee(BaseModel):
     other_allowance: float = 0
     # Deduction components
     provident_fund: float = 0
+    esic: float = 0
     profession_tax: float = 0
     bus: float = 0
     accommodation: float = 0
@@ -289,6 +290,7 @@ class EmployeeCreate(BaseModel):
     special_allowance: float = 0
     other_allowance: float = 0
     provident_fund: float = 0
+    esic: float = 0
     profession_tax: float = 0
     bus: float = 0
     accommodation: float = 0

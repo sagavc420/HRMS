@@ -621,7 +621,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   ['Professional Tax', 'professional_tax'],
                   ['ESIC', 'esi'],
                   ['TDS', 'tds'],
+                  ['Bus Charges', 'bus_charges'],
                   ['Advance', 'advance'],
+                  ['Staff Quarters', 'staff_quarters'],
+                  ['Electricity', 'electricity'],
                   ['Local Mart Deduction', 'local_mart_deduction'],
                   ['Other Deductions', 'other_deductions'],
                 ] : [

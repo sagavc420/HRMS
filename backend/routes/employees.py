@@ -293,7 +293,7 @@ async def update_employee(employee_id: str, emp_data: dict, current_user: dict =
         "basic_salary", "pay_scale", "gross_salary", "agp", "da", "hra", "cla",
         "hod_allowance", "special_allowance", "other_allowance", "consolidated_salary",
         "provident_fund", "profession_tax", "bus", "accommodation", "tds",
-        "localmart", "other_deduction",
+        "localmart", "other_deduction", "esic",
         "pf_applicable", "pt_applicable", "local_mart_applicable",
     ]
     # Attendance-override fields (late_check_in_after, morning_half_day_after) are non-salary — gated by employees.edit only

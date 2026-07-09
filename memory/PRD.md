@@ -653,6 +653,14 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Removed 'New User' tab** from Super Admin Panel (users are created via Employee Master); 8 tabs remain.
 - Tested: testing_agent iteration_67 (9/10 backend; category-filter edit had been lost to a file-write race, re-applied and re-verified via curl: Teaching→1 generated, Non-Teaching→1 generated). Regression tests: /app/backend/tests/test_iter67_payroll_refresh_esic.py
 
+### Iteration 58 (Jun 2026) — ESIC in Employee Master + ALL master deductions for Consolidated staff
+- New `esic` field on Employee master (Add form `esic-input`, Edit dialog `edit-esic`, Bulk Edit). Gated by employees.edit_salary.
+- Payroll compute reads ESIC from master (override per-month via payroll edit); persist-to-master maps `esi`→`esic` and `tds`→`tds`.
+- **Consolidated staff FIX**: Bus, Staff Quarters, TDS, Electricity, ESIC master deductions now apply to consolidated payroll (previously only PT/Advance/LocalMart/Other) — fixes "staff quarters not visible in payroll deductions". PUT recompute + payroll edit dialog (consolidated) now expose all these fields.
+- Auto-refresh re-reads ESIC/TDS/Bus/Quarters from master (arrears/advance/electricity remain per-month one-offs).
+- Verified E2E via curl (master esic 112 + accommodation 800 → payroll ded 912; master esic→150 auto-refreshed) + UI screenshot.
+- LESSON: NEVER apply parallel search_replace edits to the SAME file (routes/payroll.py) — parallel writes clobber each other and can append duplicated corrupt tail lines. Edit large files sequentially and re-verify with grep after batches.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

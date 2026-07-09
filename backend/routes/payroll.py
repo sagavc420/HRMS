@@ -182,8 +182,14 @@ async def _compute_payroll_for_employee(
         else:
             local_mart = 0
         other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
-        esi = float(overrides.get("esi", 0))
-        total_ded = round(professional_tax + esi + advance + local_mart + other_deductions, 2)
+        # All master deduction categories apply to consolidated staff too
+        bus_charges = float(overrides.get("bus_charges", emp.get("bus") or 0))
+        staff_quarters = float(overrides.get("staff_quarters", emp.get("accommodation") or 0))
+        tds = float(overrides.get("tds", emp.get("tds") or 0))
+        electricity = float(overrides.get("electricity", 0))
+        esi = float(overrides.get("esi", emp.get("esic") or 0))
+        total_ded = round(professional_tax + esi + tds + bus_charges + advance
+                          + staff_quarters + electricity + local_mart + other_deductions, 2)
         net_salary = round(gross - total_ded, 2)
 
         return {
@@ -198,9 +204,9 @@ async def _compute_payroll_for_employee(
             "gross_salary": gross,
             "pf": 0, "esi": esi,
             "professional_tax": professional_tax,
-            "tds": 0, "leave_deduction": 0, "late_penalty": 0,
-            "bus_charges": 0, "advance": advance,
-            "staff_quarters": 0, "electricity": 0,
+            "tds": tds, "leave_deduction": 0, "late_penalty": 0,
+            "bus_charges": bus_charges, "advance": advance,
+            "staff_quarters": staff_quarters, "electricity": electricity,
             "local_mart_deduction": local_mart,
             "other_deductions": other_deductions,
             "total_deductions": total_ded,
@@ -290,7 +296,7 @@ async def _compute_payroll_for_employee(
         local_mart = 0
 
     other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
-    esi = float(overrides.get("esi", 0))
+    esi = float(overrides.get("esi", emp.get("esic") or 0))
 
     # Late penalty is manual-only now — the locked monthly snapshot already deducts
     # late-mark days from payable_days, so auto-computing here would double-deduct.
@@ -434,7 +440,8 @@ async def _refresh_stale_payrolls(payrolls: list) -> list:
     Skips records that are finalized / paid or were manually edited (updated_by set).
     Processed / verified / approved records DO refresh (status & approval flags are kept) —
     HR corrections in the master must reflect until the money actually goes out.
-    Per-month one-off values (arrears, advance, electricity, ESIC) are preserved.
+    Per-month one-off values (arrears, advance, electricity) are preserved; ESIC/TDS/Bus/
+    Staff Quarters re-read from the employee master.
     """
     approvals_cache: Dict[tuple, Optional[dict]] = {}
     emp_ids = list({p["employee_id"] for p in payrolls})
@@ -469,9 +476,10 @@ async def _refresh_stale_payrolls(payrolls: list) -> list:
         payable = None
         if snap and snap.get("payable_days") is not None:
             payable = float(snap["payable_days"])
-        # Preserve per-month manual one-offs; auto late-penalty is dropped (payable days
-        # from the snapshot already account for late-mark deductions)
-        overrides = {k: float(p.get(k) or 0) for k in ("arrears", "advance", "electricity", "esi")}
+        # Preserve per-month manual one-offs; ESIC/TDS/Bus/Quarters re-read from master.
+        # Auto late-penalty is dropped (payable days from the snapshot already account
+        # for late-mark deductions)
+        overrides = {k: float(p.get(k) or 0) for k in ("arrears", "advance", "electricity")}
         try:
             computed = await _compute_payroll_for_employee(
                 emp, working_days=working, present_days=present, approved_leave_days=leaves,
@@ -631,10 +639,13 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
             esi = float(merged.get("esi") or 0)
             tds = float(merged.get("tds") or 0)
             advance = float(merged.get("advance") or 0)
+            bus = float(merged.get("bus_charges") or 0)
+            sq = float(merged.get("staff_quarters") or 0)
+            elec = float(merged.get("electricity") or 0)
             local_mart = float(merged.get("local_mart_deduction") or 0)
             other_ded = float(merged.get("other_deductions") or 0)
             late_pen = float(merged.get("late_penalty") or 0)
-            total_ded = prof_tax + esi + tds + advance + local_mart + other_ded + late_pen
+            total_ded = prof_tax + esi + tds + advance + bus + sq + elec + local_mart + other_ded + late_pen
             body["professional_tax"] = round(prof_tax, 2)
             body["total_deductions"] = round(total_ded, 2)
             body["net_salary"] = round(gross - total_ded, 2)
@@ -679,9 +690,11 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
             "consolidated_salary": "consolidated_salary",
             "salary_type": "salary_type",
             "pf": "provident_fund",
+            "esi": "esic",
             "professional_tax": "profession_tax",
             "bus_charges": "bus",
             "staff_quarters": "accommodation",
+            "tds": "tds",
             "local_mart_deduction": "localmart",
             "other_deductions": "other_deduction",
         }

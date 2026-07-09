@@ -77,7 +77,7 @@ export default function Employees() {
     salary_type: 'breakdown', consolidated_salary: '',
     gross_salary: '', basic_salary: '', agp: '', da: '', hra: '', cla: '',
     hod_allowance: '', special_allowance: '', other_allowance: '',
-    provident_fund: '', profession_tax: '', bus: '', accommodation: '', tds: '', localmart: '', other_deduction: '',
+    provident_fund: '', esic: '', profession_tax: '', bus: '', accommodation: '', tds: '', localmart: '', other_deduction: '',
     pf_applicable: true, pt_applicable: true, local_mart_applicable: true,
     highest_qualification: '', specialization: '', experience_years: 0, address: '',
     bank_name: '', bank_account: '', ifsc_code: ''
@@ -142,6 +142,7 @@ export default function Employees() {
           special_allowance: parseFloat(formData.special_allowance) || 0,
           other_allowance: parseFloat(formData.other_allowance) || 0,
           provident_fund: parseFloat(formData.provident_fund) || 0,
+          esic: parseFloat(formData.esic) || 0,
           profession_tax: parseFloat(formData.profession_tax) || 0,
           bus: parseFloat(formData.bus) || 0,
           accommodation: parseFloat(formData.accommodation) || 0,
@@ -512,7 +513,7 @@ export default function Employees() {
       if (!bulkEditEnabled[key]) continue;
       const v = bulkEditData[key];
       // Numeric fields → parseFloat; boolean flags → as-is
-      const numericFields = new Set(['basic_salary','agp','da','hra','cla','hod_allowance','special_allowance','other_allowance','provident_fund','profession_tax','tds','bus','accommodation','localmart','other_deduction','consolidated_salary']);
+      const numericFields = new Set(['basic_salary','agp','da','hra','cla','hod_allowance','special_allowance','other_allowance','provident_fund','esic','profession_tax','tds','bus','accommodation','localmart','other_deduction','consolidated_salary']);
       const boolFields = new Set(['pf_applicable','pt_applicable','local_mart_applicable']);
       const timeFields = new Set(['late_check_in_after','morning_half_day_after']);
       if (numericFields.has(key)) payload[key] = parseFloat(v) || 0;
@@ -1042,6 +1043,10 @@ export default function Employees() {
                       <Label>Bus</Label>
                       <Input type="number" value={formData.bus} onChange={(e) => setFormData({ ...formData, bus: e.target.value })} data-testid="bus-input" />
                     </div>
+                    <div className="space-y-1">
+                      <Label>ESIC</Label>
+                      <Input type="number" value={formData.esic} onChange={(e) => setFormData({ ...formData, esic: e.target.value })} data-testid="esic-input" />
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div className="space-y-1">
@@ -1503,6 +1508,7 @@ export default function Employees() {
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div><Label className="text-xs">ESIC</Label><Input type="number" value={editingEmployee.esic ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, esic: parseFloat(e.target.value) || 0})} data-testid="edit-esic" /></div>
                 <div><Label className="text-xs">Bus</Label><Input type="number" value={editingEmployee.bus ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, bus: parseFloat(e.target.value) || 0})} data-testid="edit-bus" /></div>
                 <div><Label className="text-xs">Staff Quarters</Label><Input type="number" value={editingEmployee.accommodation ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, accommodation: parseFloat(e.target.value) || 0})} data-testid="edit-accommodation" /></div>
                 <div><Label className="text-xs">TDS</Label><Input type="number" value={editingEmployee.tds ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, tds: parseFloat(e.target.value) || 0})} data-testid="edit-tds" /></div>
@@ -1615,6 +1621,7 @@ export default function Employees() {
               {[
                 { k: 'provident_fund', label: 'Provident Fund', type: 'num' },
                 { k: 'pf_applicable', label: 'PF applicable', type: 'bool' },
+                { k: 'esic', label: 'ESIC', type: 'num' },
                 { k: 'profession_tax', label: 'Prof. Tax', type: 'num' },
                 { k: 'pt_applicable', label: 'Prof. Tax applicable', type: 'bool' },
                 { k: 'localmart', label: 'Local Mart', type: 'num' },
