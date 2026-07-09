@@ -226,8 +226,9 @@ function EditEmployeeDialog({ row, onClose, onSave }) {
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Present Days</Label>
-              <Input type="number" min="0" max="31" value={present}
+              <Input type="number" step="0.5" min="0" max="31" value={present}
                 onChange={(e) => setPresent(e.target.value)} data-testid="ma-edit-present" />
+              <p className="text-[10px] text-slate-500">Half-days allowed — e.g. 24.5</p>
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Approved Leaves</Label>
@@ -291,8 +292,8 @@ export function MonthlyAttendanceApproval({ entityId }) {
       setLateRatio(d.late_to_day_ratio || 3);
       const hols = await safeJson(holRes);
       setHolidays(Array.isArray(hols) ? hols : []);
-      // Reset overrides whenever a new month is loaded
-      setOverrides({});
+      // NOTE: pending overrides are intentionally KEPT across refreshes (e.g. after toggling
+      // a holiday) — they are only cleared when the month/entity changes or after locking.
     } catch (e) {
       toast.error(e.message);
     } finally {
@@ -303,6 +304,9 @@ export function MonthlyAttendanceApproval({ entityId }) {
   useEffect(() => {
     if (entityId) refresh();
   }, [entityId, month, refresh]);
+
+  // Clear pending overrides only when switching month / entity
+  useEffect(() => { setOverrides({}); }, [entityId, month]);
 
   const approve = async () => {
     if (!entityId) return;
@@ -329,6 +333,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
       const d = await safeJson(res);
       if (!res.ok) throw new Error(d.detail || 'Failed to approve');
       toast.success(d.message);
+      setOverrides({});
       refresh();
     } catch (e) {
       toast.error(e.message);

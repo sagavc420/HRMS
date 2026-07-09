@@ -661,6 +661,13 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Verified E2E via curl (master esic 112 + accommodation 800 → payroll ded 912; master esic→150 auto-refreshed) + UI screenshot.
 - LESSON: NEVER apply parallel search_replace edits to the SAME file (routes/payroll.py) — parallel writes clobber each other and can append duplicated corrupt tail lines. Edit large files sequentially and re-verify with grep after batches.
 
+### Iteration 59 (Jun 2026) — Employee selection for bulk payroll & statement + override persistence fix + half-days
+- **Bulk Generate Payroll dialog**: Select-All + per-employee checkboxes (filtered by category); backend `generate-bulk` accepts JSON body `{employee_ids:[...]}`.
+- **Salary Statement dialog** (replaces 3 buttons): category select (All/Teaching/Non-Teaching) + Select-All + per-employee checkboxes; backend `statement/download` accepts `employee_ids` csv param.
+- **BUG FIX — manual present-day edits disappeared after lock & approve**: two root causes fixed: (1) frontend cleared pending overrides on every refresh (e.g. after toggling a holiday) — now only cleared on month/entity change or after locking; (2) `approve` endpoint rebuilt the snapshot from raw attendance on re-lock, dropping previously saved overrides — now carries forward `has_override` employees from the prior lock (new body overrides win).
+- **Half-day (0.5) support**: attendance records with half_day count as 0.5 present in the snapshot; override inputs accept 0.5 steps; float casts through approve → snapshot → payroll (`PayrollRecord.present_days` now float).
+- Verified E2E via curl: override 24.5 survived unlock→re-approve; selective bulk generated only chosen employee; statement filtered xlsx 200 OK. UI verified via screenshot.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

@@ -363,7 +363,7 @@ async def _get_locked_attendance(employee_id: str, entity_id: str, month: str):
         return None
     return {
         "working_days": int(snap.get("working_days") or approval.get("working_days") or 0),
-        "present_days": int(snap.get("present_days") or 0),
+        "present_days": float(snap.get("present_days") or 0),
         "approved_leave_days": float(snap.get("approved_leave_days") or 0),
         "late_marks": int(snap.get("late_marks") or 0),
         "payable_days": float(snap["payable_days"]) if snap.get("payable_days") is not None else None,
@@ -471,7 +471,7 @@ async def _refresh_stale_payrolls(payrolls: list) -> list:
                          if e.get("employee_id") == p["employee_id"]), None)
         working = int((snap or {}).get("working_days") or (approval or {}).get("working_days")
                       or p.get("working_days") or 0)
-        present = int((snap or {}).get("present_days") or p.get("present_days") or 0)
+        present = float((snap or {}).get("present_days") or p.get("present_days") or 0)
         leaves = float((snap or {}).get("approved_leave_days") or p.get("approved_leave_days") or 0)
         payable = None
         if snap and snap.get("payable_days") is not None:
@@ -727,10 +727,12 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
 
 
 @router.post("/payroll/generate-bulk")
-async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[str] = None, current_user: dict = Depends(require_permission("payroll.generate"))):
+async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[str] = None,
+                                request: Request = None,
+                                current_user: dict = Depends(require_permission("payroll.generate"))):
     """Generate payroll for all active employees in an entity (optionally filtered by
-    Teaching / Non-Teaching category). Requires HR to have locked the month's attendance
-    via /api/attendance/monthly-approval first."""
+    Teaching / Non-Teaching category and/or an explicit employee_ids selection passed
+    in the JSON body). Requires HR to have locked the month's attendance first."""
     approval = await db.monthly_attendance_approvals.find_one(
         {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0}
     )
@@ -748,8 +750,20 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
     employees = await db.employees.find({"entity_id": entity_id, "is_active": {"$ne": False}}, {"_id": 0}).to_list(1000)
     if category:
         employees = [e for e in employees if (e.get("category") or "").strip().lower() == category.strip().lower()]
+    # Optional explicit employee selection from JSON body
+    selected_ids = None
+    if request is not None:
+        try:
+            body = await request.json()
+            ids = body.get("employee_ids")
+            if isinstance(ids, list) and ids:
+                selected_ids = set(ids)
+        except Exception:
+            pass
+    if selected_ids is not None:
+        employees = [e for e in employees if e["employee_id"] in selected_ids]
     if not employees:
-        raise HTTPException(status_code=404, detail=f"No {category + ' ' if category else ''}employees found for this entity")
+        raise HTTPException(status_code=404, detail=f"No {category or ''} employees found for this selection".replace("  ", " "))
 
     generated = 0
     skipped = 0
@@ -771,7 +785,7 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
             computed = await _compute_payroll_for_employee(
                 emp,
                 working_days=int(snap.get("working_days") or approval.get("working_days") or 0),
-                present_days=int(snap.get("present_days") or 0),
+                present_days=float(snap.get("present_days") or 0),
                 approved_leave_days=float(snap.get("approved_leave_days") or 0),
                 late_marks=int(snap.get("late_marks") or 0),
                 payable_days=float(snap["payable_days"]) if snap.get("payable_days") is not None else None,
@@ -1290,6 +1304,7 @@ async def download_sgi_salary_statement(
     entity_id: str,
     month: str,
     category: Optional[str] = None,  # e.g., "Teaching" / "Non-Teaching"
+    employee_ids: Optional[str] = None,  # comma-separated selection; omit for all
     current_user: dict = Depends(get_current_user),
 ):
     """Download SGI monthly salary statement matching the manual Excel template exactly.
@@ -1317,6 +1332,14 @@ async def download_sgi_salary_statement(
         payrolls = [p for p in payrolls if (emp_map.get(p["employee_id"], {}).get("category") or "").lower() == category.lower()]
         if not payrolls:
             raise HTTPException(status_code=404, detail=f"No {category} employees found for {month}.")
+
+    # Explicit employee selection (checkboxes in the download dialog)
+    if employee_ids:
+        selected = {e.strip() for e in employee_ids.split(",") if e.strip()}
+        if selected:
+            payrolls = [p for p in payrolls if p["employee_id"] in selected]
+            if not payrolls:
+                raise HTTPException(status_code=404, detail="None of the selected employees have payroll records for this month.")
 
     # Build workbook manually via openpyxl so we get merged cells + styling exactly like the SGI template
     from openpyxl import Workbook

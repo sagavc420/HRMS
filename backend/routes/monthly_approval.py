@@ -111,10 +111,13 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             {"_id": 0},
         ).to_list(40)
         # Subtract days that fell on approved holidays — those count via paid_holiday_count, not as a real present day
-        present_days = sum(
-            1 for r in records
-            if r.get("status") == "present" and r.get("date") not in paid_holidays
-        )
+        # Half-day presents count as 0.5
+        present_days = 0.0
+        for r in records:
+            if r.get("status") != "present" or r.get("date") in paid_holidays:
+                continue
+            present_days += 0.5 if r.get("half_day") else 1.0
+        present_days = round(present_days, 1)
         half_days = sum(0.5 for r in records if r.get("half_day"))
         late_marks = sum(1 for r in records if r.get("late_mark"))
         approved_leave_days = await _count_approved_leave_days(emp_id, month)
@@ -122,8 +125,8 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         # Per-employee override (HR edits applied last)
         ov = overrides.get(emp_id, {})
         emp_working = int(ov.get("working_days") or working_days)
-        emp_present = int(ov["present_days"]) if "present_days" in ov else present_days
-        emp_leaves = float(ov["approved_leave_days"]) if "approved_leave_days" in ov else approved_leave_days
+        emp_present = round(float(ov["present_days"]), 1) if "present_days" in ov and ov["present_days"] is not None else present_days
+        emp_leaves = float(ov["approved_leave_days"]) if "approved_leave_days" in ov and ov["approved_leave_days"] is not None else approved_leave_days
         emp_late = int(ov["late_marks"]) if "late_marks" in ov else late_marks
         emp_paid_holidays = int(ov["paid_holidays"]) if "paid_holidays" in ov else paid_holiday_count
 
@@ -262,6 +265,21 @@ async def approve_monthly_attendance(
                         if k in ov}
         except Exception:
             pass  # no body / not JSON — fine
+
+    # CRITICAL: carry forward overrides saved in a previous lock of this month, so
+    # HR's manual edits survive an unlock → re-approve cycle (new body overrides win).
+    existing = await db.monthly_attendance_approvals.find_one(
+        {"entity_id": entity_id, "month": month}, {"_id": 0, "employees_snapshot": 1}
+    )
+    if existing:
+        for e in existing.get("employees_snapshot", []):
+            eid = e.get("employee_id")
+            if e.get("has_override") and eid and eid not in overrides_map:
+                overrides_map[eid] = {
+                    k: e.get(k) for k in
+                    ("present_days", "approved_leave_days", "late_marks", "paid_holidays", "working_days")
+                    if e.get(k) is not None
+                }
 
     snapshot = await _build_snapshot(entity_id, month, wd, overrides=overrides_map)
 

@@ -56,7 +56,31 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [editingPayroll, setEditingPayroll] = useState(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [bulkCategory, setBulkCategory] = useState('all');
+  const [bulkChecked, setBulkChecked] = useState({});
+  const [stmtOpen, setStmtOpen] = useState(false);
+  const [stmtCategory, setStmtCategory] = useState('all');
+  const [stmtChecked, setStmtChecked] = useState({});
   const [formData, setFormData] = useState({ employee_id: '', month: monthFilter });
+
+  const filterByCategory = useCallback((cat) => employees.filter(e =>
+    cat === 'all' || (e.category || '').trim().toLowerCase() === cat.toLowerCase()
+  ), [employees]);
+
+  // Default: select all matching employees whenever the dialogs open or category changes
+  useEffect(() => {
+    if (isBulkDialogOpen) {
+      const m = {};
+      filterByCategory(bulkCategory).forEach(e => { m[e.employee_id] = true; });
+      setBulkChecked(m);
+    }
+  }, [isBulkDialogOpen, bulkCategory, filterByCategory]);
+  useEffect(() => {
+    if (stmtOpen) {
+      const m = {};
+      filterByCategory(stmtCategory).forEach(e => { m[e.employee_id] = true; });
+      setStmtChecked(m);
+    }
+  }, [stmtOpen, stmtCategory, filterByCategory]);
 
   const fetchPayroll = useCallback(async () => {
     setLoading(true);
@@ -94,11 +118,16 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
 
   const handleBulkGenerate = async () => {
     if (!selectedEntity) { toast.error('Select an institute first'); return; }
+    const selectedIds = Object.keys(bulkChecked).filter(k => bulkChecked[k]);
+    if (selectedIds.length === 0) { toast.error('Select at least one employee'); return; }
     setGenerating(true);
     try {
       const catParam = bulkCategory && bulkCategory !== 'all' ? `&category=${encodeURIComponent(bulkCategory)}` : '';
       const res = await fetch(`${API_URL}/api/payroll/generate-bulk?entity_id=${selectedEntity.entity_id}&month=${monthFilter}${catParam}`, {
-        method: 'POST', headers: getHeaders(), credentials: 'include'
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getHeaders() },
+        body: JSON.stringify({ employee_ids: selectedIds }),
+        credentials: 'include'
       });
       if (res.ok) {
         const data = await res.json();
@@ -178,7 +207,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     } catch { toast.error('Export failed'); }
   };
 
-  const handleSalaryStatementDownload = async (category) => {
+  const handleSalaryStatementDownload = async (category, employeeIds) => {
     if (!selectedEntity?.entity_id) {
       toast.error('Please pick a specific institute (not the trust root) before downloading the statement.');
       return;
@@ -190,6 +219,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     try {
       const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter });
       if (category) params.append('category', category);
+      if (employeeIds && employeeIds.length > 0) params.append('employee_ids', employeeIds.join(','));
       const res = await fetch(`${API_URL}/api/payroll/statement/download?${params}`, { headers: getHeaders(), credentials: 'include' });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
@@ -307,6 +337,39 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                           </SelectContent>
                         </Select>
                       </div>
+                      {(() => {
+                        const list = filterByCategory(bulkCategory);
+                        const selCount = list.filter(e => bulkChecked[e.employee_id]).length;
+                        const allSel = list.length > 0 && selCount === list.length;
+                        return (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="flex items-center gap-2">
+                                <input type="checkbox" checked={allSel}
+                                  onChange={(e) => {
+                                    const m = { ...bulkChecked };
+                                    list.forEach(emp => { m[emp.employee_id] = e.target.checked; });
+                                    setBulkChecked(m);
+                                  }}
+                                  data-testid="bulk-select-all" />
+                                Select All ({selCount}/{list.length})
+                              </Label>
+                            </div>
+                            <div className="max-h-48 overflow-y-auto border rounded-md p-2 space-y-1" data-testid="bulk-employee-list">
+                              {list.map(emp => (
+                                <label key={emp.employee_id} className="flex items-center gap-2 text-sm py-0.5 cursor-pointer hover:bg-slate-50 rounded px-1">
+                                  <input type="checkbox" checked={!!bulkChecked[emp.employee_id]}
+                                    onChange={(e) => setBulkChecked({ ...bulkChecked, [emp.employee_id]: e.target.checked })}
+                                    data-testid={`bulk-emp-${emp.employee_id}`} />
+                                  <span className="flex-1">{emp.first_name} {emp.last_name}</span>
+                                  <span className="text-xs text-slate-400">{emp.category || '—'}</span>
+                                </label>
+                              ))}
+                              {list.length === 0 && <p className="text-xs text-slate-500 text-center py-2">No employees in this category</p>}
+                            </div>
+                          </div>
+                        );
+                      })()}
                       <p className="text-xs text-amber-600">Employees with existing payroll for this month will be skipped.</p>
                       <div className="flex justify-end gap-3 pt-2">
                         <Button variant="outline" onClick={() => setIsBulkDialogOpen(false)}>Cancel</Button>
@@ -325,17 +388,9 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               </Button>
             )}
             {(canApprovePayroll || canEditPayroll) && (
-              <>
-                <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => handleSalaryStatementDownload('Teaching')} data-testid="dl-statement-teaching">
-                  <Download className="w-4 h-4 mr-1.5" />Statement (Teaching)
-                </Button>
-                <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => handleSalaryStatementDownload('Non-Teaching')} data-testid="dl-statement-nonteaching">
-                  <Download className="w-4 h-4 mr-1.5" />Statement (Non-Teaching)
-                </Button>
-                <Button variant="outline" className="border-slate-500 text-slate-700 hover:bg-slate-50" onClick={() => handleSalaryStatementDownload(null)} data-testid="dl-statement-all">
-                  <Download className="w-4 h-4 mr-1.5" />Statement (All)
-                </Button>
-              </>
+              <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => setStmtOpen(true)} data-testid="dl-statement-open">
+                <Download className="w-4 h-4 mr-1.5" />Salary Statement
+              </Button>
             )}
           </div>
         </CardContent>
@@ -690,6 +745,70 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               </div>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Salary Statement Download Dialog — category + employee selection */}
+      <Dialog open={stmtOpen} onOpenChange={setStmtOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Download Salary Statement — {formatMonth(monthFilter)}</DialogTitle></DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="space-y-1.5">
+              <Label>Staff Category</Label>
+              <Select value={stmtCategory} onValueChange={setStmtCategory}>
+                <SelectTrigger data-testid="stmt-category-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Staff</SelectItem>
+                  <SelectItem value="Teaching">Teaching</SelectItem>
+                  <SelectItem value="Non-Teaching">Non-Teaching</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {(() => {
+              const list = filterByCategory(stmtCategory);
+              const selCount = list.filter(e => stmtChecked[e.employee_id]).length;
+              const allSel = list.length > 0 && selCount === list.length;
+              return (
+                <div className="space-y-1.5">
+                  <Label className="flex items-center gap-2">
+                    <input type="checkbox" checked={allSel}
+                      onChange={(e) => {
+                        const m = { ...stmtChecked };
+                        list.forEach(emp => { m[emp.employee_id] = e.target.checked; });
+                        setStmtChecked(m);
+                      }}
+                      data-testid="stmt-select-all" />
+                    Select All ({selCount}/{list.length})
+                  </Label>
+                  <div className="max-h-48 overflow-y-auto border rounded-md p-2 space-y-1" data-testid="stmt-employee-list">
+                    {list.map(emp => (
+                      <label key={emp.employee_id} className="flex items-center gap-2 text-sm py-0.5 cursor-pointer hover:bg-slate-50 rounded px-1">
+                        <input type="checkbox" checked={!!stmtChecked[emp.employee_id]}
+                          onChange={(e) => setStmtChecked({ ...stmtChecked, [emp.employee_id]: e.target.checked })}
+                          data-testid={`stmt-emp-${emp.employee_id}`} />
+                        <span className="flex-1">{emp.first_name} {emp.last_name}</span>
+                        <span className="text-xs text-slate-400">{emp.category || '—'}</span>
+                      </label>
+                    ))}
+                    {list.length === 0 && <p className="text-xs text-slate-500 text-center py-2">No employees in this category</p>}
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="flex justify-end gap-3 pt-1">
+              <Button variant="outline" onClick={() => setStmtOpen(false)}>Cancel</Button>
+              <Button className="btn-primary" data-testid="stmt-download-btn"
+                onClick={async () => {
+                  const list = filterByCategory(stmtCategory);
+                  const ids = list.filter(e => stmtChecked[e.employee_id]).map(e => e.employee_id);
+                  if (ids.length === 0) { toast.error('Select at least one employee'); return; }
+                  await handleSalaryStatementDownload(stmtCategory === 'all' ? null : stmtCategory, ids.length === list.length ? null : ids);
+                  setStmtOpen(false);
+                }}>
+                <Download className="w-4 h-4 mr-1.5" />Download
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
 
