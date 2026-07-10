@@ -137,6 +137,17 @@ export default function Employees() {
     setReorderList(next);
   };
 
+  const applyQuickSort = (mode) => {
+    const key = { department: 'department', designation: 'designation', category: 'category', name: 'first_name' }[mode];
+    if (!key) return;
+    setReorderList(prev => [...prev].sort((a, b) => {
+      const av = (a[key] || 'zzz').toString().toLowerCase();
+      const bv = (b[key] || 'zzz').toString().toLowerCase();
+      if (av !== bv) return av.localeCompare(bv);
+      return (a.first_name || '').toLowerCase().localeCompare((b.first_name || '').toLowerCase());
+    }));
+  };
+
   const handleSaveOrder = async () => {
     setSavingOrder(true);
     try {
@@ -1419,11 +1430,24 @@ export default function Employees() {
             <DialogTitle className="flex items-center gap-2"><ListOrdered className="w-5 h-5 text-blue-600" />Rearrange Employee Sequence</DialogTitle>
             <DialogDescription>This order is used in the employee list, attendance approval and the salary statement download.</DialogDescription>
           </DialogHeader>
+          <div className="flex items-center gap-2">
+            <Label className="text-xs text-slate-500 flex-shrink-0">Quick sort:</Label>
+            <Select onValueChange={applyQuickSort}>
+              <SelectTrigger className="h-8 text-sm" data-testid="reorder-sort-select"><SelectValue placeholder="Choose sorting..." /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="department">Department wise</SelectItem>
+                <SelectItem value="designation">Designation wise</SelectItem>
+                <SelectItem value="category">Category (Teaching / Non-Teaching)</SelectItem>
+                <SelectItem value="name">Name (A–Z)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           <div className="max-h-[50vh] overflow-y-auto border rounded-md divide-y" data-testid="reorder-list">
             {reorderList.map((emp, idx) => (
               <div key={emp.employee_id} className="flex items-center gap-2 px-2 py-1.5 text-sm">
                 <span className="w-7 text-xs text-slate-400 font-mono">{idx + 1}.</span>
                 <span className="flex-1 truncate">{emp.first_name} {emp.last_name}</span>
+                <span className="text-xs text-blue-500 truncate max-w-[90px]">{emp.department || ''}</span>
                 <span className="text-xs text-slate-400 truncate max-w-[110px]">{emp.designation || emp.category || ''}</span>
                 <Button variant="ghost" size="sm" className="h-7 w-7 p-0" disabled={idx === 0} onClick={() => moveRow(idx, -1)} data-testid={`reorder-up-${emp.employee_id}`}>
                   <ArrowUp className="w-3.5 h-3.5" />
