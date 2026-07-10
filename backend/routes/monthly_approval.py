@@ -97,6 +97,10 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
     employees = await db.employees.find(
         {"entity_id": entity_id, "is_active": {"$ne": False}}, {"_id": 0}
     ).to_list(5000)
+    employees.sort(key=lambda e: (
+        e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
+        (e.get("first_name") or "").lower(),
+    ))
 
     paid_holidays = await _get_holidays_set(entity_id, month)
     paid_holiday_count = len(paid_holidays)

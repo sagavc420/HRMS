@@ -22,7 +22,8 @@ import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import {
   Users, Plus, Search, Filter, MoreVertical, Eye, Edit, Trash2,
   Download, Upload, Mail, Phone, Building2, GraduationCap, FileSpreadsheet,
-  CheckCircle, XCircle, AlertTriangle, UserX, Loader2, KeyRound, Copy, ShieldAlert
+  CheckCircle, XCircle, AlertTriangle, UserX, Loader2, KeyRound, Copy, ShieldAlert,
+  ArrowUp, ArrowDown, ListOrdered
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -46,6 +47,9 @@ export default function Employees() {
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
+  const [reorderOpen, setReorderOpen] = useState(false);
+  const [reorderList, setReorderList] = useState([]);
+  const [savingOrder, setSavingOrder] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [uploadResults, setUploadResults] = useState(null);
   const fileInputRef = useRef(null);
@@ -117,6 +121,41 @@ export default function Employees() {
       toast.error('Failed to load employees');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const openReorder = () => {
+    setReorderList([...employees]);
+    setReorderOpen(true);
+  };
+
+  const moveRow = (idx, dir) => {
+    const next = [...reorderList];
+    const j = idx + dir;
+    if (j < 0 || j >= next.length) return;
+    [next[idx], next[j]] = [next[j], next[idx]];
+    setReorderList(next);
+  };
+
+  const handleSaveOrder = async () => {
+    setSavingOrder(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/employees/reorder`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+        credentials: 'include',
+        body: JSON.stringify({ orders: reorderList.map((e, i) => ({ employee_id: e.employee_id, display_order: i + 1 })) })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed to save order');
+      toast.success(`Sequence saved for ${d.updated} employees — lists & salary statements will follow this order`);
+      setReorderOpen(false);
+      fetchEmployees();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setSavingOrder(false);
     }
   };
 
@@ -641,6 +680,15 @@ export default function Employees() {
             >
               <Download className="w-4 h-4 mr-2" />
               Export CSV
+            </Button>
+            <Button
+              variant="outline"
+              className="border-blue-500 text-blue-700 hover:bg-blue-50"
+              onClick={openReorder}
+              data-testid="reorder-btn"
+            >
+              <ListOrdered className="w-4 h-4 mr-2" />
+              Rearrange
             </Button>
             {/* Bulk Upload Dialog */}
             <Dialog open={isBulkUploadOpen} onOpenChange={setIsBulkUploadOpen}>
@@ -1360,6 +1408,38 @@ export default function Employees() {
                 <UserX className="w-4 h-4 mr-1.5" />Process Exit
               </Button>
             </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rearrange Sequence Dialog */}
+      <Dialog open={reorderOpen} onOpenChange={setReorderOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><ListOrdered className="w-5 h-5 text-blue-600" />Rearrange Employee Sequence</DialogTitle>
+            <DialogDescription>This order is used in the employee list, attendance approval and the salary statement download.</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[50vh] overflow-y-auto border rounded-md divide-y" data-testid="reorder-list">
+            {reorderList.map((emp, idx) => (
+              <div key={emp.employee_id} className="flex items-center gap-2 px-2 py-1.5 text-sm">
+                <span className="w-7 text-xs text-slate-400 font-mono">{idx + 1}.</span>
+                <span className="flex-1 truncate">{emp.first_name} {emp.last_name}</span>
+                <span className="text-xs text-slate-400 truncate max-w-[110px]">{emp.designation || emp.category || ''}</span>
+                <Button variant="ghost" size="sm" className="h-7 w-7 p-0" disabled={idx === 0} onClick={() => moveRow(idx, -1)} data-testid={`reorder-up-${emp.employee_id}`}>
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </Button>
+                <Button variant="ghost" size="sm" className="h-7 w-7 p-0" disabled={idx === reorderList.length - 1} onClick={() => moveRow(idx, 1)} data-testid={`reorder-down-${emp.employee_id}`}>
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            ))}
+            {reorderList.length === 0 && <p className="text-xs text-slate-500 text-center py-4">No employees to arrange</p>}
+          </div>
+          <div className="flex justify-end gap-3 pt-1">
+            <Button variant="outline" onClick={() => setReorderOpen(false)}>Cancel</Button>
+            <Button className="btn-primary" onClick={handleSaveOrder} disabled={savingOrder} data-testid="save-order-btn">
+              {savingOrder && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Save Order
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

@@ -275,7 +275,33 @@ async def get_employees(
         query["is_active"] = is_active
     
     employees = await db.employees.find(query, {"_id": 0}).to_list(5000)
+    employees.sort(key=lambda e: (
+        e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
+        (e.get("first_name") or "").lower(),
+    ))
     return employees
+
+
+@router.put("/employees/reorder")
+async def reorder_employees(body: dict, current_user: dict = Depends(require_permission("employees.edit"))):
+    """Save a custom display sequence. Body: {"orders": [{"employee_id": "...", "display_order": 1}, ...]}
+    This sequence drives the Employees list, attendance snapshot and salary statement ordering."""
+    orders = body.get("orders") or []
+    if not orders:
+        raise HTTPException(status_code=400, detail="orders list is required")
+    updated = 0
+    for o in orders:
+        eid = o.get("employee_id")
+        try:
+            pos = int(o.get("display_order"))
+        except (TypeError, ValueError):
+            continue
+        if not eid:
+            continue
+        r = await db.employees.update_one({"employee_id": eid}, {"$set": {"display_order": pos}})
+        updated += r.modified_count
+    await log_audit(current_user, "update", "employee", "bulk", f"Reordered {updated} employees")
+    return {"updated": updated}
 
 @router.get("/employees/{employee_id}")
 async def get_employee(employee_id: str, current_user: dict = Depends(require_permission("employees.view"))):

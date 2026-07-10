@@ -668,6 +668,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Half-day (0.5) support**: attendance records with half_day count as 0.5 present in the snapshot; override inputs accept 0.5 steps; float casts through approve → snapshot → payroll (`PayrollRecord.present_days` now float).
 - Verified E2E via curl: override 24.5 survived unlock→re-approve; selective bulk generated only chosen employee; statement filtered xlsx 200 OK. UI verified via screenshot.
 
+### Iteration 60 (Jun 2026) — PF for consolidated + Bulk Apply-to-Master + Employee sequence
+- **PF for consolidated staff** (office boys): fixed amount from master's Provident Fund field (or payroll override); included in totals + consolidated payroll edit dialog. No auto-slab for consolidated.
+- **Bulk Apply-to-Master**: new `POST /api/payroll/persist-to-master?entity_id&month` (body employee_ids optional) + "Apply to Master" button/dialog in Payroll (`apply-master-open`, select-all + checkboxes). Copies the month's payroll values to Employee Master; prorated earnings de-prorated (× month_days/payable) before saving.
+- **Employee sequence**: `display_order` field + `PUT /api/employees/reorder`; GET /employees, monthly-approval snapshot AND salary statement rows all sort by display_order (fallback first_name). "Rearrange" dialog in Employees page (`reorder-btn`, up/down arrows, `save-order-btn`).
+- Verified E2E via curl (pf 600 in consolidated ded; bus 450 persisted to master; reorder sorts list; statement 200 ordered) + UI screenshots.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

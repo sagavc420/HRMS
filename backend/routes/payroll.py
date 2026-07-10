@@ -188,7 +188,10 @@ async def _compute_payroll_for_employee(
         tds = float(overrides.get("tds", emp.get("tds") or 0))
         electricity = float(overrides.get("electricity", 0))
         esi = float(overrides.get("esi", emp.get("esic") or 0))
-        total_ded = round(professional_tax + esi + tds + bus_charges + advance
+        # PF for consolidated staff (e.g. office boys): fixed amount from the master's
+        # Provident Fund field / payroll override — no auto-slab for consolidated.
+        pf = float(overrides.get("pf", emp.get("provident_fund") or 0))
+        total_ded = round(pf + professional_tax + esi + tds + bus_charges + advance
                           + staff_quarters + electricity + local_mart + other_deductions, 2)
         net_salary = round(gross - total_ded, 2)
 
@@ -202,7 +205,7 @@ async def _compute_payroll_for_employee(
             "allowance": 0, "special_allowance": 0, "research_allowance": 0,
             "other_allowances": 0, "arrears": 0,
             "gross_salary": gross,
-            "pf": 0, "esi": esi,
+            "pf": pf, "esi": esi,
             "professional_tax": professional_tax,
             "tds": tds, "leave_deduction": 0, "late_penalty": 0,
             "bus_charges": bus_charges, "advance": advance,
@@ -631,10 +634,11 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
             gross = basic
             body["gross_salary"] = round(gross, 2)
             body["basic_salary"] = round(basic, 2)
-            # Force unused breakdown fields to 0
+            # Force unused breakdown fields to 0 (PF is allowed for consolidated staff)
             for k in ("da", "hra", "cla", "ta", "allowance", "special_allowance",
-                      "research_allowance", "other_allowances", "arrears", "pf"):
+                      "research_allowance", "other_allowances", "arrears"):
                 body[k] = 0
+            pf = float(merged.get("pf") or 0)
             prof_tax = float(merged.get("professional_tax") or 0)
             esi = float(merged.get("esi") or 0)
             tds = float(merged.get("tds") or 0)
@@ -645,7 +649,7 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
             local_mart = float(merged.get("local_mart_deduction") or 0)
             other_ded = float(merged.get("other_deductions") or 0)
             late_pen = float(merged.get("late_penalty") or 0)
-            total_ded = prof_tax + esi + tds + advance + bus + sq + elec + local_mart + other_ded + late_pen
+            total_ded = pf + prof_tax + esi + tds + advance + bus + sq + elec + local_mart + other_ded + late_pen
             body["professional_tax"] = round(prof_tax, 2)
             body["total_deductions"] = round(total_ded, 2)
             body["net_salary"] = round(gross - total_ded, 2)
@@ -724,6 +728,72 @@ async def update_payroll_record(payroll_id: str, request: Request, current_user:
     updated["_persisted_to_master"] = persisted_fields
     return updated
 
+
+
+@router.post("/payroll/persist-to-master")
+async def bulk_persist_to_master(entity_id: str, month: str, request: Request = None,
+                                 current_user: dict = Depends(require_permission("payroll.edit"))):
+    """Bulk version of the payroll edit dialog's "Also save to employee master" toggle.
+    Takes the given month's payroll values for all (or selected) employees and writes them
+    to the Employee Master so they auto-apply from next month onward.
+    Prorated earnings (DA/HRA/CLA/allowances) are converted back to full-month values."""
+    selected_ids = None
+    if request is not None:
+        try:
+            body = await request.json()
+            ids = body.get("employee_ids")
+            if isinstance(ids, list) and ids:
+                selected_ids = set(ids)
+        except Exception:
+            pass
+
+    records = await db.payroll.find({"entity_id": entity_id, "month": month}, {"_id": 0}).to_list(2000)
+    if selected_ids is not None:
+        records = [p for p in records if p["employee_id"] in selected_ids]
+    if not records:
+        raise HTTPException(status_code=404, detail="No payroll records found for this selection.")
+
+    updated = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for p in records:
+        month_days = float(p.get("month_days") or _calendar_days_in_month(month))
+        payable = float(p.get("payable_days") or 0)
+        f = (month_days / payable) if payable > 0 else 1.0  # de-prorate factor
+
+        emp_update = {
+            "salary_type": p.get("salary_type") or "breakdown",
+            # Deductions are stored un-prorated on the record — copy as-is
+            "provident_fund": float(p.get("pf") or 0),
+            "esic": float(p.get("esi") or 0),
+            "profession_tax": float(p.get("professional_tax") or 0),
+            "bus": float(p.get("bus_charges") or 0),
+            "accommodation": float(p.get("staff_quarters") or 0),
+            "tds": float(p.get("tds") or 0),
+            "localmart": float(p.get("local_mart_deduction") or 0),
+            "other_deduction": float(p.get("other_deductions") or 0),
+        }
+        if (p.get("salary_type") or "breakdown") == "consolidated":
+            emp_update["consolidated_salary"] = float(p.get("consolidated_salary") or p.get("pay") or 0)
+        else:
+            emp_update.update({
+                "basic_salary": float(p.get("pay") or 0),
+                "agp": float(p.get("agp") or 0),
+                "da": round(float(p.get("da") or 0) * f, 2),
+                "hra": round(float(p.get("hra") or 0) * f, 2),
+                "cla": round(float(p.get("cla") or 0) * f, 2),
+                "hod_allowance": round(float(p.get("hod_allowance") or 0) * f, 2),
+                "special_allowance": round(float(p.get("special_allowance") or 0) * f, 2),
+                "other_allowance": round(float(p.get("allowance") or 0) * f, 2),
+            })
+        emp_update["updated_at"] = now_iso
+        emp_update["salary_updated_by"] = current_user.get("user_id")
+        r = await db.employees.update_one({"employee_id": p["employee_id"]}, {"$set": emp_update})
+        updated += 1 if r.matched_count else 0
+
+    await log_audit(current_user, "salary_master_update", "payroll", f"{entity_id}:{month}",
+                    f"Bulk persisted {updated} employees' {month} payroll values to employee master")
+    return {"updated": updated, "total_records": len(records),
+            "message": f"Applied {month} payroll values to the employee master for {updated} employees. They will auto-apply from next month."}
 
 
 @router.post("/payroll/generate-bulk")
@@ -1340,6 +1410,13 @@ async def download_sgi_salary_statement(
             payrolls = [p for p in payrolls if p["employee_id"] in selected]
             if not payrolls:
                 raise HTTPException(status_code=404, detail="None of the selected employees have payroll records for this month.")
+
+    # Order rows by the custom employee sequence (same order as the attendance view)
+    payrolls.sort(key=lambda p: (
+        emp_map.get(p["employee_id"], {}).get("display_order")
+        if isinstance(emp_map.get(p["employee_id"], {}).get("display_order"), (int, float)) else 999999,
+        (emp_map.get(p["employee_id"], {}).get("first_name") or "").lower(),
+    ))
 
     # Build workbook manually via openpyxl so we get merged cells + styling exactly like the SGI template
     from openpyxl import Workbook

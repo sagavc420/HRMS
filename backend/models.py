@@ -241,6 +241,7 @@ class Employee(BaseModel):
     late_check_in_after: Optional[str] = None
     morning_half_day_after: Optional[str] = None
     face_match_tolerance: Optional[float] = None
+    display_order: Optional[int] = None  # custom sequence for lists / statements
     # Qualifications & experience
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None

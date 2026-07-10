@@ -29,6 +29,7 @@ import {
 } from 'recharts';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { safeJson } from '../lib/safeJson';
 const formatCurrency = (amount) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount || 0);
 
@@ -60,6 +61,9 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [stmtOpen, setStmtOpen] = useState(false);
   const [stmtCategory, setStmtCategory] = useState('all');
   const [stmtChecked, setStmtChecked] = useState({});
+  const [applyOpen, setApplyOpen] = useState(false);
+  const [applyChecked, setApplyChecked] = useState({});
+  const [applying, setApplying] = useState(false);
   const [formData, setFormData] = useState({ employee_id: '', month: monthFilter });
 
   const filterByCategory = useCallback((cat) => employees.filter(e =>
@@ -81,6 +85,36 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       setStmtChecked(m);
     }
   }, [stmtOpen, stmtCategory, filterByCategory]);
+  useEffect(() => {
+    if (applyOpen) {
+      const m = {};
+      payrollRecords.forEach(p => { m[p.employee_id] = true; });
+      setApplyChecked(m);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyOpen]);
+
+  const handleBulkApplyToMaster = async () => {
+    const ids = Object.keys(applyChecked).filter(k => applyChecked[k]);
+    if (ids.length === 0) { toast.error('Select at least one employee'); return; }
+    setApplying(true);
+    try {
+      const res = await fetch(`${API_URL}/api/payroll/persist-to-master?entity_id=${selectedEntity.entity_id}&month=${monthFilter}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getHeaders() },
+        body: JSON.stringify({ employee_ids: ids }),
+        credentials: 'include'
+      });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Failed to apply values');
+      toast.success(d.message || `Applied to master for ${d.updated} employees`);
+      setApplyOpen(false);
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setApplying(false);
+    }
+  };
 
   const fetchPayroll = useCallback(async () => {
     setLoading(true);
@@ -392,6 +426,11 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Download className="w-4 h-4 mr-1.5" />Salary Statement
               </Button>
             )}
+            {canEditPayroll && (
+              <Button variant="outline" className="border-indigo-500 text-indigo-700 hover:bg-indigo-50" onClick={() => setApplyOpen(true)} data-testid="apply-master-open">
+                <Check className="w-4 h-4 mr-1.5" />Apply to Master
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -673,6 +712,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               <div className="grid grid-cols-2 gap-3 border-t pt-3">
                 <p className="col-span-2 text-xs font-semibold uppercase text-slate-500">Deductions</p>
                 {(editingPayroll.salary_type === 'consolidated' ? [
+                  ['Provident Fund', 'pf'],
                   ['Professional Tax', 'professional_tax'],
                   ['ESIC', 'esi'],
                   ['TDS', 'tds'],
@@ -745,6 +785,57 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               </div>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk Apply-to-Master Dialog */}
+      <Dialog open={applyOpen} onOpenChange={setApplyOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Apply {formatMonth(monthFilter)} Values to Employee Master</DialogTitle></DialogHeader>
+          <div className="space-y-4 mt-3">
+            <p className="text-xs text-slate-600">
+              Copies this month&apos;s payroll values (Basic, AGP, DA, HRA, CLA, allowances &amp; all deductions)
+              into the Employee Master for the selected staff — so they automatically apply from next month.
+              Prorated earnings are converted back to full-month values.
+            </p>
+            {(() => {
+              const list = payrollRecords;
+              const selCount = list.filter(p => applyChecked[p.employee_id]).length;
+              const allSel = list.length > 0 && selCount === list.length;
+              return (
+                <div className="space-y-1.5">
+                  <Label className="flex items-center gap-2">
+                    <input type="checkbox" checked={allSel}
+                      onChange={(e) => {
+                        const m = { ...applyChecked };
+                        list.forEach(p => { m[p.employee_id] = e.target.checked; });
+                        setApplyChecked(m);
+                      }}
+                      data-testid="apply-select-all" />
+                    Select All ({selCount}/{list.length})
+                  </Label>
+                  <div className="max-h-48 overflow-y-auto border rounded-md p-2 space-y-1" data-testid="apply-employee-list">
+                    {list.map(p => (
+                      <label key={p.payroll_id} className="flex items-center gap-2 text-sm py-0.5 cursor-pointer hover:bg-slate-50 rounded px-1">
+                        <input type="checkbox" checked={!!applyChecked[p.employee_id]}
+                          onChange={(e) => setApplyChecked({ ...applyChecked, [p.employee_id]: e.target.checked })}
+                          data-testid={`apply-emp-${p.employee_id}`} />
+                        <span className="flex-1">{p.employee_name || p.employee_id}</span>
+                        <span className="text-xs text-slate-400">{formatCurrency(p.net_salary)}</span>
+                      </label>
+                    ))}
+                    {list.length === 0 && <p className="text-xs text-slate-500 text-center py-2">No payroll records for this month</p>}
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="flex justify-end gap-3 pt-1">
+              <Button variant="outline" onClick={() => setApplyOpen(false)}>Cancel</Button>
+              <Button className="btn-primary" onClick={handleBulkApplyToMaster} disabled={applying} data-testid="apply-master-confirm">
+                {applying ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Check className="w-4 h-4 mr-1.5" />}Apply to Master
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
 
