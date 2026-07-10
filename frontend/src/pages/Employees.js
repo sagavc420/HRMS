@@ -49,6 +49,8 @@ export default function Employees() {
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [reorderOpen, setReorderOpen] = useState(false);
   const [reorderList, setReorderList] = useState([]);
+  const [reorderChecked, setReorderChecked] = useState({});
+  const [movePos, setMovePos] = useState('');
   const [savingOrder, setSavingOrder] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [uploadResults, setUploadResults] = useState(null);
@@ -126,7 +128,23 @@ export default function Employees() {
 
   const openReorder = () => {
     setReorderList([...employees]);
+    setReorderChecked({});
+    setMovePos('');
     setReorderOpen(true);
+  };
+
+  const moveSelectedToPosition = () => {
+    const selected = reorderList.filter(e => reorderChecked[e.employee_id]);
+    if (selected.length === 0) { toast.error('Tick at least one employee to move'); return; }
+    let pos = parseInt(movePos, 10);
+    if (isNaN(pos)) { toast.error('Enter a target position number'); return; }
+    const rest = reorderList.filter(e => !reorderChecked[e.employee_id]);
+    pos = Math.max(1, Math.min(pos, rest.length + 1));
+    const next = [...rest.slice(0, pos - 1), ...selected, ...rest.slice(pos - 1)];
+    setReorderList(next);
+    setReorderChecked({});
+    setMovePos('');
+    toast.success(`Moved ${selected.length} employee(s) to position ${pos}`);
   };
 
   const moveRow = (idx, dir) => {
@@ -1442,9 +1460,36 @@ export default function Employees() {
               </SelectContent>
             </Select>
           </div>
-          <div className="max-h-[50vh] overflow-y-auto border rounded-md divide-y" data-testid="reorder-list">
+          {(() => {
+            const selCount = reorderList.filter(e => reorderChecked[e.employee_id]).length;
+            return (
+              <div className="flex items-center gap-2 flex-wrap">
+                <Label className="text-xs text-slate-500 flex items-center gap-1.5 flex-shrink-0">
+                  <input type="checkbox"
+                    checked={reorderList.length > 0 && selCount === reorderList.length}
+                    onChange={(ev) => {
+                      const m = {};
+                      if (ev.target.checked) reorderList.forEach(e => { m[e.employee_id] = true; });
+                      setReorderChecked(m);
+                    }}
+                    data-testid="reorder-select-all" />
+                  Selected: {selCount}
+                </Label>
+                <Input type="number" min="1" max={reorderList.length} placeholder="Position #"
+                  className="h-8 w-28 text-sm" value={movePos} onChange={(ev) => setMovePos(ev.target.value)}
+                  data-testid="reorder-move-pos" />
+                <Button variant="outline" size="sm" className="h-8" onClick={moveSelectedToPosition} data-testid="reorder-move-btn">
+                  Move Here
+                </Button>
+              </div>
+            );
+          })()}
+          <div className="max-h-[45vh] overflow-y-auto border rounded-md divide-y" data-testid="reorder-list">
             {reorderList.map((emp, idx) => (
-              <div key={emp.employee_id} className="flex items-center gap-2 px-2 py-1.5 text-sm">
+              <div key={emp.employee_id} className={`flex items-center gap-2 px-2 py-1.5 text-sm ${reorderChecked[emp.employee_id] ? 'bg-blue-50 dark:bg-blue-950/30' : ''}`}>
+                <input type="checkbox" checked={!!reorderChecked[emp.employee_id]}
+                  onChange={(ev) => setReorderChecked({ ...reorderChecked, [emp.employee_id]: ev.target.checked })}
+                  data-testid={`reorder-check-${emp.employee_id}`} />
                 <span className="w-7 text-xs text-slate-400 font-mono">{idx + 1}.</span>
                 <span className="flex-1 truncate">{emp.first_name} {emp.last_name}</span>
                 <span className="text-xs text-blue-500 truncate max-w-[90px]">{emp.department || ''}</span>
