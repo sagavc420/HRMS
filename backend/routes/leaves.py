@@ -1176,7 +1176,7 @@ async def get_all_leave_balances(
 async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(get_current_user)):
     """Delete leave-balance records for the selected employees.
     Body: {"employee_ids": [...], "leave_type": optional (all types when omitted)}"""
-    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+    if current_user.get("role") not in ["hr", "admin", "super_admin", "branch_admin"]:
         raise HTTPException(status_code=403, detail="Only HR/Admin can delete leave balances")
     employee_ids = body.get("employee_ids") or []
     if not employee_ids:

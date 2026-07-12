@@ -674,6 +674,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Employee sequence**: `display_order` field + `PUT /api/employees/reorder`; GET /employees, monthly-approval snapshot AND salary statement rows all sort by display_order (fallback first_name). "Rearrange" dialog in Employees page (`reorder-btn`, up/down arrows, `save-order-btn`).
 - Verified E2E via curl (pf 600 in consolidated ded; bus 450 persisted to master; reorder sorts list; statement 200 ordered) + UI screenshots.
 
+### Iteration 61 (Jun 2026) — Leave Policy: bulk leave assign + All Balances view + blank-name fix
+- **Bulk leave assignment**: Employee Leaves tab — select employees (checkbox/select-all) → "Assign Leave (n)" → pick category (dynamic from /leaves/types) + count textbox + reason → `POST /api/leaves/balance/bulk-assign` upserts balances (preserves used days) + logs (action bulk_assignment). RBAC hr/admin/super_admin/branch_admin.
+- **All Balances tab** (comprehensive view): `GET /api/leaves/balances/all` (entity/department/designation filters, display_order sorting) → matrix table (balance/total per leave type), search + dept + designation filters, per-row Edit (PUT leave-balance), row checkboxes + bulk Delete → `POST /api/leaves/balances/bulk-delete` (optional leave_type; RBAC incl. branch_admin).
+- **Blank employee-name fix**: POST /api/leaves backfills employee_name from master when client sends blank; GET /api/leaves backfills + persists names for old blank records.
+- Tested: testing_agent iteration_68 — 11/11 backend pytest passed, all frontend flows verified. Regression file: /app/backend/tests/test_iter68_leave_bulk_balances.py
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
