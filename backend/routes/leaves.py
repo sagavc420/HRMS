@@ -274,6 +274,14 @@ async def create_leave_request(leave_data: LeaveRequestCreate, current_user: dic
     leave.current_approval_level = first_level or "L1"
     leave.status = initial_status
     leave_dict = leave.model_dump()
+    # Backfill employee name from the master if the client sent it blank
+    if not (leave_dict.get("employee_name") or "").strip():
+        emp_doc = await db.employees.find_one(
+            {"employee_id": leave_dict.get("employee_id")},
+            {"_id": 0, "first_name": 1, "last_name": 1}
+        )
+        if emp_doc:
+            leave_dict["employee_name"] = f"{emp_doc.get('first_name', '')} {emp_doc.get('last_name', '')}".strip()
     leave_dict["created_at"] = leave_dict["created_at"].isoformat()
     leave_dict["updated_at"] = leave_dict["updated_at"].isoformat()
     leave_dict["hierarchy_id"] = hierarchy["hierarchy_id"] if hierarchy else "default"
@@ -401,6 +409,20 @@ async def get_leave_requests(
             query["status"] = "pending_l3"
     
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(1000)
+    # Backfill blank employee names (older records / clients that sent empty name)
+    missing = [l for l in leaves if not (l.get("employee_name") or "").strip()]
+    if missing:
+        ids = list({l.get("employee_id") for l in missing if l.get("employee_id")})
+        emps = await db.employees.find(
+            {"employee_id": {"$in": ids}},
+            {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1}
+        ).to_list(len(ids) + 5)
+        nm = {e["employee_id"]: f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() for e in emps}
+        for l in missing:
+            name = nm.get(l.get("employee_id"))
+            if name:
+                l["employee_name"] = name
+                await db.leave_requests.update_one({"leave_id": l["leave_id"]}, {"$set": {"employee_name": name}})
     return leaves
 
 
@@ -1039,6 +1061,135 @@ async def get_leave_policy_logs(
     logs = await db.leave_policy_logs.find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
     return logs
 
+
+
+@router.post("/leaves/balance/bulk-assign")
+async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get_current_user)):
+    """Assign a leave quota to many employees at once.
+    Body: {"employee_ids": [...], "leave_type": "Casual Leave", "total": 12, "reason": "..."}"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin", "branch_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can assign leave balances")
+    employee_ids = body.get("employee_ids") or []
+    leave_type = (body.get("leave_type") or "").strip()
+    try:
+        total = float(body.get("total"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Enter a valid leave count")
+    if not employee_ids or not leave_type:
+        raise HTTPException(status_code=400, detail="employee_ids and leave_type are required")
+    reason = body.get("reason") or ""
+
+    emps = await db.employees.find(
+        {"employee_id": {"$in": employee_ids}},
+        {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "entity_id": 1}
+    ).to_list(len(employee_ids) + 5)
+    updated = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for emp in emps:
+        existing = await db.leave_balances.find_one(
+            {"employee_id": emp["employee_id"], "leave_type": leave_type}, {"_id": 0}
+        )
+        old_total = existing.get("total", 0) if existing else 0
+        used = existing.get("used", 0) if existing else 0
+        await db.leave_balances.update_one(
+            {"employee_id": emp["employee_id"], "leave_type": leave_type},
+            {"$set": {"total": total, "balance": max(total - used, 0), "entity_id": emp.get("entity_id")}},
+            upsert=True
+        )
+        updated += 1
+        await db.leave_policy_logs.insert_one({
+            "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
+            "action": "bulk_assignment",
+            "employee_id": emp["employee_id"],
+            "employee_name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip(),
+            "entity_id": emp.get("entity_id"),
+            "leave_type": leave_type,
+            "old_total": old_total,
+            "new_total": total,
+            "changed_by": current_user.get("user_id"),
+            "changed_by_name": current_user.get("name", ""),
+            "reason": reason,
+            "details": f"Bulk assign {leave_type}: {old_total} -> {total}",
+            "created_at": now_iso,
+        })
+    await log_audit(current_user, "update", "leave_balance", "bulk",
+                    f"Bulk assigned {leave_type}={total} to {updated} employees")
+    return {"updated": updated, "message": f"{leave_type} set to {total} days for {updated} employee(s)"}
+
+
+@router.get("/leaves/balances/all")
+async def get_all_leave_balances(
+    entity_id: Optional[str] = None,
+    department: Optional[str] = None,
+    designation: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Comprehensive leave-balance view: one row per employee with all leave-type balances."""
+    role = current_user.get("role")
+    if role not in ["hr", "admin", "super_admin", "branch_admin", "principal", "dean", "director"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    q: dict = {"is_active": {"$ne": False}}
+    scope_entity = entity_id
+    if role != "super_admin" and current_user.get("entity_id"):
+        scope_entity = entity_id or current_user["entity_id"]
+    if scope_entity:
+        from helpers.entity_tree import get_descendant_entity_ids
+        ids = await get_descendant_entity_ids(scope_entity)
+        q["entity_id"] = {"$in": ids}
+    if department:
+        q["department"] = department
+    if designation:
+        q["designation"] = designation
+
+    employees = await db.employees.find(
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1,
+            "designation": 1, "category": 1, "entity_id": 1, "display_order": 1}
+    ).to_list(5000)
+    employees.sort(key=lambda e: (
+        e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
+        (e.get("first_name") or "").lower(),
+    ))
+    emp_ids = [e["employee_id"] for e in employees]
+    balances = await db.leave_balances.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(20000)
+    by_emp: dict = {}
+    for b in balances:
+        by_emp.setdefault(b["employee_id"], {})[b.get("leave_type")] = {
+            "total": b.get("total", 0), "used": b.get("used", 0),
+            "balance": b.get("balance", max((b.get("total", 0) or 0) - (b.get("used", 0) or 0), 0)),
+        }
+    rows = []
+    for e in employees:
+        rows.append({
+            "employee_id": e["employee_id"],
+            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip(),
+            "department": e.get("department"),
+            "designation": e.get("designation"),
+            "category": e.get("category"),
+            "entity_id": e.get("entity_id"),
+            "balances": by_emp.get(e["employee_id"], {}),
+        })
+    return rows
+
+
+@router.post("/leaves/balances/bulk-delete")
+async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(get_current_user)):
+    """Delete leave-balance records for the selected employees.
+    Body: {"employee_ids": [...], "leave_type": optional (all types when omitted)}"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can delete leave balances")
+    employee_ids = body.get("employee_ids") or []
+    if not employee_ids:
+        raise HTTPException(status_code=400, detail="employee_ids is required")
+    q: dict = {"employee_id": {"$in": employee_ids}}
+    leave_type = (body.get("leave_type") or "").strip()
+    if leave_type:
+        q["leave_type"] = leave_type
+    r = await db.leave_balances.delete_many(q)
+    await log_audit(current_user, "delete", "leave_balance", "bulk",
+                    f"Deleted {r.deleted_count} leave balance records ({leave_type or 'all types'}) for {len(employee_ids)} employees")
+    return {"deleted": r.deleted_count,
+            "message": f"Deleted {r.deleted_count} leave balance record(s)"}
 
 
 @router.delete("/leaves/{leave_id}")

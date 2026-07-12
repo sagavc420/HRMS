@@ -281,17 +281,26 @@ function EmployeeLeaveTab({ selectedEntity }) {
   const [selectedEmployees, setSelectedEmployees] = useState([]);
   const [bulkAssignDialog, setBulkAssignDialog] = useState(false);
   const [bulkPolicyId, setBulkPolicyId] = useState('');
+  const [bulkLeaveDialog, setBulkLeaveDialog] = useState(false);
+  const [leaveTypes, setLeaveTypes] = useState([]);
+  const [bulkLeaveForm, setBulkLeaveForm] = useState({ leave_type: '', total: '', reason: '' });
+  const [assigningLeave, setAssigningLeave] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const params = selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : '';
-      const [empRes, polRes] = await Promise.all([
+      const [empRes, polRes, typRes] = await Promise.all([
         fetch(`${API_URL}/api/employees${params}`, { headers: getHeaders(), credentials: 'include' }),
-        fetch(`${API_URL}/api/leave-policies${params}`, { headers: getHeaders(), credentials: 'include' })
+        fetch(`${API_URL}/api/leave-policies${params}`, { headers: getHeaders(), credentials: 'include' }),
+        fetch(`${API_URL}/api/leaves/types${params}`, { headers: getHeaders(), credentials: 'include' })
       ]);
       if (empRes.ok) setEmployees(await empRes.json());
       if (polRes.ok) setPolicies(await polRes.json());
+      if (typRes.ok) {
+        const t = await typRes.json();
+        setLeaveTypes(Array.isArray(t) && t.length ? t.map(x => x.name) : LEAVE_TYPES);
+      }
     } catch { toast.error('Failed to load data'); }
     finally { setLoading(false); }
   }, [selectedEntity]);
@@ -362,6 +371,32 @@ function EmployeeLeaveTab({ selectedEntity }) {
     fetchData();
   };
 
+  const handleBulkLeaveAssign = async () => {
+    if (!bulkLeaveForm.leave_type || bulkLeaveForm.total === '' || selectedEmployees.length === 0) {
+      toast.error('Select leave category and enter leave count'); return;
+    }
+    setAssigningLeave(true);
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/balance/bulk-assign`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({
+          employee_ids: selectedEmployees,
+          leave_type: bulkLeaveForm.leave_type,
+          total: parseFloat(bulkLeaveForm.total),
+          reason: bulkLeaveForm.reason
+        })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed to assign');
+      toast.success(d.message);
+      setBulkLeaveDialog(false);
+      setBulkLeaveForm({ leave_type: '', total: '', reason: '' });
+      setSelectedEmployees([]);
+      if (selectedEmp) fetchBalance(selectedEmp.employee_id);
+    } catch (e) { toast.error(e.message); }
+    finally { setAssigningLeave(false); }
+  };
+
   const toggleEmpSelect = (empId) => {
     setSelectedEmployees(prev => prev.includes(empId) ? prev.filter(id => id !== empId) : [...prev, empId]);
   };
@@ -394,9 +429,14 @@ function EmployeeLeaveTab({ selectedEntity }) {
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm">Employees ({filtered.length})</CardTitle>
                 {selectedEmployees.length > 0 && (
-                  <Button size="sm" className="bg-[#DC2626] hover:bg-[#B91C1C] text-white h-7 text-xs" onClick={() => setBulkAssignDialog(true)} data-testid="bulk-assign-btn">
-                    <Shield className="w-3 h-3 mr-1" /> Assign ({selectedEmployees.length})
-                  </Button>
+                  <div className="flex gap-1.5">
+                    <Button size="sm" className="bg-[#DC2626] hover:bg-[#B91C1C] text-white h-7 text-xs" onClick={() => setBulkAssignDialog(true)} data-testid="bulk-assign-btn">
+                      <Shield className="w-3 h-3 mr-1" /> Policy ({selectedEmployees.length})
+                    </Button>
+                    <Button size="sm" className="bg-blue-600 hover:bg-blue-700 text-white h-7 text-xs" onClick={() => { setBulkLeaveForm({ leave_type: '', total: '', reason: '' }); setBulkLeaveDialog(true); }} data-testid="bulk-leave-btn">
+                      <Plus className="w-3 h-3 mr-1" /> Assign Leave ({selectedEmployees.length})
+                    </Button>
+                  </div>
                 )}
               </div>
             </CardHeader>
@@ -604,9 +644,286 @@ function EmployeeLeaveTab({ selectedEntity }) {
           </div>
         </DialogContent>
       </Dialog>
+      {/* Bulk Assign Leave Count Dialog */}
+      <Dialog open={bulkLeaveDialog} onOpenChange={setBulkLeaveDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Assign Leave to {selectedEmployees.length} Employee(s)</DialogTitle>
+            <DialogDescription>Pick a leave category, enter the count and assign — it updates each employee&apos;s profile balance immediately.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="max-h-32 overflow-y-auto border rounded-lg p-2 space-y-1">
+              {selectedEmployees.map(id => {
+                const emp = employees.find(e => e.employee_id === id);
+                return emp ? (
+                  <div key={id} className="flex items-center justify-between text-xs bg-slate-50 p-1.5 rounded">
+                    <span className="font-medium">{emp.first_name} {emp.last_name}</span>
+                    <span className="text-slate-400">{emp.department || ''}</span>
+                  </div>
+                ) : null;
+              })}
+            </div>
+            <div className="space-y-2">
+              <Label>Leave Category</Label>
+              <Select value={bulkLeaveForm.leave_type} onValueChange={v => setBulkLeaveForm({ ...bulkLeaveForm, leave_type: v })}>
+                <SelectTrigger data-testid="bulk-leave-type"><SelectValue placeholder="Select leave category" /></SelectTrigger>
+                <SelectContent>
+                  {(leaveTypes.length ? leaveTypes : LEAVE_TYPES).map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Leave Count (days/year)</Label>
+              <Input type="number" min="0" step="0.5" value={bulkLeaveForm.total}
+                onChange={e => setBulkLeaveForm({ ...bulkLeaveForm, total: e.target.value })}
+                placeholder="e.g., 12" data-testid="bulk-leave-total" />
+            </div>
+            <div className="space-y-2">
+              <Label>Reason (optional)</Label>
+              <Input value={bulkLeaveForm.reason} onChange={e => setBulkLeaveForm({ ...bulkLeaveForm, reason: e.target.value })} placeholder="e.g., Annual quota 2026-27" data-testid="bulk-leave-reason" />
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setBulkLeaveDialog(false)}>Cancel</Button>
+              <Button className="btn-primary" onClick={handleBulkLeaveAssign} disabled={assigningLeave || !bulkLeaveForm.leave_type || bulkLeaveForm.total === ''} data-testid="confirm-bulk-leave-btn">
+                {assigningLeave ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <CheckCircle className="w-4 h-4 mr-1.5" />}Assign
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
+// ========== ALL BALANCES TAB (comprehensive view) ==========
+function AllBalancesTab({ selectedEntity }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [deptFilter, setDeptFilter] = useState('all');
+  const [desigFilter, setDesigFilter] = useState('all');
+  const [checked, setChecked] = useState({});
+  const [delDialog, setDelDialog] = useState(false);
+  const [delType, setDelType] = useState('__all__');
+  const [editRow, setEditRow] = useState(null);
+  const [editForm, setEditForm] = useState({ leave_type: '', new_total: '', reason: '' });
+
+  const fetchRows = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : '';
+      const res = await fetch(`${API_URL}/api/leaves/balances/all${params}`, { headers: getHeaders(), credentials: 'include' });
+      if (res.ok) { setRows(await res.json()); setChecked({}); }
+    } catch { toast.error('Failed to load balances'); }
+    finally { setLoading(false); }
+  }, [selectedEntity]);
+
+  useEffect(() => { fetchRows(); }, [fetchRows]);
+
+  const departments = [...new Set(rows.map(r => r.department).filter(Boolean))].sort();
+  const designations = [...new Set(rows.map(r => r.designation).filter(Boolean))].sort();
+  const allTypes = [...new Set(rows.flatMap(r => Object.keys(r.balances || {})))].sort();
+
+  const filtered = rows.filter(r => {
+    if (deptFilter !== 'all' && r.department !== deptFilter) return false;
+    if (desigFilter !== 'all' && r.designation !== desigFilter) return false;
+    const s = search.toLowerCase();
+    return !s || r.employee_name.toLowerCase().includes(s) || r.employee_id.toLowerCase().includes(s);
+  });
+  const selIds = filtered.filter(r => checked[r.employee_id]).map(r => r.employee_id);
+
+  const handleBulkDelete = async () => {
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/balances/bulk-delete`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({ employee_ids: selIds, leave_type: delType === '__all__' ? null : delType })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed to delete');
+      toast.success(d.message);
+      setDelDialog(false); setDelType('__all__');
+      fetchRows();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const handleEditSave = async () => {
+    if (!editRow || !editForm.leave_type || editForm.new_total === '') { toast.error('Select leave type and total'); return; }
+    try {
+      const params = new URLSearchParams({ leave_type: editForm.leave_type, new_total: editForm.new_total.toString(), reason: editForm.reason });
+      const res = await fetch(`${API_URL}/api/employees/${editRow.employee_id}/leave-balance?${params}`, {
+        method: 'PUT', headers: getHeaders(), credentials: 'include'
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed to update');
+      toast.success(d.message);
+      setEditRow(null);
+      fetchRows();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col md:flex-row gap-3 md:items-center">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <Input placeholder="Search employee..." className="pl-10" value={search} onChange={e => setSearch(e.target.value)} data-testid="bal-search" />
+        </div>
+        <Select value={deptFilter} onValueChange={setDeptFilter}>
+          <SelectTrigger className="w-full md:w-48" data-testid="bal-dept-filter"><SelectValue placeholder="Department" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Departments</SelectItem>
+            {departments.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={desigFilter} onValueChange={setDesigFilter}>
+          <SelectTrigger className="w-full md:w-48" data-testid="bal-desig-filter"><SelectValue placeholder="Designation" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Designations</SelectItem>
+            {designations.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {selIds.length > 0 && (
+          <Button variant="outline" className="border-red-500 text-red-600 hover:bg-red-50" onClick={() => setDelDialog(true)} data-testid="bal-bulk-delete-btn">
+            <Trash2 className="w-4 h-4 mr-1.5" />Delete ({selIds.length})
+          </Button>
+        )}
+      </div>
+
+      {loading ? (
+        <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-12 bg-slate-100 rounded animate-pulse" />)}</div>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-8">
+                      <input type="checkbox"
+                        checked={filtered.length > 0 && selIds.length === filtered.length}
+                        onChange={(e) => {
+                          const m = { ...checked };
+                          filtered.forEach(r => { m[r.employee_id] = e.target.checked; });
+                          setChecked(m);
+                        }}
+                        data-testid="bal-select-all" />
+                    </TableHead>
+                    <TableHead>Employee</TableHead>
+                    <TableHead>Department</TableHead>
+                    <TableHead>Designation</TableHead>
+                    {allTypes.map(t => <TableHead key={t} className="text-center text-[11px] whitespace-nowrap">{t.replace(' Leave', '')}<p className="text-[9px] font-normal text-slate-400">bal / total</p></TableHead>)}
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filtered.map(r => (
+                    <TableRow key={r.employee_id} data-testid={`bal-row-${r.employee_id}`}>
+                      <TableCell>
+                        <input type="checkbox" checked={!!checked[r.employee_id]}
+                          onChange={(e) => setChecked({ ...checked, [r.employee_id]: e.target.checked })}
+                          data-testid={`bal-check-${r.employee_id}`} />
+                      </TableCell>
+                      <TableCell>
+                        <p className="text-sm font-medium">{r.employee_name}</p>
+                        <code className="text-xs text-slate-400">{r.employee_id}</code>
+                      </TableCell>
+                      <TableCell className="text-xs">{r.department || '—'}</TableCell>
+                      <TableCell className="text-xs">{r.designation || '—'}</TableCell>
+                      {allTypes.map(t => {
+                        const b = (r.balances || {})[t];
+                        return (
+                          <TableCell key={t} className="text-center text-xs">
+                            {b ? <span><strong>{b.balance}</strong><span className="text-slate-400"> / {b.total}</span></span> : <span className="text-slate-300">—</span>}
+                          </TableCell>
+                        );
+                      })}
+                      <TableCell className="text-right">
+                        <Button variant="ghost" size="sm" className="h-7 px-2"
+                          onClick={() => { setEditRow(r); setEditForm({ leave_type: '', new_total: '', reason: '' }); }}
+                          data-testid={`bal-edit-${r.employee_id}`}>
+                          <Edit className="w-3.5 h-3.5" />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {filtered.length === 0 && (
+                    <TableRow><TableCell colSpan={5 + allTypes.length} className="text-center py-10 text-slate-500 text-sm">No leave records found</TableCell></TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Bulk Delete Dialog */}
+      <Dialog open={delDialog} onOpenChange={setDelDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete Leave Records</DialogTitle>
+            <DialogDescription>Delete leave balance records for {selIds.length} selected employee(s). This cannot be undone.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="space-y-2">
+              <Label>Leave Category</Label>
+              <Select value={delType} onValueChange={setDelType}>
+                <SelectTrigger data-testid="bal-del-type"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__all__">All categories</SelectItem>
+                  {allTypes.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setDelDialog(false)}>Cancel</Button>
+              <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleBulkDelete} data-testid="bal-del-confirm">
+                <Trash2 className="w-4 h-4 mr-1.5" />Delete Records
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Balance Dialog */}
+      <Dialog open={!!editRow} onOpenChange={() => setEditRow(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit Leave — {editRow?.employee_name}</DialogTitle>
+            <DialogDescription>Update the quota for one leave category</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="space-y-2">
+              <Label>Leave Category</Label>
+              <Select value={editForm.leave_type} onValueChange={v => {
+                const b = (editRow?.balances || {})[v];
+                setEditForm({ ...editForm, leave_type: v, new_total: b ? b.total : '' });
+              }}>
+                <SelectTrigger data-testid="bal-edit-type"><SelectValue placeholder="Select leave category" /></SelectTrigger>
+                <SelectContent>
+                  {(allTypes.length ? allTypes : LEAVE_TYPES).map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>New Total (days/year)</Label>
+              <Input type="number" min="0" step="0.5" value={editForm.new_total} onChange={e => setEditForm({ ...editForm, new_total: e.target.value })} data-testid="bal-edit-total" />
+            </div>
+            <div className="space-y-2">
+              <Label>Reason</Label>
+              <Input value={editForm.reason} onChange={e => setEditForm({ ...editForm, reason: e.target.value })} data-testid="bal-edit-reason" />
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setEditRow(null)}>Cancel</Button>
+              <Button className="btn-primary" onClick={handleEditSave} data-testid="bal-edit-save">
+                <CheckCircle className="w-4 h-4 mr-1.5" />Update
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 function ChangeLogTab({ selectedEntity, isSuperAdmin }) {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -715,6 +1032,9 @@ export default function LeavePolicy() {
               <TabsTrigger value="employees" data-testid="tab-employees">
                 <Users className="w-3.5 h-3.5 mr-1.5" />Employee Leaves
               </TabsTrigger>
+              <TabsTrigger value="balances" data-testid="tab-balances">
+                <FileText className="w-3.5 h-3.5 mr-1.5" />All Balances
+              </TabsTrigger>
             </>
           )}
           <TabsTrigger value="logs" data-testid="tab-logs">
@@ -727,6 +1047,9 @@ export default function LeavePolicy() {
         </TabsContent>
         <TabsContent value="employees">
           <EmployeeLeaveTab selectedEntity={selectedEntity} />
+        </TabsContent>
+        <TabsContent value="balances">
+          <AllBalancesTab selectedEntity={selectedEntity} />
         </TabsContent>
         <TabsContent value="logs">
           <ChangeLogTab selectedEntity={selectedEntity} isSuperAdmin={isSuperAdmin} />
