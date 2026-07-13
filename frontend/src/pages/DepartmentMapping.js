@@ -22,6 +22,9 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import {
+  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle
+} from '../components/ui/dialog';
+import {
   Users, Plus, Save, Loader2, Search, ShieldCheck, Building2, ArrowLeft
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -145,7 +148,41 @@ export default function DepartmentMapping() {
   };
 
   const onPickHod = (deptName, employee_id) => {
+    if (employee_id === '__divider__') return;
     setPendingHods(prev => ({ ...prev, [deptName]: employee_id }));
+  };
+
+  const [actingDept, setActingDept] = useState(null);
+  const [actingForm, setActingForm] = useState({ employee_id: '', from_date: '', to_date: '' });
+  const [savingActing, setSavingActing] = useState(false);
+
+  const saveActingHod = async () => {
+    if (!actingForm.employee_id || !actingForm.to_date) { toast.error('Pick the acting HOD and an end date'); return; }
+    setSavingActing(true);
+    try {
+      const res = await fetch(`${API_URL}/api/departments/${actingDept.department_id}/acting-hod`, {
+        method: 'PUT', headers: headers(), credentials: 'include',
+        body: JSON.stringify({ hod_employee_id: actingForm.employee_id, from_date: actingForm.from_date, to_date: actingForm.to_date })
+      });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Failed to set acting HOD');
+      toast.success(d.message);
+      setActingDept(null);
+      fetchData();
+    } catch (e) { toast.error(e.message); }
+    finally { setSavingActing(false); }
+  };
+
+  const clearActingHod = async (dept) => {
+    try {
+      const res = await fetch(`${API_URL}/api/departments/${dept.department_id}/acting-hod`, {
+        method: 'DELETE', headers: headers(), credentials: 'include'
+      });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message);
+      fetchData();
+    } catch (e) { toast.error(e.message); }
   };
 
   const onAddDraftDept = () => {
@@ -321,16 +358,43 @@ export default function DepartmentMapping() {
                           <SelectValue placeholder="— pick HOD from staff —" />
                         </SelectTrigger>
                         <SelectContent>
-                          {empsInDept.length === 0 && (
-                            <SelectItem value="__none__" disabled>No employees in this dept yet</SelectItem>
-                          )}
                           {empsInDept.map(e => (
                             <SelectItem key={e.employee_id} value={e.employee_id}>
                               {e.first_name} {e.last_name} ({e.designation || '—'})
                             </SelectItem>
                           ))}
+                          {employees.filter(e => !empsInDept.some(d => d.employee_id === e.employee_id)).length > 0 && (
+                            <SelectItem value="__divider__" disabled>— other departments&apos; staff —</SelectItem>
+                          )}
+                          {employees.filter(e => !empsInDept.some(d => d.employee_id === e.employee_id)).map(e => (
+                            <SelectItem key={e.employee_id} value={e.employee_id}>
+                              {e.first_name} {e.last_name} ({effectiveDeptForEmp(e) || 'No dept'})
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
+                      <p className="text-[9px] text-slate-400 mt-0.5">Same person can be HOD of multiple departments (e.g. Degree + Diploma)</p>
+                      {existing && (
+                        <div className="mt-1.5">
+                          {existing.acting_hod_id ? (
+                            <div className="flex items-center justify-between gap-1 bg-amber-50 border border-amber-200 rounded px-1.5 py-1">
+                              <span className="text-[10px] text-amber-800">
+                                Acting: <strong>{existing.acting_hod_name}</strong> till {existing.acting_to}
+                              </span>
+                              <Button variant="ghost" size="sm" className="h-5 px-1 text-[10px] text-red-600"
+                                onClick={() => clearActingHod(existing)} data-testid={`dm-clear-acting-${name.replace(/\s+/g, '-')}`}>
+                                End now
+                              </Button>
+                            </div>
+                          ) : (
+                            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-[10px] text-blue-600"
+                              onClick={() => { setActingDept(existing); setActingForm({ employee_id: '', from_date: '', to_date: '' }); }}
+                              data-testid={`dm-acting-btn-${name.replace(/\s+/g, '-')}`}>
+                              + Acting HOD for a period
+                            </Button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -440,6 +504,49 @@ export default function DepartmentMapping() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Acting HOD Dialog */}
+      <Dialog open={!!actingDept} onOpenChange={() => setActingDept(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Acting HOD — {actingDept?.name}</DialogTitle>
+            <DialogDescription>
+              Temporarily put someone in charge for a specific period. The current HOD is restored automatically after the end date.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-3">
+            <div className="space-y-2">
+              <Label>Acting HOD</Label>
+              <Select value={actingForm.employee_id} onValueChange={(v) => setActingForm({ ...actingForm, employee_id: v })}>
+                <SelectTrigger data-testid="dm-acting-emp"><SelectValue placeholder="Pick employee" /></SelectTrigger>
+                <SelectContent>
+                  {employees.map(e => (
+                    <SelectItem key={e.employee_id} value={e.employee_id}>
+                      {e.first_name} {e.last_name} ({effectiveDeptForEmp(e) || 'No dept'})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label>From (blank = today)</Label>
+                <Input type="date" value={actingForm.from_date} onChange={(e) => setActingForm({ ...actingForm, from_date: e.target.value })} data-testid="dm-acting-from" />
+              </div>
+              <div className="space-y-2">
+                <Label>To *</Label>
+                <Input type="date" value={actingForm.to_date} onChange={(e) => setActingForm({ ...actingForm, to_date: e.target.value })} data-testid="dm-acting-to" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setActingDept(null)}>Cancel</Button>
+              <Button className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" onClick={saveActingHod} disabled={savingActing} data-testid="dm-acting-save">
+                {savingActing && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Set Acting HOD
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

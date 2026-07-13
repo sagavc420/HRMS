@@ -1,0 +1,38 @@
+{
+  "summary": "Verified iPhone GPS geofence buffer, acting HOD (set/clear/expiry), HOD multi-department leave visibility, leave delete + balance restore (single + bulk + RBAC), and frontend UI for bulk-delete-leaves-btn, Department Mapping Acting HOD dialog, and EmployeeDetail header. All 9 backend pytest cases passed. All targeted frontend flows verified.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iter69_iter_features.py",
+    "/app/test_reports/pytest/iter69.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "leaves.py is still >1200 lines (grew again this iter). Recommend splitting into approval / balances / requests / delete submodules as previously flagged in iter68.",
+    "GET /leaves backfill writes DB inside a read handler; same latency concern still applies.",
+    "PUT /departments/{id}/acting-hod force-sets the acting user's role to 'hod' but does NOT restore the previous role on DELETE /acting-hod. If the acting employee was a regular staff member, they will keep the elevated 'hod' role after the acting period ends. Consider saving the acting user's prior role in a new field (e.g. acting_original_role) and restoring it on clear + on lazy revert.",
+    "Frontend: after switching entity via sidebar, some pages (Leaves/Employees/DeptMapping) show empty state when the previously selected entity is the trust-root; only in-app SPA navigation preserves selectedEntity — browser refresh / direct URL reverts. Not a regression from this iter, but affects testing/UX.",
+    "The 'other departments — staff' hint appears in Department Mapping HOD picker; couldn't fully assert options list programmatically because it uses a shadcn custom Select (not a native <select>). Visual check confirms code path from DepartmentMapping.js is rendered."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter69_iter_features.py"],
+  "success_rate": {"backend": "100% (9/9)", "frontend": "100% of covered flows"},
+  "test_credentials": "sagar.chavan@sginstitute.in/admin123 (super_admin); hod.cse@sginstitute.in/hod123 (hod); inst.admin@sginstitute.in/admin123 (branch_admin — verified RBAC 400 not 403 for bulk-delete)",
+  "seed_data_creation": "Test file creates and cleans TEST_ActingDept_* department per class run; leaves 'TEST_HOD_Second_Dept' department + one EMP_TEST_* employee in place for future multi-dept HOD regressions. All test leave_requests cleaned by delete-tests. 3 UI-test approved Casual Leave records on EMP8F72FB17 (reason='ui delete test') cleaned post-run.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Frontend selectedEntity resets when using page.goto() — use in-app sidebar navigation instead. To see leaves/employees under entity_a1b1dc51, switch sidebar dropdown to 'Sanjay Ghodawat Junior College'. Backend test file /app/backend/tests/test_iter69_iter_features.py can be reused as regression. Left-over seed data: 'TEST_HOD_Second_Dept' department with hod_id = hod.cse user, plus one EMP_TEST_* employee assigned to it — deliberate for regression of _hod_department_names().",
+  "verified_flows": [
+    "FaceVerifyRequest schema accepts optional 'accuracy' (no 422)",
+    "face-geo-checkin geofence buffer path — 403 message wording includes 'GPS accuracy' when strict_mode denies",
+    "PUT /api/departments/{id}/acting-hod sets acting fields + immediately swaps hod_id when from<=today",
+    "GET /api/departments lazily reverts hod_id + unsets acting_* when acting_to < today",
+    "DELETE /api/departments/{id}/acting-hod restores original_hod_id",
+    "GET /api/leaves/my-approvals as HOD returns leaves from BOTH departments where user is hod_id",
+    "DELETE /api/leaves/{leave_id} on approved leave restores used (-days) and balance (+days)",
+    "POST /api/leaves/bulk-delete deletes N leaves and restores balance for each",
+    "RBAC: HOD gets 403 on /leaves/bulk-delete; branch_admin allowed (400 empty list, not 403)",
+    "Frontend: Leaves All-Requests tab as super_admin — row checkbox activates red 'Delete Selected' (data-testid=bulk-delete-leaves-btn); individual trash icons (delete-leave-*) present per row",
+    "Frontend: Department Mapping — 3 'Acting HOD for a period' buttons (dm-acting-btn-*) render; dialog exposes dm-acting-emp / dm-acting-from / dm-acting-to / dm-acting-save",
+    "Frontend: EmployeeDetail header — 'AlphaTest User' name sits below dark banner on white background, not overlapped (visual confirm)"
+  ]
+}

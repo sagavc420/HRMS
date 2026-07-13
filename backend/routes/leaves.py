@@ -36,6 +36,21 @@ async def get_entity_approval_hierarchy(entity_id: str) -> dict:
     # Return default hierarchy
     return DEFAULT_LEAVE_APPROVAL_HIERARCHY, None
 
+async def _hod_department_names(current_user: dict) -> list:
+    """All departments this user heads: own department string + every department
+    whose hod_id points to them (supports one HOD over Degree + Diploma depts)."""
+    names = set()
+    if current_user.get("department"):
+        names.add(current_user["department"])
+    ids = [v for v in (current_user.get("user_id"), current_user.get("employee_id")) if v]
+    if ids:
+        docs = await db.departments.find({"hod_id": {"$in": ids}}, {"_id": 0, "name": 1}).to_list(100)
+        for d in docs:
+            if d.get("name"):
+                names.add(d["name"])
+    return list(names)
+
+
 @router.get("/approval-hierarchies")
 async def get_approval_hierarchies(
     entity_id: Optional[str] = None,
@@ -323,11 +338,11 @@ async def get_leave_requests(
         else:
             return []
     elif user_role == "hod":
-        # HOD sees own leaves + department employees' leaves
-        user_dept = current_user.get("department")
-        if user_dept:
+        # HOD sees own leaves + all their department(s)' employees' leaves
+        hod_depts = await _hod_department_names(current_user)
+        if hod_depts:
             dept_employees = await db.employees.find(
-                {"department": user_dept, "entity_id": current_user.get("entity_id")}, 
+                {"department": {"$in": hod_depts}, "entity_id": current_user.get("entity_id")},
                 {"employee_id": 1, "_id": 0}
             ).to_list(1000)
             emp_ids = [e["employee_id"] for e in dept_employees]
@@ -599,11 +614,12 @@ async def get_my_pending_approvals(current_user: dict = Depends(get_current_user
     if user_role in LEAVE_APPROVAL_HIERARCHY.get("L1", []):
         query["current_approval_level"] = "L1"
         query["status"] = "pending"
-        # HOD should only see their department's leaves
-        if current_user.get("department"):
-            # Get employees in this department
+        # HOD should only see their department(s)' leaves — may head multiple depts
+        hod_depts = await _hod_department_names(current_user)
+        if hod_depts:
+            # Get employees in these departments
             dept_employees = await db.employees.find(
-                {"department": current_user["department"]}, 
+                {"department": {"$in": hod_depts}},
                 {"employee_id": 1, "_id": 0}
             ).to_list(1000)
             emp_ids = [e["employee_id"] for e in dept_employees]
@@ -1192,6 +1208,42 @@ async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(ge
             "message": f"Deleted {r.deleted_count} leave balance record(s)"}
 
 
+async def _restore_balance_for_deleted_leave(leave: dict):
+    """If an approved leave is deleted, give the days back to the employee's balance."""
+    if leave.get("status") != "approved":
+        return
+    days = float(leave.get("days") or 0)
+    if days <= 0:
+        return
+    bal = await db.leave_balances.find_one(
+        {"employee_id": leave.get("employee_id"), "leave_type": leave.get("leave_type")}, {"_id": 0}
+    )
+    if bal:
+        new_used = max((bal.get("used", 0) or 0) - days, 0)
+        total = bal.get("total", 0) or 0
+        await db.leave_balances.update_one(
+            {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
+            {"$set": {"used": new_used, "balance": max(total - new_used, 0)}}
+        )
+
+
+@router.post("/leaves/bulk-delete")
+async def bulk_delete_leave_requests(body: dict, current_user: dict = Depends(get_current_user)):
+    """HR/Admin: delete multiple leave requests at once. Body: {"leave_ids": [...]}.
+    Approved leaves restore the employee's used balance."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR/Admin can bulk delete leave records")
+    leave_ids = body.get("leave_ids") or []
+    if not leave_ids:
+        raise HTTPException(status_code=400, detail="leave_ids is required")
+    leaves = await db.leave_requests.find({"leave_id": {"$in": leave_ids}}, {"_id": 0}).to_list(len(leave_ids) + 5)
+    for l in leaves:
+        await _restore_balance_for_deleted_leave(l)
+    r = await db.leave_requests.delete_many({"leave_id": {"$in": leave_ids}})
+    await log_audit(current_user, "delete", "leave", "bulk", f"Bulk deleted {r.deleted_count} leave requests")
+    return {"deleted": r.deleted_count, "message": f"Deleted {r.deleted_count} leave record(s)"}
+
+
 @router.delete("/leaves/{leave_id}")
 async def delete_leave_request(leave_id: str, current_user: dict = Depends(get_current_user)):
     """Delete a leave request. Employee can delete own pending leaves. HR/Admin can delete any."""
@@ -1200,7 +1252,7 @@ async def delete_leave_request(leave_id: str, current_user: dict = Depends(get_c
         raise HTTPException(status_code=404, detail="Leave request not found")
 
     user_role = current_user.get("role")
-    if user_role not in ("super_admin", "admin", "hr"):
+    if user_role not in ("super_admin", "admin", "hr", "branch_admin"):
         # Employee can only delete their own pending leaves
         emp = await db.employees.find_one({"email": current_user["email"]}, {"_id": 0, "employee_id": 1})
         if not emp or emp["employee_id"] != leave.get("employee_id"):
@@ -1208,6 +1260,7 @@ async def delete_leave_request(leave_id: str, current_user: dict = Depends(get_c
         if leave.get("status") not in ("pending", "pending_l2", "pending_l3"):
             raise HTTPException(status_code=400, detail="Cannot delete an already processed leave request")
 
+    await _restore_balance_for_deleted_leave(leave)
     await db.leave_requests.delete_one({"leave_id": leave_id})
     await log_audit(current_user, "delete", "leave", leave_id, f"Deleted leave request {leave_id}")
     return {"message": "Leave request deleted"}

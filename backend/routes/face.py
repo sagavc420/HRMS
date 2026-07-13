@@ -47,6 +47,7 @@ class FaceVerifyRequest(BaseModel):
     descriptor: List[float]  # 128-dim face embedding from camera
     latitude: float
     longitude: float
+    accuracy: Optional[float] = None  # GPS accuracy radius in meters (iOS often 50-150m)
     action: Optional[str] = None  # 'check_in' or 'check_out' — employee selects
 
 
@@ -367,11 +368,17 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
 
     if geofence and geofence.get("enabled"):
         distance = haversine(data.latitude, data.longitude, geofence["latitude"], geofence["longitude"])
-        inside = distance <= geofence.get("radius", 300)
+        radius = geofence.get("radius", 300)
+        # GPS-accuracy buffer: iPhones (Safari) frequently report 50-150m position
+        # uncertainty even when standing on campus, while Androids report ~10-20m.
+        # Give benefit of the doubt up to 150m of the DEVICE-REPORTED accuracy.
+        acc_buffer = min(max(float(data.accuracy or 0), 0), 150)
+        inside = max(0.0, distance - acc_buffer) <= radius
         if geofence.get("strict_mode") and not inside:
             raise HTTPException(
                 status_code=403,
-                detail=f"You are {int(distance)}m away from campus. Please move within {geofence['radius']}m range to mark attendance."
+                detail=f"You are {int(distance)}m away from campus (GPS accuracy ±{int(acc_buffer)}m considered). "
+                       f"Please move within {radius}m range, step outdoors for better GPS signal, and try again."
             )
 
     # Step 2: Verify face — always use the most recently approved descriptor

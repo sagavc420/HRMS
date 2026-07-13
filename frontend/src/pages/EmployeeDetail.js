@@ -674,14 +674,14 @@ export default function EmployeeDetail() {
       <Card className="overflow-hidden">
         <div className="h-32 bg-gradient-to-r from-slate-900 to-slate-700" />
         <CardContent className="relative pb-6">
-          <div className="flex flex-col md:flex-row gap-6 -mt-16 md:-mt-12">
-            <Avatar className="w-24 h-24 md:w-32 md:h-32 border-4 border-white dark:border-slate-800 shadow-lg">
+          <div className="flex flex-col md:flex-row gap-6">
+            <Avatar className="-mt-16 md:-mt-14 w-24 h-24 md:w-32 md:h-32 border-4 border-white dark:border-slate-800 shadow-lg bg-white">
               <AvatarImage src={employee.profile_picture} />
               <AvatarFallback className="bg-[#DC2626] text-white text-2xl">
                 {getInitials(employee.first_name, employee.last_name)}
               </AvatarFallback>
             </Avatar>
-            <div className="flex-1 pt-2 md:pt-8">
+            <div className="flex-1 pt-2">
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                 <div>
                   <h1 className="text-2xl font-bold text-slate-900 dark:text-white">

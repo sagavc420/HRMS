@@ -589,24 +589,47 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
       setGeoError({ code: 'unsupported', message: 'Your browser does not support GPS / geolocation.' });
       return;
     }
-    navigator.geolocation.getCurrentPosition(
+    // iOS Safari often returns a poor first fix (100m+ accuracy). Watch the position
+    // for up to 8s and keep the BEST reading; resolve early once accuracy <= 25m.
+    let best = null;
+    let settled = false;
+    const finish = (pos) => {
+      if (settled) return;
+      settled = true;
+      try { navigator.geolocation.clearWatch(watchId); } catch {}
+      clearTimeout(timerId);
+      setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+      setGeoStatus(`Location acquired (±${Math.round(pos.coords.accuracy)}m)`);
+      setGeoError(null);
+      setStep('face');
+    };
+    const fail = (err) => {
+      if (settled) return;
+      if (best) { finish(best); return; }  // use best reading even on late errors
+      settled = true;
+      try { navigator.geolocation.clearWatch(watchId); } catch {}
+      clearTimeout(timerId);
+      // err.code: 1=PERMISSION_DENIED, 2=POSITION_UNAVAILABLE, 3=TIMEOUT
+      let msg = 'Could not get your location. Please try again.';
+      if (err.code === 1) msg = 'Location access denied. Please allow location permission for this site and retry.';
+      else if (err.code === 2) msg = 'Location is currently unavailable. Make sure GPS / location services are turned ON in your device settings.';
+      else if (err.code === 3) msg = 'Location request timed out. Please move to an open area and retry.';
+      setGeoError({ code: err.code, message: msg });
+      setGeoStatus(msg);
+    };
+    const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
-        setGeoStatus('Location acquired');
-        setGeoError(null);
-        setStep('face');
+        if (!best || pos.coords.accuracy < best.coords.accuracy) best = pos;
+        setGeoStatus(`Improving GPS fix... (±${Math.round(best.coords.accuracy)}m)`);
+        if (pos.coords.accuracy <= 25) finish(pos);
       },
-      (err) => {
-        // err.code: 1=PERMISSION_DENIED, 2=POSITION_UNAVAILABLE, 3=TIMEOUT
-        let msg = 'Could not get your location. Please try again.';
-        if (err.code === 1) msg = 'Location access denied. Please allow location permission for this site and retry.';
-        else if (err.code === 2) msg = 'Location is currently unavailable. Make sure GPS / location services are turned ON in your device settings.';
-        else if (err.code === 3) msg = 'Location request timed out. Please move to an open area and retry.';
-        setGeoError({ code: err.code, message: msg });
-        setGeoStatus(msg);
-      },
+      fail,
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
     );
+    const timerId = setTimeout(() => {
+      if (best) finish(best);
+      else fail({ code: 3 });
+    }, 8000);
   };
 
   const startGeo = (selectedAction) => {
@@ -640,7 +663,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
     try {
       const res = await fetch(`${API_URL}/api/attendance/face-geo-checkin`, {
         method: 'POST', headers: h(), credentials: 'include',
-        body: JSON.stringify({ descriptor, latitude: location.lat, longitude: location.lng, action }),
+        body: JSON.stringify({ descriptor, latitude: location.lat, longitude: location.lng, accuracy: location.accuracy, action }),
       });
       const data = await safeJson(res);
       if (!res.ok) {

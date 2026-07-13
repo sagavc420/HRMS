@@ -121,7 +121,7 @@ export default function Leaves() {
   };
 
   const isEmployee = user?.role === 'employee';
-  const canEdit = ['super_admin', 'admin', 'hr'].includes(user?.role);
+  const canEdit = ['super_admin', 'admin', 'hr', 'branch_admin'].includes(user?.role);
 
   // Resolve allowed types for the currently chosen applicant
   const activeApplicantId = isEmployee ? myProfile?.employee_id : formData.employee_id;
@@ -444,6 +444,24 @@ export default function Leaves() {
   const toggleLeaveSelection = (leaveId) => {
     setSelectedLeaveIds(prev => prev.includes(leaveId) ? prev.filter(id => id !== leaveId) : [...prev, leaveId]);
   };
+  const handleBulkLeaveDelete = async () => {
+    if (selectedLeaveIds.length === 0) { toast.error('Select leave records first'); return; }
+    if (!window.confirm(`Delete ${selectedLeaveIds.length} leave record(s)? Approved leaves will restore the employee's balance. This cannot be undone.`)) return;
+    setBulkSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/bulk-delete`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({ leave_ids: selectedLeaveIds })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Bulk delete failed');
+      toast.success(data.message);
+      setSelectedLeaveIds([]);
+      fetchLeaveRequests();
+    } catch (e) { toast.error(e.message); }
+    finally { setBulkSaving(false); }
+  };
+
   const toggleAllVisible = () => {
     const visibleIds = filteredRequests.map(l => l.leave_id);
     if (visibleIds.every(id => selectedLeaveIds.includes(id))) {
@@ -909,6 +927,9 @@ export default function Leaves() {
                   </Select>
                   <Button onClick={handleBulkLeaveUpdate} disabled={bulkSaving} className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" data-testid="bulk-apply-btn">
                     {bulkSaving ? 'Applying…' : 'Apply to Selected'}
+                  </Button>
+                  <Button variant="outline" onClick={handleBulkLeaveDelete} disabled={bulkSaving} className="border-red-500 text-red-600 hover:bg-red-50" data-testid="bulk-delete-leaves-btn">
+                    <Trash2 className="w-4 h-4 mr-1.5" />Delete Selected
                   </Button>
                   <Button variant="outline" onClick={() => setSelectedLeaveIds([])} data-testid="bulk-clear-btn">Clear</Button>
                 </div>

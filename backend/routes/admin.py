@@ -521,7 +521,82 @@ async def get_departments(entity_id: Optional[str] = None, current_user: dict = 
     elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
         query["entity_id"] = current_user["entity_id"]
     departments = await db.departments.find(query, {"_id": 0}).to_list(100)
+    # Lazily apply / revert time-bound acting-HOD periods
+    today = datetime.now(timezone.utc).date().isoformat()
+    for d in departments:
+        if not d.get("acting_hod_id"):
+            continue
+        if d.get("acting_to") and d["acting_to"] < today:
+            # Period over — restore the original HOD
+            await db.departments.update_one(
+                {"department_id": d["department_id"]},
+                {"$set": {"hod_id": d.get("original_hod_id")},
+                 "$unset": {"acting_hod_id": "", "acting_hod_name": "", "acting_from": "", "acting_to": "", "original_hod_id": ""}}
+            )
+            d["hod_id"] = d.get("original_hod_id")
+            for k in ("acting_hod_id", "acting_hod_name", "acting_from", "acting_to", "original_hod_id"):
+                d.pop(k, None)
+        elif (not d.get("acting_from") or d["acting_from"] <= today) and d.get("hod_id") != d["acting_hod_id"]:
+            # Period started — put the acting HOD in charge
+            await db.departments.update_one(
+                {"department_id": d["department_id"]}, {"$set": {"hod_id": d["acting_hod_id"]}}
+            )
+            d["hod_id"] = d["acting_hod_id"]
     return departments
+
+
+@router.put("/departments/{department_id}/acting-hod")
+async def set_acting_hod(department_id: str, body: dict, current_user: dict = Depends(require_permission("employees.edit"))):
+    """Assign a temporary (acting) HOD for a specific period.
+    Body: {"hod_employee_id": "...", "from_date": "YYYY-MM-DD", "to_date": "YYYY-MM-DD"}.
+    The original HOD is restored automatically after to_date."""
+    dept = await db.departments.find_one({"department_id": department_id}, {"_id": 0})
+    if not dept:
+        raise HTTPException(status_code=404, detail="Department not found")
+    hod_emp_id = body.get("hod_employee_id")
+    from_date = (body.get("from_date") or "").strip()
+    to_date = (body.get("to_date") or "").strip()
+    if not hod_emp_id or not to_date:
+        raise HTTPException(status_code=400, detail="hod_employee_id and to_date are required")
+    hod_emp = await db.employees.find_one({"employee_id": hod_emp_id}, {"_id": 0})
+    if not hod_emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    acting_id = hod_emp.get("user_id") or hod_emp_id
+    acting_name = f"{hod_emp.get('first_name', '')} {hod_emp.get('last_name', '')}".strip()
+    today = datetime.now(timezone.utc).date().isoformat()
+    update = {
+        "acting_hod_id": acting_id,
+        "acting_hod_name": acting_name,
+        "acting_from": from_date or today,
+        "acting_to": to_date,
+        "original_hod_id": dept.get("original_hod_id") or dept.get("hod_id"),
+    }
+    if (from_date or today) <= today:
+        update["hod_id"] = acting_id
+    await db.departments.update_one({"department_id": department_id}, {"$set": update})
+    if hod_emp.get("user_id"):
+        await db.users.update_one({"user_id": hod_emp["user_id"]}, {"$set": {"role": "hod"}})
+    await log_audit(current_user, "update", "department", department_id,
+                    f"Acting HOD {acting_name} for '{dept.get('name')}' from {update['acting_from']} to {to_date}")
+    return {"message": f"{acting_name} set as acting HOD of {dept.get('name')} until {to_date}", **update}
+
+
+@router.delete("/departments/{department_id}/acting-hod")
+async def clear_acting_hod(department_id: str, current_user: dict = Depends(require_permission("employees.edit"))):
+    """End an acting-HOD period immediately and restore the original HOD."""
+    dept = await db.departments.find_one({"department_id": department_id}, {"_id": 0})
+    if not dept:
+        raise HTTPException(status_code=404, detail="Department not found")
+    if not dept.get("acting_hod_id"):
+        raise HTTPException(status_code=400, detail="No acting HOD is set for this department")
+    await db.departments.update_one(
+        {"department_id": department_id},
+        {"$set": {"hod_id": dept.get("original_hod_id")},
+         "$unset": {"acting_hod_id": "", "acting_hod_name": "", "acting_from": "", "acting_to": "", "original_hod_id": ""}}
+    )
+    await log_audit(current_user, "update", "department", department_id,
+                    f"Acting HOD cleared for '{dept.get('name')}', original HOD restored")
+    return {"message": "Acting HOD removed — original HOD restored"}
 
 @router.put("/departments/{department_id}")
 async def update_department(department_id: str, request: Request, current_user: dict = Depends(require_permission("employees.edit"))):
