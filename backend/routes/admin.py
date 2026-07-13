@@ -513,6 +513,24 @@ async def create_department(dept_data: DepartmentCreate, current_user: dict = De
     await db.departments.insert_one(dept_dict)
     return dept
 
+async def _revert_acting_hod(d: dict):
+    """Restore original HOD and demote the acting user's role (unless they head another dept)."""
+    await db.departments.update_one(
+        {"department_id": d["department_id"]},
+        {"$set": {"hod_id": d.get("original_hod_id")},
+         "$unset": {"acting_hod_id": "", "acting_hod_name": "", "acting_from": "", "acting_to": "",
+                    "original_hod_id": "", "acting_user_id": "", "acting_original_role": ""}}
+    )
+    acting_user_id = d.get("acting_user_id")
+    prior_role = d.get("acting_original_role")
+    if acting_user_id and prior_role and prior_role != "hod":
+        still_hod = await db.departments.find_one(
+            {"hod_id": acting_user_id, "department_id": {"$ne": d["department_id"]}}, {"_id": 1}
+        )
+        if not still_hod:
+            await db.users.update_one({"user_id": acting_user_id}, {"$set": {"role": prior_role}})
+
+
 @router.get("/departments")
 async def get_departments(entity_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     query = {}
@@ -528,13 +546,10 @@ async def get_departments(entity_id: Optional[str] = None, current_user: dict = 
             continue
         if d.get("acting_to") and d["acting_to"] < today:
             # Period over — restore the original HOD
-            await db.departments.update_one(
-                {"department_id": d["department_id"]},
-                {"$set": {"hod_id": d.get("original_hod_id")},
-                 "$unset": {"acting_hod_id": "", "acting_hod_name": "", "acting_from": "", "acting_to": "", "original_hod_id": ""}}
-            )
+            await _revert_acting_hod(d)
             d["hod_id"] = d.get("original_hod_id")
-            for k in ("acting_hod_id", "acting_hod_name", "acting_from", "acting_to", "original_hod_id"):
+            for k in ("acting_hod_id", "acting_hod_name", "acting_from", "acting_to", "original_hod_id",
+                      "acting_user_id", "acting_original_role"):
                 d.pop(k, None)
         elif (not d.get("acting_from") or d["acting_from"] <= today) and d.get("hod_id") != d["acting_hod_id"]:
             # Period started — put the acting HOD in charge
@@ -564,12 +579,18 @@ async def set_acting_hod(department_id: str, body: dict, current_user: dict = De
     acting_id = hod_emp.get("user_id") or hod_emp_id
     acting_name = f"{hod_emp.get('first_name', '')} {hod_emp.get('last_name', '')}".strip()
     today = datetime.now(timezone.utc).date().isoformat()
+    prior_role = None
+    if hod_emp.get("user_id"):
+        u = await db.users.find_one({"user_id": hod_emp["user_id"]}, {"_id": 0, "role": 1})
+        prior_role = (u or {}).get("role")
     update = {
         "acting_hod_id": acting_id,
         "acting_hod_name": acting_name,
         "acting_from": from_date or today,
         "acting_to": to_date,
         "original_hod_id": dept.get("original_hod_id") or dept.get("hod_id"),
+        "acting_user_id": hod_emp.get("user_id"),
+        "acting_original_role": dept.get("acting_original_role") or prior_role,
     }
     if (from_date or today) <= today:
         update["hod_id"] = acting_id
@@ -589,11 +610,7 @@ async def clear_acting_hod(department_id: str, current_user: dict = Depends(requ
         raise HTTPException(status_code=404, detail="Department not found")
     if not dept.get("acting_hod_id"):
         raise HTTPException(status_code=400, detail="No acting HOD is set for this department")
-    await db.departments.update_one(
-        {"department_id": department_id},
-        {"$set": {"hod_id": dept.get("original_hod_id")},
-         "$unset": {"acting_hod_id": "", "acting_hod_name": "", "acting_from": "", "acting_to": "", "original_hod_id": ""}}
-    )
+    await _revert_acting_hod(dept)
     await log_audit(current_user, "update", "department", department_id,
                     f"Acting HOD cleared for '{dept.get('name')}', original HOD restored")
     return {"message": "Acting HOD removed — original HOD restored"}

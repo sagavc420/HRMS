@@ -680,6 +680,14 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Blank employee-name fix**: POST /api/leaves backfills employee_name from master when client sends blank; GET /api/leaves backfills + persists names for old blank records.
 - Tested: testing_agent iteration_68 — 11/11 backend pytest passed, all frontend flows verified. Regression file: /app/backend/tests/test_iter68_leave_bulk_balances.py
 
+### Iteration 62 (Jun 2026) — iPhone GPS fix + HOD multi-dept/acting + leave delete + profile ribbon
+- **iPhone geofence fix**: face-geo-checkin accepts GPS `accuracy`; backend subtracts min(accuracy,150m) from distance before radius check (iOS Safari reports 50-150m uncertainty vs Android ~15m); FaceAttendance uses watchPosition (8s best-fix, early-exit ≤25m) and sends accuracy; clearer 403 message.
+- **HOD multi-department**: `_hod_department_names()` in leaves.py — HOD whose hod_id spans multiple departments (Degree+Diploma) sees/approves leaves for all of them; DepartmentMapping HOD picker now lists staff from other departments too.
+- **Acting HOD for a period**: PUT/DELETE `/api/departments/{id}/acting-hod` (from/to dates, stores original_hod_id + acting_original_role); GET /departments lazily applies/reverts by date; acting user's role elevated to hod and RESTORED after period (unless HOD elsewhere). UI: per-dept "Acting HOD for a period" dialog + amber active chip with End-now.
+- **Leave record deletion**: POST `/api/leaves/bulk-delete` + branch_admin allowed on single DELETE; BOTH restore used balance for approved leaves; Leaves page bulk toolbar has "Delete Selected" (individual trash already existed — user's production predates it).
+- **Profile black-ribbon fix**: EmployeeDetail header — negative margin on Avatar only; name no longer overlaps dark banner.
+- Tested: testing_agent iteration_69 — 9/9 backend + all frontend flows passed; role-restore fix verified by curl afterwards. Regression: /app/backend/tests/test_iter69_iter_features.py
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
