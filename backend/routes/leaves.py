@@ -1190,15 +1190,29 @@ async def get_all_leave_balances(
 
 @router.post("/leaves/balances/bulk-delete")
 async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(get_current_user)):
-    """Delete leave-balance records for the selected employees.
-    Body: {"employee_ids": [...], "leave_type": optional (all types when omitted)}"""
+    """Delete leave-balance records for the selected employees, or ALL in scope.
+    Body: {"employee_ids": [...], "leave_type": optional} OR {"all": true, "entity_id": optional, "leave_type": optional}"""
     if current_user.get("role") not in ["hr", "admin", "super_admin", "branch_admin"]:
         raise HTTPException(status_code=403, detail="Only HR/Admin can delete leave balances")
+    leave_type = (body.get("leave_type") or "").strip()
+    if body.get("all"):
+        q: dict = {}
+        ent = body.get("entity_id") or current_user.get("entity_id")
+        if ent:
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(ent)
+            emps = await db.employees.find({"entity_id": {"$in": ids}}, {"_id": 0, "employee_id": 1}).to_list(10000)
+            q["employee_id"] = {"$in": [e["employee_id"] for e in emps]}
+        if leave_type:
+            q["leave_type"] = leave_type
+        r = await db.leave_balances.delete_many(q)
+        await log_audit(current_user, "delete", "leave_balance", "ALL",
+                        f"CLEARED ALL {r.deleted_count} leave balances ({leave_type or 'all types'}, scope: {ent or 'global'})")
+        return {"deleted": r.deleted_count, "message": f"Cleared all {r.deleted_count} leave balance record(s)"}
     employee_ids = body.get("employee_ids") or []
     if not employee_ids:
         raise HTTPException(status_code=400, detail="employee_ids is required")
-    q: dict = {"employee_id": {"$in": employee_ids}}
-    leave_type = (body.get("leave_type") or "").strip()
+    q = {"employee_id": {"$in": employee_ids}}
     if leave_type:
         q["leave_type"] = leave_type
     r = await db.leave_balances.delete_many(q)
@@ -1229,10 +1243,25 @@ async def _restore_balance_for_deleted_leave(leave: dict):
 
 @router.post("/leaves/bulk-delete")
 async def bulk_delete_leave_requests(body: dict, current_user: dict = Depends(get_current_user)):
-    """HR/Admin: delete multiple leave requests at once. Body: {"leave_ids": [...]}.
+    """HR/Admin: delete multiple leave requests at once.
+    Body: {"leave_ids": [...]} OR {"all": true, "entity_id": optional} to wipe every record in scope.
     Approved leaves restore the employee's used balance."""
     if current_user.get("role") not in ("super_admin", "admin", "hr", "branch_admin"):
         raise HTTPException(status_code=403, detail="Only HR/Admin can bulk delete leave records")
+    if body.get("all"):
+        q: dict = {}
+        ent = body.get("entity_id") or current_user.get("entity_id")
+        if ent:
+            from helpers.entity_tree import get_descendant_entity_ids
+            ids = await get_descendant_entity_ids(ent)
+            q["entity_id"] = {"$in": ids}
+        leaves = await db.leave_requests.find(q, {"_id": 0}).to_list(20000)
+        for l in leaves:
+            await _restore_balance_for_deleted_leave(l)
+        r = await db.leave_requests.delete_many(q)
+        await log_audit(current_user, "delete", "leave", "ALL",
+                        f"CLEARED ALL {r.deleted_count} leave requests (scope: {ent or 'global'})")
+        return {"deleted": r.deleted_count, "message": f"Cleared all {r.deleted_count} leave record(s)"}
     leave_ids = body.get("leave_ids") or []
     if not leave_ids:
         raise HTTPException(status_code=400, detail="leave_ids is required")

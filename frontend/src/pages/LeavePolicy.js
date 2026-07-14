@@ -704,6 +704,7 @@ function AllBalancesTab({ selectedEntity }) {
   const [checked, setChecked] = useState({});
   const [delDialog, setDelDialog] = useState(false);
   const [delType, setDelType] = useState('__all__');
+  const [delAll, setDelAll] = useState(false);
   const [editRow, setEditRow] = useState(null);
   const [editForm, setEditForm] = useState({ leave_type: '', new_total: '', reason: '' });
 
@@ -733,14 +734,17 @@ function AllBalancesTab({ selectedEntity }) {
 
   const handleBulkDelete = async () => {
     try {
+      const payload = delAll
+        ? { all: true, entity_id: selectedEntity?.entity_id || null, leave_type: delType === '__all__' ? null : delType }
+        : { employee_ids: selIds, leave_type: delType === '__all__' ? null : delType };
       const res = await fetch(`${API_URL}/api/leaves/balances/bulk-delete`, {
         method: 'POST', headers: getHeaders(), credentials: 'include',
-        body: JSON.stringify({ employee_ids: selIds, leave_type: delType === '__all__' ? null : delType })
+        body: JSON.stringify(payload)
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Failed to delete');
       toast.success(d.message);
-      setDelDialog(false); setDelType('__all__');
+      setDelDialog(false); setDelType('__all__'); setDelAll(false);
       fetchRows();
     } catch (e) { toast.error(e.message); }
   };
@@ -782,10 +786,13 @@ function AllBalancesTab({ selectedEntity }) {
           </SelectContent>
         </Select>
         {selIds.length > 0 && (
-          <Button variant="outline" className="border-red-500 text-red-600 hover:bg-red-50" onClick={() => setDelDialog(true)} data-testid="bal-bulk-delete-btn">
+          <Button variant="outline" className="border-red-500 text-red-600 hover:bg-red-50" onClick={() => { setDelAll(false); setDelDialog(true); }} data-testid="bal-bulk-delete-btn">
             <Trash2 className="w-4 h-4 mr-1.5" />Delete ({selIds.length})
           </Button>
         )}
+        <Button variant="outline" className="border-red-600 text-red-700 hover:bg-red-50" onClick={() => { setDelAll(true); setDelDialog(true); }} data-testid="bal-delete-all-btn">
+          <Trash2 className="w-4 h-4 mr-1.5" />Reset All
+        </Button>
       </div>
 
       {loading ? (
@@ -859,8 +866,12 @@ function AllBalancesTab({ selectedEntity }) {
       <Dialog open={delDialog} onOpenChange={setDelDialog}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete Leave Records</DialogTitle>
-            <DialogDescription>Delete leave balance records for {selIds.length} selected employee(s). This cannot be undone.</DialogDescription>
+            <DialogTitle>{delAll ? 'Reset ALL Leave Balances' : 'Delete Leave Records'}</DialogTitle>
+            <DialogDescription>
+              {delAll
+                ? `This wipes leave balance records for EVERY employee in ${selectedEntity?.name || 'all institutes'}. This cannot be undone.`
+                : `Delete leave balance records for ${selIds.length} selected employee(s). This cannot be undone.`}
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 mt-3">
             <div className="space-y-2">

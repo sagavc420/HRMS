@@ -462,6 +462,25 @@ export default function Leaves() {
     finally { setBulkSaving(false); }
   };
 
+  const handleDeleteAllLeaves = async () => {
+    const scope = selectedEntity ? selectedEntity.name : 'ALL institutes';
+    if (!window.confirm(`Delete ALL leave records for ${scope}? Approved leaves will restore balances. This cannot be undone.`)) return;
+    if (!window.confirm('Are you absolutely sure? Every leave application record will be permanently removed.')) return;
+    setBulkSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/bulk-delete`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({ all: true, entity_id: selectedEntity?.entity_id || null })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Failed');
+      toast.success(data.message);
+      setSelectedLeaveIds([]);
+      fetchLeaveRequests();
+    } catch (e) { toast.error(e.message); }
+    finally { setBulkSaving(false); }
+  };
+
   const toggleAllVisible = () => {
     const visibleIds = filteredRequests.map(l => l.leave_id);
     if (visibleIds.every(id => selectedLeaveIds.includes(id))) {
@@ -902,6 +921,11 @@ export default function Leaves() {
                   </Select>
                   <Input type="date" value={dateRange.start} onChange={(e) => setDateRange({ ...dateRange, start: e.target.value })} className="w-[150px]" data-testid="leave-date-start" />
                   <Input type="date" value={dateRange.end} onChange={(e) => setDateRange({ ...dateRange, end: e.target.value })} className="w-[150px]" data-testid="leave-date-end" />
+                  {canEdit && (
+                    <Button variant="outline" className="border-red-500 text-red-600 hover:bg-red-50" onClick={handleDeleteAllLeaves} data-testid="delete-all-leaves-btn">
+                      <Trash2 className="w-4 h-4 mr-1.5" />Delete All
+                    </Button>
+                  )}
                 </div>
               </div>
             </CardHeader>
