@@ -1012,7 +1012,7 @@ export default function LeavePolicy() {
   const { user } = useAuth();
   const userRole = user?.role || 'employee';
   const isSuperAdmin = userRole === 'super_admin';
-  const canManage = ['hr', 'admin', 'super_admin'].includes(userRole);
+  const canManage = ['hr', 'admin', 'super_admin', 'branch_admin', 'institute_admin'].includes(userRole);
 
   if (!canManage) {
     return (

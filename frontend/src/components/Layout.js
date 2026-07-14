@@ -77,8 +77,8 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
     }
   }
 
-  // Leave Policy for HR and Super Admin
-  if (isRole('super_admin', 'admin', 'hr') || has('leave_policy.view')) {
+  // Leave Policy for HR, Institute Admin and Super Admin
+  if (isRole('super_admin', 'admin', 'hr', 'branch_admin', 'institute_admin') || has('leave_policy.view')) {
     baseItems.push({ path: '/leave-policy', label: 'Leave Policy', icon: Shield });
   }
 

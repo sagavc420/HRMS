@@ -149,6 +149,11 @@ export default function Leaves() {
     if (isEmployee) fetchMyProfile();
   }, [selectedEntity]);
 
+  const getHeaders = () => {
+    const token = localStorage.getItem('hrms-token');
+    return { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) };
+  };
+
   const fetchData = async () => {
     setLoading(true);
     try {
@@ -457,7 +462,7 @@ export default function Leaves() {
       if (!res.ok) throw new Error(data.detail || 'Bulk delete failed');
       toast.success(data.message);
       setSelectedLeaveIds([]);
-      fetchLeaveRequests();
+      fetchData();
     } catch (e) { toast.error(e.message); }
     finally { setBulkSaving(false); }
   };
@@ -476,7 +481,7 @@ export default function Leaves() {
       if (!res.ok) throw new Error(data.detail || 'Failed');
       toast.success(data.message);
       setSelectedLeaveIds([]);
-      fetchLeaveRequests();
+      fetchData();
     } catch (e) { toast.error(e.message); }
     finally { setBulkSaving(false); }
   };
