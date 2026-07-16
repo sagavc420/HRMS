@@ -217,9 +217,16 @@ async def get_my_leave_balance(current_user: dict = Depends(get_current_user)):
     balances = await db.leave_balances.find(
         {"employee_id": emp["employee_id"]}, {"_id": 0}
     ).to_list(50)
-    # Only types with a real assigned quota or actual usage — hides un-assigned/zero rows
-    balances = [b for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0]
-    return balances
+    # Only types with a real assigned quota or actual usage — hides un-assigned/zero rows.
+    # Normalize used/balance so clients never compute NaN (older docs lacked 'used').
+    out = []
+    for b in balances:
+        if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0:
+            b["total"] = float(b.get("total") or 0)
+            b["used"] = float(b.get("used") or 0)
+            b["balance"] = float(b["balance"]) if b.get("balance") is not None else max(b["total"] - b["used"], 0)
+            out.append(b)
+    return out
 
 
 @router.get("/me/employee-profile")

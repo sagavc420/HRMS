@@ -620,26 +620,26 @@ export default function Dashboard() {
             <CardTitle className="flex items-center gap-2">
               <Calendar className="w-5 h-5 text-[#DC2626]" />
               My Leave Balance
-              {leaveBalances.length <= 3 && (
-                <Badge variant="outline" className="ml-2 text-[10px] font-normal text-amber-600 border-amber-300">No policy assigned — showing core types</Badge>
-              )}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
               {leaveBalances.map(lb => {
-                const pct = lb.total > 0 ? ((lb.total - lb.used) / lb.total) * 100 : 0;
+                const total = Number(lb.total) || 0;
+                const used = Number(lb.used) || 0;
+                const remaining = lb.balance !== undefined && lb.balance !== null ? Number(lb.balance) || 0 : Math.max(total - used, 0);
+                const pct = total > 0 ? (remaining / total) * 100 : 0;
                 return (
                   <div key={lb.leave_type} className="p-3 rounded-lg border bg-white">
                     <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">{lb.leave_type.replace(/_/g, ' ')}</p>
                     <div className="flex items-baseline gap-1 mt-1">
-                      <span className="text-2xl font-bold text-slate-900">{lb.total - lb.used}</span>
-                      <span className="text-sm text-slate-400">/ {lb.total}</span>
+                      <span className="text-2xl font-bold text-slate-900">{remaining}</span>
+                      <span className="text-sm text-slate-400">/ {total}</span>
                     </div>
                     <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
                       <div className={`h-full rounded-full ${pct > 50 ? 'bg-emerald-500' : pct > 20 ? 'bg-amber-500' : 'bg-red-500'}`} style={{width: `${Math.max(pct, 0)}%`}} />
                     </div>
-                    <p className="text-[10px] text-slate-400 mt-1">{lb.used} used</p>
+                    <p className="text-[10px] text-slate-400 mt-1">{used} used</p>
                   </div>
                 );
               })}

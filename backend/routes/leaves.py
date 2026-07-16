@@ -813,12 +813,20 @@ async def reject_leave(leave_id: str, reason: str = "", current_user: dict = Dep
     """Legacy reject endpoint"""
     return await process_leave_action(leave_id, LeaveApprovalAction(action="reject", comment=reason), current_user)
 
+def _normalize_balance(b: dict) -> dict:
+    """Guarantee numeric used/total/balance so clients never render NaN."""
+    b["total"] = float(b.get("total") or 0)
+    b["used"] = float(b.get("used") or 0)
+    b["balance"] = float(b["balance"]) if b.get("balance") is not None else max(b["total"] - b["used"], 0)
+    return b
+
+
 @router.get("/leaves/balance/{employee_id}")
 async def get_leave_balance(employee_id: str, current_user: dict = Depends(require_permission("leaves.view"))):
     """Return the leave types HR has actually assigned (total > 0) or that were used —
     matches exactly what is set in Leave Policy > All Balances."""
     balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
-    balances = [b for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0]
+    balances = [_normalize_balance(b) for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0]
     return balances
 
 
@@ -1097,7 +1105,7 @@ async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get
         used = existing.get("used", 0) if existing else 0
         await db.leave_balances.update_one(
             {"employee_id": emp["employee_id"], "leave_type": leave_type},
-            {"$set": {"total": total, "balance": max(total - used, 0), "entity_id": emp.get("entity_id")}},
+            {"$set": {"total": total, "used": used, "balance": max(total - used, 0), "entity_id": emp.get("entity_id")}},
             upsert=True
         )
         updated += 1
