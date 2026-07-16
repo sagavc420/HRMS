@@ -208,9 +208,8 @@ async def logout(request: Request, response: Response):
 
 @router.get("/me/leave-balance")
 async def get_my_leave_balance(current_user: dict = Depends(get_current_user)):
-    """Get current user's own leave balance — filtered to types allowed by the
-    employee's assigned leave policy. If no policy is assigned, fall back to a
-    sensible core set (Casual + Earned + Medical + any type already used)."""
+    """Get current user's own leave balance — shows exactly the leave types that HR has
+    actually assigned a quota for (total > 0) or that the employee has used."""
     email = current_user.get("email")
     emp = await db.employees.find_one({"email": email}, {"_id": 0})
     if not emp:
@@ -218,25 +217,8 @@ async def get_my_leave_balance(current_user: dict = Depends(get_current_user)):
     balances = await db.leave_balances.find(
         {"employee_id": emp["employee_id"]}, {"_id": 0}
     ).to_list(50)
-
-    policy_id = emp.get("leave_policy_id")
-    allowed_types = None
-    if policy_id:
-        policy = await db.leave_policies.find_one({"policy_id": policy_id}, {"_id": 0})
-        if policy:
-            quotas = policy.get("leave_quotas") or {}
-            disabled = set(policy.get("disabled_categories") or [])
-            allowed_types = {lt for lt, qty in quotas.items() if lt not in disabled and qty is not None}
-
-    if allowed_types is not None:
-        balances = [b for b in balances if b.get("leave_type") in allowed_types or b.get("used", 0) > 0]
-    else:
-        # No policy assigned — show only the safe core set + any leave types the
-        # employee has actually used. Avoids cluttering the dashboard with
-        # default-seeded but irrelevant leave categories.
-        CORE = {"Casual Leave", "Earned Leave", "Medical Leave"}
-        balances = [b for b in balances if b.get("leave_type") in CORE or b.get("used", 0) > 0]
-
+    # Only types with a real assigned quota or actual usage — hides un-assigned/zero rows
+    balances = [b for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0]
     return balances
 
 

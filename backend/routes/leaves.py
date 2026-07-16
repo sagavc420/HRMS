@@ -815,22 +815,10 @@ async def reject_leave(leave_id: str, reason: str = "", current_user: dict = Dep
 
 @router.get("/leaves/balance/{employee_id}")
 async def get_leave_balance(employee_id: str, current_user: dict = Depends(require_permission("leaves.view"))):
-    """Return leave balances filtered to types allowed by the employee's assigned policy.
-    If no policy is assigned, fall back to core set + any used types."""
+    """Return the leave types HR has actually assigned (total > 0) or that were used —
+    matches exactly what is set in Leave Policy > All Balances."""
     balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
-    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "leave_policy_id": 1})
-    allowed = None
-    if emp and emp.get("leave_policy_id"):
-        policy = await db.leave_policies.find_one({"policy_id": emp["leave_policy_id"]}, {"_id": 0})
-        if policy:
-            quotas = policy.get("leave_quotas") or {}
-            disabled = set(policy.get("disabled_categories") or [])
-            allowed = {lt for lt, qty in quotas.items() if lt not in disabled and qty is not None}
-    if allowed is not None:
-        balances = [b for b in balances if b.get("leave_type") in allowed or b.get("used", 0) > 0]
-    else:
-        CORE = {"Casual Leave", "Earned Leave", "Medical Leave"}
-        balances = [b for b in balances if b.get("leave_type") in CORE or b.get("used", 0) > 0]
+    balances = [b for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0]
     return balances
 
 
