@@ -688,6 +688,13 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Profile black-ribbon fix**: EmployeeDetail header — negative margin on Avatar only; name no longer overlaps dark banner.
 - Tested: testing_agent iteration_69 — 9/9 backend + all frontend flows passed; role-restore fix verified by curl afterwards. Regression: /app/backend/tests/test_iter69_iter_features.py
 
+### Iteration 63 (Jun 2026) — HR partial leave approval + half-day CL + month-end Director signoff
+- **HR Partial Approval**: `PUT /api/leaves/{id}/action` accepts `paid_days`; approve dialog (Leaves.js, testids approve-mode-full/approve-mode-partial/paid-days-input/confirm-approve-btn) lets HR approve all days paid OR split paid vs Without-Pay (LOP). Stores `paid_days`/`unpaid_days`/`partial_approval`; only PAID days deducted from leave balance. HR/admin/branch_admin approval is now FINAL for individual leaves (no L3 routing).
+- **Half-day Casual Leave**: Apply dialog checkbox → session (morning/afternoon), single date, days=0.5. Model `LeaveRequestCreate.half_day/half_day_session` with validator.
+- **Month-End Director Signoff**: locking monthly attendance (monthly_approval.py ~L311) upserts ONE `monthly_leave_signoffs` doc per entity+month (totals: leaves/days/paid/unpaid). `GET /api/leaves/monthly-signoffs` + `PUT /api/leaves/monthly-signoffs/{id}/action` (principal/dean/director/super_admin/admin approve/reject the whole set). Pending signoff cards render at top of Leaves page (testid signoff-approve-{id}).
+- **Bug fixes**: missing `import asyncio` in leaves.py (emails silently failed); missing `DialogDescription` import in Leaves.js (crashed whole Leaves page — found by tester iter 70); `employee_id` min_length=1 on LeaveRequestCreate (422 on blank); Apply Leave submit disabled until employee chosen.
+- Tested: backend E2E via curl (half-day apply, partial approve 2/3 paid → paid 2.0/unpaid 1.0, lock created signoff, director approved set, cleanup) + testing_agent iteration_70 (frontend 3/3 flows pass).
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

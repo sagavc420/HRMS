@@ -795,7 +795,7 @@ export default function Leaves() {
                 <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
                   Cancel
                 </Button>
-                <Button type="submit" className="btn-primary" data-testid="submit-leave-btn">
+                <Button type="submit" className="btn-primary" disabled={!formData.employee_id} data-testid="submit-leave-btn">
                   Submit Request
                 </Button>
               </div>

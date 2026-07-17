@@ -441,7 +441,7 @@ class LeaveRequest(BaseModel):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class LeaveRequestCreate(BaseModel):
-    employee_id: str
+    employee_id: str = Field(min_length=1)
     entity_id: str
     leave_type: str
     start_date: str
