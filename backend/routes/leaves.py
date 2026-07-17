@@ -4,6 +4,7 @@ from fastapi.responses import StreamingResponse
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone, timedelta
 import asyncio
+import re
 import uuid
 import logging
 from helpers.email import send_email_notification, get_leave_email_html, get_approval_pending_email_html
@@ -286,6 +287,25 @@ async def create_leave_request(leave_data: LeaveRequestCreate, current_user: dic
             first_level = None
             initial_status = "approved"
     
+    # Block duplicate / overlapping leave requests for the same employee & dates
+    overlaps = await db.leave_requests.find({
+        "employee_id": leave_data.employee_id,
+        "status": {"$nin": ["rejected", "cancelled"]},
+        "start_date": {"$lte": leave_data.end_date},
+        "end_date": {"$gte": leave_data.start_date},
+    }, {"_id": 0, "leave_type": 1, "start_date": 1, "end_date": 1, "status": 1,
+        "half_day": 1, "half_day_session": 1}).to_list(20)
+    for o in overlaps:
+        # Allow morning + afternoon half-days on the same date
+        if leave_data.half_day and o.get("half_day") and o.get("half_day_session") != leave_data.half_day_session:
+            continue
+        raise HTTPException(
+            status_code=400,
+            detail=(f"Duplicate request: a {o.get('leave_type')} request already exists for "
+                    f"{o.get('start_date')} to {o.get('end_date')} (status: {o.get('status')}). "
+                    f"Leave for the same day cannot be applied twice.")
+        )
+
     leave = LeaveRequest(**leave_data.model_dump())
     leave.current_approval_level = first_level or "L1"
     leave.status = initial_status
@@ -332,10 +352,20 @@ async def get_leave_requests(
     
     # Role-based filtering
     if user_role == "employee":
-        # Employees only see their own leaves
-        emp = await find_employee_by_email(current_user.get("email"))
-        if emp:
-            query["employee_id"] = emp["employee_id"]
+        # Employees only see their own leaves — match EVERY employee record linked to
+        # them (email in any casing, across entities) plus the user-doc employee link
+        emp_ids = set()
+        e = (current_user.get("email") or "").strip().lower()
+        if e:
+            docs = await db.employees.find(
+                {"email": {"$regex": f"^{re.escape(e)}$", "$options": "i"}},
+                {"_id": 0, "employee_id": 1}
+            ).to_list(20)
+            emp_ids.update(d["employee_id"] for d in docs if d.get("employee_id"))
+        if current_user.get("employee_id"):
+            emp_ids.add(current_user["employee_id"])
+        if emp_ids:
+            query["employee_id"] = {"$in": list(emp_ids)}
         else:
             return []
     elif user_role == "hod":

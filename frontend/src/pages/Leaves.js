@@ -384,12 +384,14 @@ export default function Leaves() {
     } catch (e) { toast.error(e.message); }
   };
 
-  const getEmployeeName = (employeeId) => {
+  const getEmployeeName = (employeeId, storedName = '') => {
     if (isEmployee && myProfile && myProfile.employee_id === employeeId) {
       return `${myProfile.first_name} ${myProfile.last_name}`;
     }
     const emp = employees.find(e => e.employee_id === employeeId);
-    return emp ? `${emp.first_name} ${emp.last_name}` : employeeId;
+    if (emp) return `${emp.first_name} ${emp.last_name}`;
+    if (storedName && storedName.trim()) return storedName.trim();
+    return employeeId || 'Unknown Employee';
   };
 
   const getStatusBadge = (status) => {
@@ -404,9 +406,9 @@ export default function Leaves() {
   };
 
   const filteredRequests = leaveRequests.filter(leave => {
-    const empName = getEmployeeName(leave.employee_id).toLowerCase();
+    const empName = getEmployeeName(leave.employee_id, leave.employee_name).toLowerCase();
     const matchesSearch = empName.includes(searchTerm.toLowerCase()) || 
-                          leave.employee_id.toLowerCase().includes(searchTerm.toLowerCase());
+                          (leave.employee_id || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchesStatus = statusFilter === 'all' || leave.status === statusFilter;
     const matchesDept = departmentFilter === 'all' || getEmployeeDept(leave.employee_id) === departmentFilter;
     const matchesType = leaveTypeFilter === 'all' || leave.leave_type === leaveTypeFilter;
@@ -1116,8 +1118,8 @@ export default function Leaves() {
                             )}
                             <TableCell>
                               <div>
-                                <p className="font-medium">{getEmployeeName(leave.employee_id)}</p>
-                                <code className="text-xs text-slate-500">{leave.employee_id}</code>
+                                <p className="font-medium">{getEmployeeName(leave.employee_id, leave.employee_name)}</p>
+                                <code className="text-xs text-slate-500">{leave.employee_id || '—'}</code>
                               </div>
                             </TableCell>
                             <TableCell>
@@ -1368,7 +1370,7 @@ export default function Leaves() {
           </DialogHeader>
           {editingLeave && (
             <form onSubmit={handleEditLeave} className="space-y-3">
-              <p className="text-sm text-slate-500">{getEmployeeName(editingLeave.employee_id)} ({editingLeave.employee_id})</p>
+              <p className="text-sm text-slate-500">{getEmployeeName(editingLeave.employee_id, editingLeave.employee_name)} ({editingLeave.employee_id || '—'})</p>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label>Leave Type</Label>

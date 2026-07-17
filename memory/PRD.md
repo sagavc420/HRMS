@@ -695,6 +695,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Bug fixes**: missing `import asyncio` in leaves.py (emails silently failed); missing `DialogDescription` import in Leaves.js (crashed whole Leaves page — found by tester iter 70); `employee_id` min_length=1 on LeaveRequestCreate (422 on blank); Apply Leave submit disabled until employee chosen.
 - Tested: backend E2E via curl (half-day apply, partial approve 2/3 paid → paid 2.0/unpaid 1.0, lock created signoff, director approved set, cleanup) + testing_agent iteration_70 (frontend 3/3 flows pass).
 
+### Iteration 64 (Jul 2026) — Blank names fix + employee leave visibility + duplicate-leave guard
+- **Blank names in HR view**: `getEmployeeName(id, storedName)` in Leaves.js now falls back to the leave's stored `employee_name`, then the id, then 'Unknown Employee' (legacy prod records with empty employee_id no longer render blank rows); null-safe search filter.
+- **Employee leave visibility**: GET /api/leaves employee branch matches ALL employee records for the user (case-insensitive email across entities) PLUS the user-doc `employee_id` link — leaves visible even when employee-record email differs from login email.
+- **Duplicate leave guard**: POST /api/leaves rejects (400) any overlapping non-rejected request for the same employee/dates; exception: morning + afternoon half-days on the same date allowed.
+- Verified via curl (dup 400, overlap 400, AM+PM pass, same-session 400, mismatch-email employee sees leave) + screenshot ('Unknown Employee' and stored-name fallback render correctly). Test data cleaned.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
