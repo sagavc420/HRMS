@@ -3,6 +3,7 @@ from fastapi.security import HTTPBearer
 from fastapi.responses import StreamingResponse
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone, timedelta
+import asyncio
 import uuid
 import logging
 from helpers.email import send_email_notification, get_leave_email_html, get_approval_pending_email_html
@@ -375,7 +376,11 @@ async def get_leave_requests(
     # Additional filters
     if employee_id and "employee_id" not in query:
         query["employee_id"] = employee_id
-    if entity_id and "entity_id" not in query:
+    if user_role == "employee":
+        # Employee is already scoped to their own employee_id — never entity-filter
+        # (branch moves / stale entity would otherwise hide their applied leaves)
+        query.pop("entity_id", None)
+    elif entity_id and "entity_id" not in query:
         if include_descendants:
             from helpers.entity_tree import get_descendant_entity_ids
             ids = await get_descendant_entity_ids(entity_id)
@@ -634,6 +639,17 @@ async def get_my_pending_approvals(current_user: dict = Depends(get_current_user
         return []
     
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(100)
+    # Backfill blank employee names for the approvals list
+    missing = [l for l in leaves if not (l.get("employee_name") or "").strip()]
+    if missing:
+        ids = list({l.get("employee_id") for l in missing if l.get("employee_id")})
+        emps = await db.employees.find({"employee_id": {"$in": ids}},
+                                       {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1}).to_list(len(ids) + 5)
+        nm = {e["employee_id"]: f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() for e in emps}
+        for l in missing:
+            if nm.get(l.get("employee_id")):
+                l["employee_name"] = nm[l["employee_id"]]
+                await db.leave_requests.update_one({"leave_id": l["leave_id"]}, {"$set": {"employee_name": l["employee_name"]}})
     # Exclude own leave requests — no self-approval
     user_email = current_user.get("email", "")
     own_emp = await db.employees.find_one({"email": user_email}, {"_id": 0, "employee_id": 1})
@@ -702,6 +718,13 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
         can_approve = True
         next_status = "approved"
         next_level = None
+
+    # ORG POLICY: HR (or admin/branch_admin) approval is FINAL for individual leaves.
+    # Principal/Director sign off once a month on the whole locked set instead of
+    # approving each leave individually.
+    if can_approve and user_role in ("hr", "admin", "branch_admin") and action.action == "approve":
+        next_status = "approved"
+        next_level = None
     
     if not can_approve:
         raise HTTPException(status_code=403, detail=f"Cannot process this leave at {current_level} level. Required roles: {current_level_roles}")
@@ -725,14 +748,27 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "$push": {"approval_history": approval_entry}
         }
-        
+
         if next_status == "approved":
             update_data["approved_by"] = current_user.get("user_id")
-            # Update leave balance
-            await db.leave_balances.update_one(
-                {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
-                {"$inc": {"used": leave["days"], "balance": -leave["days"]}}
-            )
+            total_days = float(leave.get("days") or 0)
+            # Partial approval: HR can pay only some days; the rest become without-pay (LOP)
+            paid_days = total_days
+            if action.paid_days is not None:
+                paid_days = max(0.0, min(float(action.paid_days), total_days))
+            unpaid_days = round(total_days - paid_days, 1)
+            update_data["paid_days"] = paid_days
+            update_data["unpaid_days"] = unpaid_days
+            if unpaid_days > 0:
+                update_data["partial_approval"] = True
+                approval_entry["comment"] = ((action.comment or "") +
+                    f" [Approved {paid_days} day(s) paid, {unpaid_days} day(s) without pay]").strip()
+            # Deduct only the PAID days from the leave balance
+            if paid_days > 0:
+                await db.leave_balances.update_one(
+                    {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
+                    {"$inc": {"used": paid_days, "balance": -paid_days}}
+                )
     else:
         update_data = {
             "status": "rejected",
@@ -1267,6 +1303,48 @@ async def bulk_delete_leave_requests(body: dict, current_user: dict = Depends(ge
     r = await db.leave_requests.delete_many({"leave_id": {"$in": leave_ids}})
     await log_audit(current_user, "delete", "leave", "bulk", f"Bulk deleted {r.deleted_count} leave requests")
     return {"deleted": r.deleted_count, "message": f"Deleted {r.deleted_count} leave record(s)"}
+
+
+@router.get("/leaves/monthly-signoffs")
+async def get_monthly_leave_signoffs(entity_id: Optional[str] = None, month: Optional[str] = None,
+                                     current_user: dict = Depends(get_current_user)):
+    """Monthly consolidated leave sign-off requests (one per entity+month, created when HR
+    locks the month). Principal/Director approve the whole set instead of individual leaves."""
+    role = current_user.get("role")
+    if role not in ("principal", "dean", "director", "super_admin", "admin", "hr", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Access denied")
+    q: dict = {}
+    if month:
+        q["month"] = month
+    ent = entity_id or (current_user.get("entity_id") if role != "super_admin" else None)
+    if ent:
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(ent)}
+    return await db.monthly_leave_signoffs.find(q, {"_id": 0}).sort("month", -1).to_list(100)
+
+
+@router.put("/leaves/monthly-signoffs/{signoff_id}/action")
+async def action_monthly_leave_signoff(signoff_id: str, body: dict, current_user: dict = Depends(get_current_user)):
+    """Principal / Director / Super Admin approves or rejects the month's consolidated leave set."""
+    if current_user.get("role") not in ("principal", "dean", "director", "super_admin", "admin"):
+        raise HTTPException(status_code=403, detail="Only Principal/Director can sign off monthly leaves")
+    signoff = await db.monthly_leave_signoffs.find_one({"signoff_id": signoff_id}, {"_id": 0})
+    if not signoff:
+        raise HTTPException(status_code=404, detail="Sign-off request not found")
+    act = (body.get("action") or "").lower()
+    if act not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="action must be approve or reject")
+    await db.monthly_leave_signoffs.update_one(
+        {"signoff_id": signoff_id},
+        {"$set": {"status": "approved" if act == "approve" else "rejected",
+                  "actioned_by": current_user.get("user_id"),
+                  "actioned_by_name": current_user.get("name"),
+                  "comment": body.get("comment") or "",
+                  "actioned_at": datetime.now(timezone.utc).isoformat()}}
+    )
+    await log_audit(current_user, act, "monthly_leave_signoff", signoff_id,
+                    f"{act}d monthly leave set {signoff.get('month')} ({signoff.get('entity_id')})")
+    return {"message": f"Monthly leave set {act}d for {signoff.get('month')}"}
 
 
 @router.delete("/leaves/{leave_id}")

@@ -308,6 +308,31 @@ async def approve_monthly_attendance(
         upsert=True,
     )
 
+    # Create/refresh the SINGLE consolidated leave sign-off for Principal/Director —
+    # individual approved leaves no longer go to them one-by-one.
+    month_leaves = await db.leave_requests.find(
+        {"entity_id": entity_id, "status": "approved", "start_date": {"$regex": f"^{month}"}},
+        {"_id": 0, "employee_name": 1, "leave_type": 1, "days": 1, "paid_days": 1, "unpaid_days": 1}
+    ).to_list(2000)
+    total_days = sum(float(l.get("days") or 0) for l in month_leaves)
+    paid_days_sum = sum(float(l.get("paid_days") if l.get("paid_days") is not None else l.get("days") or 0) for l in month_leaves)
+    await db.monthly_leave_signoffs.update_one(
+        {"entity_id": entity_id, "month": month},
+        {"$set": {
+            "entity_id": entity_id, "month": month,
+            "total_leaves": len(month_leaves),
+            "total_days": round(total_days, 1),
+            "paid_days": round(paid_days_sum, 1),
+            "unpaid_days": round(total_days - paid_days_sum, 1),
+            "status": "pending",
+            "locked_by": current_user.get("user_id"),
+            "locked_by_name": current_user.get("name"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+         "$setOnInsert": {"signoff_id": f"mls_{uuid.uuid4().hex[:10]}"}},
+        upsert=True,
+    )
+
     await log_audit(
         current_user, "approve_monthly_attendance", "attendance", f"{entity_id}:{month}",
         f"HR locked attendance for {entity_id} {month} with {len(snapshot)} employees, working_days={wd}",

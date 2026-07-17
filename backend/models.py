@@ -468,6 +468,7 @@ class LeaveRequestCreate(BaseModel):
 class LeaveApprovalAction(BaseModel):
     action: str
     comment: Optional[str] = None
+    paid_days: Optional[float] = None  # HR partial approval: paid days; rest = without pay (LOP)
 
 
 # ==================== PAYROLL MODELS ====================

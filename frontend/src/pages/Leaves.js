@@ -11,7 +11,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription
 } from '../components/ui/dialog';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
@@ -149,6 +149,59 @@ export default function Leaves() {
     if (isEmployee) fetchMyProfile();
   }, [selectedEntity]);
 
+  const [approveDialog, setApproveDialog] = useState(null); // leave being approved by HR
+  const [approveMode, setApproveMode] = useState('full');
+  const [paidDaysInput, setPaidDaysInput] = useState('');
+  const [signoffs, setSignoffs] = useState([]);
+
+  const openApprove = (leave) => {
+    // HR / final approvers must confirm eligibility & can split paid / without-pay days
+    if (canEdit) {
+      setApproveDialog(leave);
+      setApproveMode('full');
+      setPaidDaysInput('');
+    } else {
+      handleApprovalAction(leave.leave_id, 'approve');
+    }
+  };
+
+  const confirmApprove = async () => {
+    const total = Number(approveDialog?.days) || 0;
+    let paid = null;
+    if (approveMode === 'partial') {
+      paid = parseFloat(paidDaysInput);
+      if (isNaN(paid) || paid < 0 || paid > total) { toast.error(`Enter paid days between 0 and ${total}`); return; }
+    }
+    await handleApprovalAction(approveDialog.leave_id, 'approve', paid);
+    setApproveDialog(null);
+  };
+
+  const fetchSignoffs = async () => {
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/monthly-signoffs${selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : ''}`,
+        { headers: getHeaders(), credentials: 'include' });
+      if (res.ok) setSignoffs(await res.json());
+    } catch { /* non-blocking */ }
+  };
+
+  const actionSignoff = async (signoffId, action) => {
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/monthly-signoffs/${signoffId}/action`, {
+        method: 'PUT', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({ action })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message);
+      fetchSignoffs();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  useEffect(() => {
+    if (['principal', 'dean', 'director', 'super_admin', 'admin', 'hr', 'branch_admin'].includes(user?.role)) fetchSignoffs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedEntity, user?.role]);
+
   const getHeaders = () => {
     const token = localStorage.getItem('hrms-token');
     return { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) };
@@ -282,7 +335,7 @@ export default function Leaves() {
     }
   };
 
-  const handleApprovalAction = async (leaveId, action) => {
+  const handleApprovalAction = async (leaveId, action, paidDays = null) => {
     try {
       const token = localStorage.getItem('hrms-token');
       const response = await fetch(`${API_URL}/api/leaves/${leaveId}/action`, {
@@ -291,7 +344,7 @@ export default function Leaves() {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ action, comment: action === 'reject' ? 'Rejected by approver' : null }),
+        body: JSON.stringify({ action, comment: action === 'reject' ? 'Rejected by approver' : null, paid_days: paidDays }),
         credentials: 'include'
       });
       
@@ -653,10 +706,23 @@ export default function Leaves() {
                 {visibleLeaveTypes.length < LEAVE_TYPES.length && (
                   <p className="text-[11px] text-slate-400">Only leave types in this employee&apos;s policy are shown.</p>
                 )}
+                {formData.leave_type && formData.leave_type !== 'Half Day' && (
+                  <label className="flex items-center gap-2 text-sm mt-1 cursor-pointer">
+                    <input type="checkbox" checked={formData.half_day}
+                      onChange={(e) => setFormData({
+                        ...formData,
+                        half_day: e.target.checked,
+                        days: e.target.checked ? 0.5 : (calculateDays(formData.start_date, formData.end_date) || 1),
+                        end_date: e.target.checked ? formData.start_date : formData.end_date,
+                      })}
+                      data-testid="apply-half-day-checkbox" />
+                    Apply as Half Day (0.5 day)
+                  </label>
+                )}
               </div>
 
-              {/* Half-day session selector — shown only when Half Day chosen */}
-              {formData.leave_type === 'Half Day' && (
+              {/* Half-day session selector — shown for any half-day application */}
+              {formData.half_day && (
                 <div className="space-y-2" data-testid="half-day-controls">
                   <Label>Half-Day Session</Label>
                   <Select
@@ -805,6 +871,36 @@ export default function Leaves() {
         </TabsList>
 
         <TabsContent value="pending">
+          {/* Monthly consolidated leave sign-offs (Principal / Director approve the whole month's set) */}
+          {signoffs.length > 0 && (
+            <Card className="mb-4 border-indigo-200">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-indigo-600" />Monthly Leave Sign-offs
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {signoffs.map(s => (
+                  <div key={s.signoff_id} className="flex flex-wrap items-center gap-3 p-2.5 rounded-lg border bg-indigo-50/50" data-testid={`signoff-${s.signoff_id}`}>
+                    <div className="flex-1 min-w-[200px]">
+                      <p className="text-sm font-medium">{s.month} — {s.total_leaves} approved leave(s), {s.total_days} day(s)</p>
+                      <p className="text-xs text-slate-500">Paid {s.paid_days} · Without pay {s.unpaid_days} · Locked by {s.locked_by_name || 'HR'}</p>
+                    </div>
+                    {s.status === 'pending' && ['principal', 'dean', 'director', 'super_admin', 'admin'].includes(user?.role) ? (
+                      <div className="flex gap-2">
+                        <Button size="sm" className="h-7 bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => actionSignoff(s.signoff_id, 'approve')} data-testid={`signoff-approve-${s.signoff_id}`}>Approve Set</Button>
+                        <Button size="sm" variant="outline" className="h-7 border-red-400 text-red-600" onClick={() => actionSignoff(s.signoff_id, 'reject')}>Reject</Button>
+                      </div>
+                    ) : (
+                      <Badge variant="outline" className={s.status === 'approved' ? 'border-emerald-500 text-emerald-600' : s.status === 'rejected' ? 'border-red-500 text-red-600' : 'border-amber-500 text-amber-600'}>
+                        {s.status}
+                      </Badge>
+                    )}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -846,7 +942,7 @@ export default function Leaves() {
                         <div className="flex gap-2">
                           <Button
                             className="bg-green-600 hover:bg-green-700 text-white"
-                            onClick={() => handleApprovalAction(leave.leave_id, 'approve')}
+                            onClick={() => openApprove(leave)}
                             data-testid={`approve-${leave.leave_id}`}
                           >
                             <CheckCircle className="w-4 h-4 mr-2" />
@@ -1061,7 +1157,7 @@ export default function Leaves() {
                                       size="sm"
                                       variant="outline"
                                       className="text-green-600 hover:bg-green-50"
-                                      onClick={() => handleApprovalAction(leave.leave_id, 'approve')}
+                                      onClick={() => openApprove(leave)}
                                       data-testid={`approve-leave-${leave.leave_id}`}
                                     >
                                       <CheckCircle className="w-4 h-4" />
@@ -1337,6 +1433,46 @@ export default function Leaves() {
           </div>
         </CardContent>
       </Card>
+      {/* HR Approve Confirmation — full or partial (paid + without-pay split) */}
+      <Dialog open={!!approveDialog} onOpenChange={() => setApproveDialog(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Approve Leave — {approveDialog?.employee_name}</DialogTitle>
+            <DialogDescription>
+              {approveDialog?.leave_type} · {approveDialog?.start_date} to {approveDialog?.end_date} · <strong>{approveDialog?.days} day(s)</strong>.
+              Check eligibility before approving. You can approve all days, or pay only some days and mark the rest without pay (as per organisation policy).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 mt-2">
+            <label className="flex items-center gap-2 text-sm cursor-pointer p-2 rounded border hover:bg-slate-50">
+              <input type="radio" name="approve-mode" checked={approveMode === 'full'} onChange={() => setApproveMode('full')} data-testid="approve-mode-full" />
+              Approve all <strong>{approveDialog?.days}</strong> day(s) as paid leave
+            </label>
+            <label className="flex items-center gap-2 text-sm cursor-pointer p-2 rounded border hover:bg-slate-50">
+              <input type="radio" name="approve-mode" checked={approveMode === 'partial'} onChange={() => setApproveMode('partial')} data-testid="approve-mode-partial" />
+              Approve partially — some days paid, remaining without pay
+            </label>
+            {approveMode === 'partial' && (
+              <div className="pl-6 space-y-1">
+                <Label className="text-xs">Paid days (0 – {approveDialog?.days})</Label>
+                <Input type="number" min="0" max={approveDialog?.days} step="0.5" value={paidDaysInput}
+                  onChange={(e) => setPaidDaysInput(e.target.value)} className="w-32" data-testid="paid-days-input" />
+                {paidDaysInput !== '' && !isNaN(parseFloat(paidDaysInput)) && (
+                  <p className="text-xs text-amber-600">
+                    {parseFloat(paidDaysInput)} day(s) paid · {Math.max((Number(approveDialog?.days) || 0) - parseFloat(paidDaysInput), 0)} day(s) WITHOUT PAY (LOP in payroll)
+                  </p>
+                )}
+              </div>
+            )}
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setApproveDialog(null)}>Cancel</Button>
+              <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={confirmApprove} data-testid="confirm-approve-btn">
+                Confirm Approval
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
