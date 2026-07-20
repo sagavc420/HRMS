@@ -238,6 +238,10 @@ class Employee(BaseModel):
     pf_applicable: bool = True
     pt_applicable: bool = True
     local_mart_applicable: bool = True
+    da_percentage: float = 0
+    esic_applicable: bool = False
+    is_handicapped: bool = False
+    is_senior_citizen: bool = False
     late_check_in_after: Optional[str] = None
     morning_half_day_after: Optional[str] = None
     face_match_tolerance: Optional[float] = None
@@ -301,6 +305,10 @@ class EmployeeCreate(BaseModel):
     pf_applicable: bool = True
     pt_applicable: bool = True
     local_mart_applicable: bool = True
+    da_percentage: float = 0
+    esic_applicable: bool = False
+    is_handicapped: bool = False
+    is_senior_citizen: bool = False
     late_check_in_after: Optional[str] = None
     morning_half_day_after: Optional[str] = None
     face_match_tolerance: Optional[float] = None
@@ -501,6 +509,8 @@ class PayrollRecord(BaseModel):
     # ---- Deductions ----
     pf: float = 0
     esi: float = 0
+    pf_employer: float = 0   # 13% employer share — stored, hidden from slips
+    esi_employer: float = 0  # 3.25% employer share — stored, hidden from slips
     professional_tax: float = 0
     tds: float = 0
     leave_deduction: float = 0

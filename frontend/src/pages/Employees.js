@@ -81,10 +81,11 @@ export default function Employees() {
     gender: '', date_of_birth: '', category: '', department: '', designation: '',
     date_of_joining: '', appointment_type: 'Permanent',
     salary_type: 'breakdown', consolidated_salary: '',
-    gross_salary: '', basic_salary: '', agp: '', da: '', hra: '', cla: '',
+    gross_salary: '', basic_salary: '', agp: '', da: '', da_percentage: '', hra: '', cla: '',
     hod_allowance: '', special_allowance: '', other_allowance: '',
     provident_fund: '', esic: '', profession_tax: '', bus: '', accommodation: '', tds: '', localmart: '', other_deduction: '',
     pf_applicable: true, pt_applicable: true, local_mart_applicable: true,
+    esic_applicable: false, is_handicapped: false, is_senior_citizen: false,
     highest_qualification: '', specialization: '', experience_years: 0, address: '',
     bank_name: '', bank_account: '', ifsc_code: ''
   };
@@ -204,6 +205,7 @@ export default function Employees() {
           gross_salary: parseFloat(formData.gross_salary) || 0,
           agp: parseFloat(formData.agp) || 0,
           da: parseFloat(formData.da) || 0,
+          da_percentage: parseFloat(formData.da_percentage) || 0,
           hra: parseFloat(formData.hra) || 0,
           cla: parseFloat(formData.cla) || 0,
           hod_allowance: parseFloat(formData.hod_allowance) || 0,
@@ -220,6 +222,9 @@ export default function Employees() {
           pf_applicable: formData.pf_applicable !== false,
           pt_applicable: formData.pt_applicable !== false,
           local_mart_applicable: formData.local_mart_applicable !== false,
+          esic_applicable: formData.esic_applicable === true,
+          is_handicapped: formData.is_handicapped === true,
+          is_senior_citizen: formData.is_senior_citizen === true,
           experience_years: parseInt(formData.experience_years) || 0,
           entity_id: formData.entity_id || selectedEntity?.entity_id || entities?.[0]?.entity_id
         }),
@@ -581,8 +586,8 @@ export default function Employees() {
       if (!bulkEditEnabled[key]) continue;
       const v = bulkEditData[key];
       // Numeric fields → parseFloat; boolean flags → as-is
-      const numericFields = new Set(['basic_salary','agp','da','hra','cla','hod_allowance','special_allowance','other_allowance','provident_fund','esic','profession_tax','tds','bus','accommodation','localmart','other_deduction','consolidated_salary']);
-      const boolFields = new Set(['pf_applicable','pt_applicable','local_mart_applicable']);
+      const numericFields = new Set(['basic_salary','agp','da','da_percentage','hra','cla','hod_allowance','special_allowance','other_allowance','provident_fund','esic','profession_tax','tds','bus','accommodation','localmart','other_deduction','consolidated_salary']);
+      const boolFields = new Set(['pf_applicable','pt_applicable','local_mart_applicable','esic_applicable','is_handicapped','is_senior_citizen']);
       const timeFields = new Set(['late_check_in_after','morning_half_day_after']);
       if (numericFields.has(key)) payload[key] = parseFloat(v) || 0;
       else if (boolFields.has(key)) payload[key] = Boolean(v);
@@ -991,6 +996,17 @@ export default function Employees() {
                       <Label>Date of Birth</Label>
                       <Input type="date" value={formData.date_of_birth} onChange={(e) => setFormData({ ...formData, date_of_birth: e.target.value })} data-testid="dob-input" />
                     </div>
+                    <div className="space-y-1">
+                      <Label>PT Exemptions</Label>
+                      <div className="flex items-center gap-4 h-9">
+                        <label className="flex items-center gap-1.5 text-sm cursor-pointer">
+                          <input type="checkbox" checked={formData.is_handicapped === true} onChange={(e) => setFormData({ ...formData, is_handicapped: e.target.checked })} data-testid="handicap-toggle" /> Handicap
+                        </label>
+                        <label className="flex items-center gap-1.5 text-sm cursor-pointer">
+                          <input type="checkbox" checked={formData.is_senior_citizen === true} onChange={(e) => setFormData({ ...formData, is_senior_citizen: e.target.checked })} data-testid="senior-citizen-toggle" /> Senior Citizen
+                        </label>
+                      </div>
+                    </div>
                     <div className="space-y-1 sm:col-span-2">
                       <Label>Address</Label>
                       <Input value={formData.address} onChange={(e) => setFormData({ ...formData, address: e.target.value })} placeholder="Full address" data-testid="address-input" />
@@ -1063,18 +1079,22 @@ export default function Employees() {
                       <Input type="number" value={formData.agp} onChange={(e) => setFormData({ ...formData, agp: e.target.value })} placeholder="Academic Grade Pay" data-testid="agp-input" />
                     </div>
                     <div className="space-y-1">
+                      <Label>DA %</Label>
+                      <Input type="number" step="0.01" value={formData.da_percentage} onChange={(e) => setFormData({ ...formData, da_percentage: e.target.value })} placeholder="e.g. 30 → auto DA & HRA" data-testid="da-pct-input" />
+                    </div>
+                    <div className="space-y-1">
                       <Label>DA</Label>
-                      <Input type="number" value={formData.da} onChange={(e) => setFormData({ ...formData, da: e.target.value })} placeholder="Dearness Allowance" data-testid="da-input" />
+                      <Input type="number" value={formData.da} onChange={(e) => setFormData({ ...formData, da: e.target.value })} placeholder={formData.da_percentage ? 'Auto: Gross Basic × DA%' : 'Dearness Allowance'} disabled={!!parseFloat(formData.da_percentage)} data-testid="da-input" />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <Label>HRA</Label>
-                      <Input type="number" value={formData.hra} onChange={(e) => setFormData({ ...formData, hra: e.target.value })} placeholder="House Rent" data-testid="hra-input" />
+                      <Input type="number" value={formData.hra} onChange={(e) => setFormData({ ...formData, hra: e.target.value })} placeholder={formData.da_percentage ? 'Auto: 10% of Gross Basic' : 'House Rent'} disabled={!!parseFloat(formData.da_percentage)} data-testid="hra-input" />
                     </div>
                     <div className="space-y-1">
                       <Label>CLA</Label>
-                      <Input type="number" value={formData.cla} onChange={(e) => setFormData({ ...formData, cla: e.target.value })} placeholder="City Living" data-testid="cla-input" />
+                      <Input type="number" value={formData.cla} onChange={(e) => setFormData({ ...formData, cla: e.target.value })} placeholder="Fixed: Teaching ₹800 / Non-Teaching ₹400" data-testid="cla-input" />
                     </div>
                     <div className="space-y-1">
                       <Label>H.O.D. Allowance</Label>
@@ -1121,8 +1141,13 @@ export default function Employees() {
                       <Input type="number" value={formData.bus} onChange={(e) => setFormData({ ...formData, bus: e.target.value })} data-testid="bus-input" />
                     </div>
                     <div className="space-y-1">
-                      <Label>ESIC</Label>
-                      <Input type="number" value={formData.esic} onChange={(e) => setFormData({ ...formData, esic: e.target.value })} data-testid="esic-input" />
+                      <Label className="flex items-center justify-between">
+                        ESIC
+                        <span className="text-[10px] font-normal flex items-center gap-1">
+                          <input type="checkbox" checked={formData.esic_applicable === true} onChange={(e) => setFormData({ ...formData, esic_applicable: e.target.checked })} data-testid="esic-applicable-toggle" /> auto
+                        </span>
+                      </Label>
+                      <Input type="number" value={formData.esic} onChange={(e) => setFormData({ ...formData, esic: e.target.value })} data-testid="esic-input" placeholder={formData.esic_applicable ? '0 = auto 0.75% (gross ≤ 21k)' : 'Manual'} />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
@@ -1131,13 +1156,8 @@ export default function Employees() {
                       <Input type="number" value={formData.accommodation} onChange={(e) => setFormData({ ...formData, accommodation: e.target.value })} data-testid="accommodation-input" />
                     </div>
                     <div className="space-y-1">
-                      <Label className="flex items-center justify-between">
-                        Local Mart
-                        <span className="text-[10px] font-normal flex items-center gap-1">
-                          <input type="checkbox" checked={formData.local_mart_applicable !== false} onChange={(e) => setFormData({ ...formData, local_mart_applicable: e.target.checked })} data-testid="localmart-applicable-toggle" /> auto
-                        </span>
-                      </Label>
-                      <Input type="number" value={formData.localmart} onChange={(e) => setFormData({ ...formData, localmart: e.target.value })} data-testid="localmart-input" placeholder={formData.local_mart_applicable ? '0 = auto-slab' : 'Not applicable'} />
+                      <Label>Local Mart</Label>
+                      <Input type="number" value={formData.localmart} onChange={(e) => setFormData({ ...formData, localmart: e.target.value })} data-testid="localmart-input" placeholder="Manual entry" />
                     </div>
                     <div className="space-y-1">
                       <Label>Other Deduction</Label>
@@ -1619,11 +1639,12 @@ export default function Employees() {
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div><Label className="text-xs">Pay (Basic)</Label><Input type="number" value={editingEmployee.basic_salary ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, basic_salary: parseFloat(e.target.value) || 0})} data-testid="edit-basic" /></div>
                     <div><Label className="text-xs">AGP</Label><Input type="number" value={editingEmployee.agp ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, agp: parseFloat(e.target.value) || 0})} data-testid="edit-agp" /></div>
-                    <div><Label className="text-xs">D.A.</Label><Input type="number" value={editingEmployee.da ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, da: parseFloat(e.target.value) || 0})} data-testid="edit-da" /></div>
+                    <div><Label className="text-xs">DA %</Label><Input type="number" step="0.01" value={editingEmployee.da_percentage ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, da_percentage: parseFloat(e.target.value) || 0})} placeholder="e.g. 30 → auto DA & HRA" data-testid="edit-da-pct" /></div>
+                    <div><Label className="text-xs">D.A. {editingEmployee.da_percentage > 0 ? '(auto: Gross Basic × DA%)' : ''}</Label><Input type="number" value={editingEmployee.da ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, da: parseFloat(e.target.value) || 0})} disabled={editingEmployee.da_percentage > 0} data-testid="edit-da" /></div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div><Label className="text-xs">H.R.A.</Label><Input type="number" value={editingEmployee.hra ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hra: parseFloat(e.target.value) || 0})} data-testid="edit-hra" /></div>
-                    <div><Label className="text-xs">C.L.A.</Label><Input type="number" value={editingEmployee.cla ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, cla: parseFloat(e.target.value) || 0})} data-testid="edit-cla" /></div>
+                    <div><Label className="text-xs">H.R.A. {editingEmployee.da_percentage > 0 ? '(auto: 10% Gross Basic)' : ''}</Label><Input type="number" value={editingEmployee.hra ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hra: parseFloat(e.target.value) || 0})} disabled={editingEmployee.da_percentage > 0} data-testid="edit-hra" /></div>
+                    <div><Label className="text-xs">C.L.A. (fixed: Teach ₹800 / Non-Teach ₹400)</Label><Input type="number" value={editingEmployee.cla ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, cla: parseFloat(e.target.value) || 0})} data-testid="edit-cla" /></div>
                     <div><Label className="text-xs">H.O.D. Allowance</Label><Input type="number" value={editingEmployee.hod_allowance ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hod_allowance: parseFloat(e.target.value) || 0})} data-testid="edit-hod-allow" /></div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1650,14 +1671,17 @@ export default function Employees() {
                   <Input type="number" value={editingEmployee.profession_tax ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, profession_tax: parseFloat(e.target.value) || 0})} data-testid="edit-pt" placeholder={editingEmployee.pt_applicable === false ? 'N/A' : '0 = auto'} />
                 </div>
                 <div>
-                  <Label className="text-xs flex items-center justify-between">Local Mart
-                    <span className="text-[10px] font-normal flex items-center gap-1"><input type="checkbox" checked={editingEmployee.local_mart_applicable !== false} onChange={(e) => setEditingEmployee({...editingEmployee, local_mart_applicable: e.target.checked})} data-testid="edit-localmart-applicable" /> auto</span>
-                  </Label>
-                  <Input type="number" value={editingEmployee.localmart ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, localmart: parseFloat(e.target.value) || 0})} data-testid="edit-localmart" placeholder={editingEmployee.local_mart_applicable === false ? 'N/A' : '0 = auto'} />
+                  <Label className="text-xs">Local Mart (manual entry)</Label>
+                  <Input type="number" value={editingEmployee.localmart ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, localmart: parseFloat(e.target.value) || 0})} data-testid="edit-localmart" placeholder="Manual entry" />
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div><Label className="text-xs">ESIC</Label><Input type="number" value={editingEmployee.esic ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, esic: parseFloat(e.target.value) || 0})} data-testid="edit-esic" /></div>
+                <div>
+                  <Label className="text-xs flex items-center justify-between">ESIC
+                    <span className="text-[10px] font-normal flex items-center gap-1"><input type="checkbox" checked={editingEmployee.esic_applicable === true} onChange={(e) => setEditingEmployee({...editingEmployee, esic_applicable: e.target.checked})} data-testid="edit-esic-applicable" /> auto</span>
+                  </Label>
+                  <Input type="number" value={editingEmployee.esic ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, esic: parseFloat(e.target.value) || 0})} data-testid="edit-esic" placeholder={editingEmployee.esic_applicable ? '0 = auto 0.75%' : 'Manual'} />
+                </div>
                 <div><Label className="text-xs">Bus</Label><Input type="number" value={editingEmployee.bus ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, bus: parseFloat(e.target.value) || 0})} data-testid="edit-bus" /></div>
                 <div><Label className="text-xs">Staff Quarters</Label><Input type="number" value={editingEmployee.accommodation ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, accommodation: parseFloat(e.target.value) || 0})} data-testid="edit-accommodation" /></div>
                 <div><Label className="text-xs">TDS</Label><Input type="number" value={editingEmployee.tds ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, tds: parseFloat(e.target.value) || 0})} data-testid="edit-tds" /></div>
@@ -1749,6 +1773,7 @@ export default function Employees() {
               {[
                 { k: 'basic_salary', label: 'Pay (Basic)' },
                 { k: 'agp', label: 'AGP' },
+                { k: 'da_percentage', label: 'DA %' },
                 { k: 'da', label: 'D.A.' },
                 { k: 'hra', label: 'H.R.A.' },
                 { k: 'cla', label: 'C.L.A.' },
@@ -1771,10 +1796,10 @@ export default function Employees() {
                 { k: 'provident_fund', label: 'Provident Fund', type: 'num' },
                 { k: 'pf_applicable', label: 'PF applicable', type: 'bool' },
                 { k: 'esic', label: 'ESIC', type: 'num' },
+                { k: 'esic_applicable', label: 'ESIC auto (0.75%)', type: 'bool' },
                 { k: 'profession_tax', label: 'Prof. Tax', type: 'num' },
                 { k: 'pt_applicable', label: 'Prof. Tax applicable', type: 'bool' },
-                { k: 'localmart', label: 'Local Mart', type: 'num' },
-                { k: 'local_mart_applicable', label: 'Local Mart applicable', type: 'bool' },
+                { k: 'localmart', label: 'Local Mart (manual)', type: 'num' },
                 { k: 'bus', label: 'Bus', type: 'num' },
                 { k: 'accommodation', label: 'Staff Quarters', type: 'num' },
                 { k: 'tds', label: 'TDS', type: 'num' },

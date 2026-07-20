@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 import uuid
 import logging
 import io
+import math
 import pandas as pd
 from helpers.pdf import generate_salary_slip_pdf
 
@@ -94,41 +95,33 @@ async def _resolve_default_cla(entity_id: str, designation: str) -> float:
     return float(cfg.get("cla", 0)) if cfg else 0
 
 
+def _round_half(amount: float) -> float:
+    """Standard rounding to nearest rupee: ₹112.49 → ₹112, ₹112.50 → ₹113."""
+    return float(math.floor(amount + 0.5))
+
+
 def _compute_pf_slab(basic_plus_da: float) -> float:
-    """SGI PF formula (matches manual salary template):
-       If (BASIC + DA) <= 15000 → 12% of (BASIC + DA).  Else → flat ₹1800.
-    """
+    """PF: 12% of (Gross Basic + DA) capped at wage ceiling ₹15,000, standard-rounded."""
     if basic_plus_da <= 0:
         return 0
-    if basic_plus_da <= 15000:
-        return round(basic_plus_da * 0.12, 2)
-    return 1800.0
+    return _round_half(min(basic_plus_da, 15000.0) * 0.12)
 
 
-def _compute_profession_tax_slab(gross_salary: float) -> float:
-    """SGI Profession Tax slab (Maharashtra):
-       7501 ≤ gross ≤ 10000 → ₹175
-       gross ≥ 10001         → ₹200
-       else                  → 0
+def _compute_profession_tax_slab(gross_salary: float, gender: Optional[str] = None, month: Optional[str] = None) -> float:
+    """Maharashtra Profession Tax slabs (gender-based).
+       Male:   ≤7500 → 0 | 7501–10000 → 175 | >10000 → 200 (February → 300)
+       Female: ≤25000 → 0 | >25000 → 200 (February → 300)
     """
-    if gross_salary >= 10001:
-        return 200.0
+    is_feb = bool(month and str(month).endswith("-02"))
+    g = (gender or "male").strip().lower()
+    if g == "female":
+        if gross_salary <= 25000:
+            return 0
+        return 300.0 if is_feb else 200.0
+    if gross_salary > 10000:
+        return 300.0 if is_feb else 200.0
     if 7501 <= gross_salary <= 10000:
         return 175.0
-    return 0
-
-
-def _compute_local_mart_slab(gross_salary: float) -> float:
-    """SGI Local Mart deduction (matches manual template):
-       15001 ≤ gross ≤ 50000 → ₹1000
-       50001 ≤ gross ≤ 75000 → ₹1500
-       gross > 75000         → ₹1500
-       else                  → 0
-    """
-    if gross_salary > 50000:
-        return 1500.0
-    if 15001 <= gross_salary <= 50000:
-        return 1000.0
     return 0
 
 
@@ -162,32 +155,39 @@ async def _compute_payroll_for_employee(
         consolidated = float(emp.get("consolidated_salary") or 0)
         basic_earned = _prorate(consolidated, payable_days, month_days)
         gross = basic_earned
-        # Slab-computed deductions (respect per-employee applicability flags)
+        # Profession Tax: NIL for handicapped/senior citizens; gender-based slabs; Feb ₹300
         pt_stored = float(emp.get("profession_tax") or 0)
-        if pt_stored > 0:
+        if emp.get("is_handicapped") or emp.get("is_senior_citizen"):
+            professional_tax = 0
+        elif pt_stored > 0:
             professional_tax = pt_stored
         elif emp.get("pt_applicable", True):
-            professional_tax = _compute_profession_tax_slab(gross)
+            professional_tax = _compute_profession_tax_slab(gross, emp.get("gender"), month)
         else:
             professional_tax = 0
         advance = float(overrides.get("advance", 0))
+        # Local Mart: MANUAL entry only (payroll override or master value) — no auto-slab
         lm_override = overrides.get("local_mart_deduction")
-        lm_stored = float(emp.get("localmart") or 0)
-        if lm_override is not None:
-            local_mart = float(lm_override)
-        elif lm_stored > 0:
-            local_mart = lm_stored
-        elif emp.get("local_mart_applicable", True):
-            local_mart = _compute_local_mart_slab(consolidated)
-        else:
-            local_mart = 0
+        local_mart = float(lm_override) if lm_override is not None else float(emp.get("localmart") or 0)
         other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
         # All master deduction categories apply to consolidated staff too
         bus_charges = float(overrides.get("bus_charges", emp.get("bus") or 0))
         staff_quarters = float(overrides.get("staff_quarters", emp.get("accommodation") or 0))
         tds = float(overrides.get("tds", emp.get("tds") or 0))
         electricity = float(overrides.get("electricity", 0))
-        esi = float(overrides.get("esi", emp.get("esic") or 0))
+        # ESIC: manual value wins; else auto 0.75% of gross (rounded UP) when applicable & gross ≤ ₹21,000
+        esi_override = overrides.get("esi")
+        esi_stored = float(emp.get("esic") or 0)
+        esi_employer = 0.0
+        if esi_override is not None:
+            esi = float(esi_override)
+        elif esi_stored > 0:
+            esi = esi_stored
+        elif emp.get("esic_applicable") and gross <= 21000:
+            esi = float(math.ceil(gross * 0.0075))
+            esi_employer = float(math.ceil(gross * 0.0325))
+        else:
+            esi = 0
         # PF for consolidated staff (e.g. office boys): fixed amount from the master's
         # Provident Fund field / payroll override — no auto-slab for consolidated.
         pf = float(overrides.get("pf", emp.get("provident_fund") or 0))
@@ -206,6 +206,7 @@ async def _compute_payroll_for_employee(
             "other_allowances": 0, "arrears": 0,
             "gross_salary": gross,
             "pf": pf, "esi": esi,
+            "pf_employer": 0, "esi_employer": esi_employer,
             "professional_tax": professional_tax,
             "tds": tds, "leave_deduction": 0, "late_penalty": 0,
             "bus_charges": bus_charges, "advance": advance,
@@ -228,13 +229,17 @@ async def _compute_payroll_for_employee(
     agp = float(emp.get("agp") or 0)
     gross_basic = pay + agp
 
-    # Per-employee stored amounts (already entered by HR at onboarding time)
-    da_amt = float(emp.get("da") or 0)
-    hra_amt = float(emp.get("hra") or 0)
-    cla_amt = float(emp.get("cla") or 0)
-    # If CLA not set on employee, fall back to designation-level default
-    if cla_amt <= 0:
-        cla_amt = await _resolve_default_cla(emp.get("entity_id"), emp.get("designation", ""))
+    # DA % regime: when DA Percentage is set, DA = Gross Basic × DA% and HRA = 10% of
+    # Gross Basic. Otherwise fall back to the stored fixed amounts (legacy employees).
+    da_pct = float(emp.get("da_percentage") or 0)
+    if da_pct > 0:
+        da_amt = round(gross_basic * da_pct / 100.0, 2)
+        hra_amt = round(gross_basic * 0.10, 2)
+    else:
+        da_amt = float(emp.get("da") or 0)
+        hra_amt = float(emp.get("hra") or 0)
+    # CLA fixed by category: Teaching → ₹800, Non-Teaching → ₹400
+    cla_amt = 400.0 if "non" in (emp.get("category") or "").lower() else 800.0
     hod_allowance_amt = float(emp.get("hod_allowance") or 0)
     special_allowance_amt = float(overrides.get("special_allowance", emp.get("special_allowance") or 0))
     allowance_amt = float(emp.get("other_allowance") or 0)
@@ -266,14 +271,19 @@ async def _compute_payroll_for_employee(
         pf = _compute_pf_slab(gross_basic + da_amt)  # slab uses UN-prorated basic+da
     else:
         pf = 0
+    # Employer PF share 13% of the same ceiling-capped base (stored but hidden from slips)
+    pf_employer = _round_half(min(gross_basic + da_amt, 15000.0) * 0.13) if pf > 0 else 0
 
-    # Profession Tax: fixed override or slab-computed on gross salary
+    # Profession Tax: NIL for handicapped/senior citizens; else fixed override or
+    # gender-based slab on gross salary (February → ₹300 for the ₹200 slab)
     pt_stored = float(emp.get("profession_tax") or 0)
     pt_applicable = emp.get("pt_applicable", True)
-    if pt_stored > 0:
+    if emp.get("is_handicapped") or emp.get("is_senior_citizen"):
+        profession_tax = 0
+    elif pt_stored > 0:
         profession_tax = pt_stored
     elif pt_applicable:
-        profession_tax = _compute_profession_tax_slab(gross)
+        profession_tax = _compute_profession_tax_slab(gross, emp.get("gender"), month)
     else:
         profession_tax = 0
 
@@ -283,23 +293,25 @@ async def _compute_payroll_for_employee(
     advance = float(overrides.get("advance", 0))
     electricity = float(overrides.get("electricity", 0))
 
-    # Local Mart: fixed override or slab based on UN-prorated gross salary
-    lm_stored = float(emp.get("localmart") or 0)
-    lm_applicable = emp.get("local_mart_applicable", True)
+    # Local Mart: MANUAL entry only (payroll override or master value) — no auto-slab
     lm_override = overrides.get("local_mart_deduction")
-    if lm_override is not None:
-        local_mart = float(lm_override)
-    elif lm_stored > 0:
-        local_mart = lm_stored
-    elif lm_applicable:
-        # Compute on the full (un-prorated) gross to match Excel manual behaviour
-        full_gross = round(gross_basic + da_amt + hra_amt + cla_amt + hod_allowance_amt + allowance_amt + special_allowance_amt, 2)
-        local_mart = _compute_local_mart_slab(full_gross)
-    else:
-        local_mart = 0
+    local_mart = float(lm_override) if lm_override is not None else float(emp.get("localmart") or 0)
 
     other_deductions = float(overrides.get("other_deductions", emp.get("other_deduction") or 0))
-    esi = float(overrides.get("esi", emp.get("esic") or 0))
+    # ESIC: manual value wins; else auto 0.75% of gross (rounded UP to next rupee)
+    # when ESIC applicable is ticked and gross salary ≤ ₹21,000
+    esi_override = overrides.get("esi")
+    esi_stored = float(emp.get("esic") or 0)
+    esi_employer = 0.0
+    if esi_override is not None:
+        esi = float(esi_override)
+    elif esi_stored > 0:
+        esi = esi_stored
+    elif emp.get("esic_applicable") and gross <= 21000:
+        esi = float(math.ceil(gross * 0.0075))
+        esi_employer = float(math.ceil(gross * 0.0325))
+    else:
+        esi = 0
 
     # Late penalty is manual-only now — the locked monthly snapshot already deducts
     # late-mark days from payable_days, so auto-computing here would double-deduct.
@@ -329,6 +341,7 @@ async def _compute_payroll_for_employee(
         "arrears": arrears,
         "gross_salary": gross,
         "pf": pf, "esi": esi,
+        "pf_employer": pf_employer, "esi_employer": esi_employer,
         "professional_tax": profession_tax,
         "tds": tds, "leave_deduction": 0,
         "late_penalty": round(late_penalty, 2),
