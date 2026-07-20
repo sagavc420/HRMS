@@ -701,6 +701,17 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Duplicate leave guard**: POST /api/leaves rejects (400) any overlapping non-rejected request for the same employee/dates; exception: morning + afternoon half-days on the same date allowed.
 - Verified via curl (dup 400, overlap 400, AM+PM pass, same-session 400, mismatch-email employee sees leave) + screenshot ('Unknown Employee' and stored-name fallback render correctly). Test data cleaned.
 
+### Iteration 65 (Jul 2026) — Payroll rules overhaul per HR PDF
+- **DA % regime**: new master field `da_percentage` — when set, DA = Gross Basic × DA% and HRA = 10% of Gross Basic (auto, inputs disabled); when 0, legacy stored da/hra amounts used.
+- **CLA fixed by category**: Teaching ₹800 / Non-Teaching ₹400 (breakdown staff; category containing 'non' → 400).
+- **PF**: 12% of (Gross Basic + DA) capped at ₹15,000 wage ceiling with standard rounding (.49↓/.50↑); employer 13% stored as `pf_employer` (hidden from UI/slips). Full-month base (user choice, not prorated).
+- **ESIC auto**: new `esic_applicable` flag — 0.75% of gross rounded UP when gross ≤ ₹21,000 (manual esic amount wins); employer 3.25% stored as `esi_employer` (hidden).
+- **PT gender-based (Maharashtra)**: Male ≤7500→0 / 7501-10000→175 / >10000→200 (Feb→300); Female ≤25000→0 / >25000→200 (Feb→300); new `is_handicapped` / `is_senior_citizen` master fields → PT NIL.
+- **Local Mart now MANUAL only** — auto-slab removed (user choice 1a).
+- UI: Add/Edit employee dialogs + Bulk Update get DA %, ESIC auto toggle, Handicap/Senior Citizen checkboxes; Local Mart auto checkbox removed.
+- Also fixed: stray duplicated tail lines in payroll.py & Employees.js (file corruption causing IndentationError/webpack error).
+- Tested: 15/15 pytest (tests/test_iter65_payroll_pdf_rules.py + test_iter71_payroll_e2e.py) + testing_agent iteration_71 (backend 100%, frontend verified; missing edit-dialog exemption toggles re-added + screenshot verified).
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

@@ -1597,6 +1597,14 @@ export default function Employees() {
                 <div><Label className="text-xs">Qualification</Label><Input value={editingEmployee.highest_qualification || ''} onChange={(e) => setEditingEmployee({...editingEmployee, highest_qualification: e.target.value})} /></div>
                 <div><Label className="text-xs">Experience (yrs)</Label><Input type="number" value={editingEmployee.experience_years || 0} onChange={(e) => setEditingEmployee({...editingEmployee, experience_years: parseInt(e.target.value) || 0})} /></div>
               </div>
+              <div className="flex items-center gap-6">
+                <label className="flex items-center gap-1.5 text-xs cursor-pointer">
+                  <input type="checkbox" checked={editingEmployee.is_handicapped === true} onChange={(e) => setEditingEmployee({...editingEmployee, is_handicapped: e.target.checked})} data-testid="edit-handicap" /> Handicap (PT NIL)
+                </label>
+                <label className="flex items-center gap-1.5 text-xs cursor-pointer">
+                  <input type="checkbox" checked={editingEmployee.is_senior_citizen === true} onChange={(e) => setEditingEmployee({...editingEmployee, is_senior_citizen: e.target.checked})} data-testid="edit-senior-citizen" /> Senior Citizen (PT NIL)
+                </label>
+              </div>
 
               {/* Attendance Overrides — per-employee custom timings */}
               <p className="text-xs font-semibold text-indigo-600 pt-3 border-t">Attendance Overrides (blank = use institute default)</p>
