@@ -25,13 +25,14 @@ import {
   CheckCircle, XCircle, AlertCircle, Navigation, Shield,
   Fingerprint, MapPinOff, Wifi, Timer, Users, LocateFixed,
   BarChart3, TrendingUp, Award, AlertTriangle, ChevronLeft, ChevronRight,
-  Plus, Trash2, Edit, Loader2, RefreshCw, Upload, Check, Download, ArrowRight, ArrowLeft, Camera, ShieldCheck, X
+  Plus, Trash2, Edit, Loader2, RefreshCw, Upload, Check, Download, ArrowRight, ArrowLeft, Camera, ShieldCheck, X, ClipboardCheck
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { FaceGeoCheckIn, FaceRegistrationPanel } from '../components/FaceAttendance';
 import { ComprehensiveAttendanceReport } from '../components/ComprehensiveAttendanceReport';
 import { MonthlyAttendanceApproval } from '../components/MonthlyAttendanceApproval';
+import { AttendancePendingApprovals } from '../components/AttendancePendingApprovals';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 /* ====================================================================
@@ -1559,7 +1560,7 @@ export default function Attendance() {
   // - employee: My Attendance + Report (2)
   // - HOD/Principal: My Attendance + Team + Analytics + Report (4)
   // - HR/Admin/SuperAdmin: My Attendance + Team + Analytics + Report + Monthly Approval + Biometric + Geo-Fence + Face = 8
-  const tabCount = isHR ? 8 : isHODOrAbove ? 4 : 2;
+  const tabCount = isHR ? 9 : isHODOrAbove ? 4 : 2;
 
   return (
     <div className="space-y-6 animate-fade-in" data-testid="attendance-page">
@@ -1597,6 +1598,11 @@ export default function Attendance() {
           </TabsTrigger>
           {isHR && (
             <>
+              <TabsTrigger value="pending-approvals" data-testid="tab-pending-approvals" className="flex items-center gap-1.5">
+                <ClipboardCheck className="w-4 h-4" />
+                <span className="hidden sm:inline">Approvals</span>
+                <span className="sm:hidden">Pending</span>
+              </TabsTrigger>
               <TabsTrigger value="monthly-approval" data-testid="tab-monthly-approval" className="flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4" />
                 <span className="hidden sm:inline">Monthly Approval</span>
@@ -1644,6 +1650,9 @@ export default function Attendance() {
 
         {isHR && (
           <>
+            <TabsContent value="pending-approvals" className="mt-6">
+              <AttendancePendingApprovals entityId={entityId} />
+            </TabsContent>
             <TabsContent value="monthly-approval" className="mt-6">
               <MonthlyAttendanceApproval entityId={entityId} />
             </TabsContent>

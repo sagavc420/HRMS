@@ -712,6 +712,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Also fixed: stray duplicated tail lines in payroll.py & Employees.js (file corruption causing IndentationError/webpack error).
 - Tested: 15/15 pytest (tests/test_iter65_payroll_pdf_rules.py + test_iter71_payroll_e2e.py) + testing_agent iteration_71 (backend 100%, frontend verified; missing edit-dialog exemption toggles re-added + screenshot verified).
 
+### Iteration 66 (Jul 2026) — Pending Attendance Approvals (early-out / late-in / half-day)
+- **Gap fixed**: face check-in/out outside the timing window created `status: pending_approval` records the employee saw as "pending" but NO HR screen/API existed to decide them.
+- **Backend** (attendance.py): `GET /api/attendance/pending-approvals` (entity-scoped, employee names + flag reasons) and `POST /api/attendance/{id}/decision` — roles: hr/admin/super_admin/branch_admin/institute_admin. Fully customizable per user spec: Approve → mark as Full Present or Half Day + reason (Movement Allowed / On Duty / custom); Disapprove → LOP (absent) OR deduct Half/Full day from a chosen leave balance (creates an approved regularization leave_request so payroll counts the day paid; balance $inc'd). `hr_decision` audit stored on the record. Also fixed latent missing `log_audit` import in attendance.py.
+- **Frontend**: new `components/AttendancePendingApprovals.js` + "Approvals" tab in Attendance page (tab-pending-approvals) with decide dialog (att-decision-approve/reject, mark-as-select, approve-reason-select, deduction-select, leave-type-select, confirm-decision-btn).
+- Tested: all 5 decision paths via curl (present, half-day, LOP, 0.5 CL deduct, 1.0 CL deduct — balances & leave docs verified) + UI screenshot. Test data cleaned.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

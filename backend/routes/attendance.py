@@ -8,6 +8,7 @@ import logging
 from database import db
 from auth import get_current_user, require_permission, check_permission
 from helpers.entity_tree import get_descendant_entity_ids, find_effective_geofence
+from helpers.audit import log_audit
 from config import *
 from models import *
 
@@ -742,3 +743,148 @@ async def delete_attendance_record(attendance_id: str, current_user: dict = Depe
         raise HTTPException(status_code=404, detail="Attendance record not found")
     await log_audit(current_user, "delete", "attendance", attendance_id, f"Deleted attendance record {attendance_id}")
     return {"message": "Attendance record deleted"}
+
+
+# ==================== PENDING ATTENDANCE APPROVALS (early-out / late-in / half-day) ====================
+
+ATT_APPROVAL_ROLES = ("super_admin", "admin", "hr", "branch_admin", "institute_admin")
+
+
+def _flag_reasons(rec: dict) -> list:
+    flags = []
+    if rec.get("late_mark"):
+        flags.append("Late in")
+    hd = rec.get("half_day")
+    if hd == "morning_half":
+        flags.append("Late arrival (morning half-day)")
+    elif hd == "evening_half":
+        flags.append("Early out (evening half-day)")
+    if rec.get("requires_approval"):
+        flags.append("Check-in/out outside allowed window")
+    return flags or ["Outside timing window"]
+
+
+@router.get("/attendance/pending-approvals")
+async def get_pending_attendance_approvals(entity_id: Optional[str] = None,
+                                           current_user: dict = Depends(get_current_user)):
+    """List attendance records awaiting HR decision (early out / late in / outside window)."""
+    if current_user.get("role") not in ATT_APPROVAL_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can view attendance approvals")
+    q = {"status": "pending_approval"}
+    ent = entity_id or (current_user.get("entity_id") if current_user.get("role") != "super_admin" else None)
+    if ent:
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(ent)}
+    records = await db.attendance.find(q, {"_id": 0}).sort("date", -1).to_list(500)
+    emp_ids = list({r.get("employee_id") for r in records if r.get("employee_id")})
+    emps = await db.employees.find({"employee_id": {"$in": emp_ids}},
+                                   {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1}).to_list(len(emp_ids) + 5)
+    emap = {e["employee_id"]: e for e in emps}
+    for r in records:
+        e = emap.get(r.get("employee_id"), {})
+        r["employee_name"] = f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or r.get("employee_id")
+        r["department"] = e.get("department", "")
+        r["flags"] = _flag_reasons(r)
+    return records
+
+
+@router.post("/attendance/{attendance_id}/decision")
+async def decide_pending_attendance(attendance_id: str, request: Request,
+                                    current_user: dict = Depends(get_current_user)):
+    """Fully customizable HR decision on a pending attendance record.
+    Approve: {"decision":"approve","mark_as":"present"|"half_day","reason":"Movement Allowed"|"On Duty"|custom}
+    Reject:  {"decision":"reject","deduction":"lop"|"half_day_leave"|"full_day_leave","leave_type":"Casual Leave","reason":"..."}
+    """
+    if current_user.get("role") not in ATT_APPROVAL_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can decide attendance approvals")
+    rec = await db.attendance.find_one({"attendance_id": attendance_id}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Attendance record not found")
+    if rec.get("status") != "pending_approval":
+        raise HTTPException(status_code=400, detail="This record is not pending approval")
+
+    body = await request.json()
+    decision = (body.get("decision") or "").lower()
+    reason = (body.get("reason") or "").strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    hr_decision = {"decision": decision, "reason": reason,
+                   "decided_by": current_user.get("user_id"),
+                   "decided_by_name": current_user.get("name"),
+                   "decided_at": now_iso}
+
+    if decision == "approve":
+        mark_as = (body.get("mark_as") or "present").lower()
+        update = {"requires_approval": False, "status": "present",
+                  "hr_decision": {**hr_decision, "mark_as": mark_as}}
+        if mark_as == "half_day":
+            update["half_day"] = rec.get("half_day") or "hr_half_day"
+        else:
+            update["half_day"] = None
+        await db.attendance.update_one({"attendance_id": attendance_id}, {"$set": update})
+        await log_audit(current_user, "approve", "attendance", attendance_id,
+                        f"Approved pending attendance ({rec.get('employee_id')} {rec.get('date')}) as {mark_as}. Reason: {reason or 'N/A'}")
+        return {"message": f"Approved as {'HALF DAY' if mark_as == 'half_day' else 'full present'}"
+                           + (f" — {reason}" if reason else "")}
+
+    if decision != "reject":
+        raise HTTPException(status_code=400, detail="decision must be approve or reject")
+
+    deduction = (body.get("deduction") or "lop").lower()
+    if deduction == "lop":
+        await db.attendance.update_one(
+            {"attendance_id": attendance_id},
+            {"$set": {"status": "absent", "requires_approval": False, "half_day": None,
+                      "hr_decision": {**hr_decision, "deduction": "lop"}}})
+        await log_audit(current_user, "reject", "attendance", attendance_id,
+                        f"Rejected pending attendance ({rec.get('employee_id')} {rec.get('date')}) — LOP. Reason: {reason or 'N/A'}")
+        return {"message": "Rejected — day marked absent (LOP in payroll)"}
+
+    if deduction not in ("half_day_leave", "full_day_leave"):
+        raise HTTPException(status_code=400, detail="deduction must be lop, half_day_leave or full_day_leave")
+    leave_type = body.get("leave_type") or "Casual Leave"
+    days = 0.5 if deduction == "half_day_leave" else 1.0
+
+    emp = await db.employees.find_one({"employee_id": rec["employee_id"]},
+                                      {"_id": 0, "first_name": 1, "last_name": 1})
+    emp_name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip() if emp else rec["employee_id"]
+
+    # Create the approved leave so payroll counts the day / half-day as PAID leave
+    leave_doc = {
+        "leave_id": f"leave_{uuid.uuid4().hex[:10]}",
+        "employee_id": rec["employee_id"],
+        "employee_name": emp_name,
+        "entity_id": rec.get("entity_id"),
+        "leave_type": leave_type,
+        "start_date": rec["date"], "end_date": rec["date"],
+        "days": days, "half_day": days == 0.5, "half_day_session": None,
+        "reason": f"Attendance regularization ({'; '.join(_flag_reasons(rec))}) — decided by {current_user.get('name')}",
+        "status": "approved", "current_approval_level": "L3",
+        "paid_days": days, "unpaid_days": 0,
+        "approved_by": current_user.get("user_id"),
+        "applied_by_role": current_user.get("role"),
+        "approval_history": [{"level": "HR", "action": "approve", "user_id": current_user.get("user_id"),
+                              "user_name": current_user.get("name"), "role": current_user.get("role"),
+                              "comment": reason or "Attendance regularization", "timestamp": now_iso}],
+        "created_at": now_iso, "updated_at": now_iso,
+    }
+    await db.leave_requests.insert_one(leave_doc)
+    await db.leave_balances.update_one(
+        {"employee_id": rec["employee_id"], "leave_type": leave_type},
+        {"$inc": {"used": days, "balance": -days},
+         "$setOnInsert": {"employee_id": rec["employee_id"], "leave_type": leave_type, "total": 0}},
+        upsert=True,
+    )
+
+    att_update = {"requires_approval": False,
+                  "hr_decision": {**hr_decision, "deduction": deduction, "leave_type": leave_type,
+                                  "leave_id": leave_doc["leave_id"]}}
+    if deduction == "half_day_leave":
+        att_update["status"] = "present"
+        att_update["half_day"] = rec.get("half_day") or "hr_half_day"
+    else:
+        att_update["status"] = "absent"
+        att_update["half_day"] = None
+    await db.attendance.update_one({"attendance_id": attendance_id}, {"$set": att_update})
+
+    await log_audit(current_user, "reject", "attendance", attendance_id,
+                    f"Rejected pending attendance ({rec.get('employee_id')} {rec.get('date')}) — deducted {days} day(s) {leave_type}. Reason: {reason or 'N/A'}")
+    return {"message": f"Decision saved — {days} day(s) deducted from {leave_type} balance"}
