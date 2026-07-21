@@ -30,6 +30,7 @@ import {
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
+import { PayrollReviewSheet } from '../components/PayrollReviewSheet';
 const formatCurrency = (amount) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount || 0);
 
@@ -65,6 +66,8 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [applyChecked, setApplyChecked] = useState({});
   const [applying, setApplying] = useState(false);
   const [formData, setFormData] = useState({ employee_id: '', month: monthFilter });
+  const [viewMode, setViewMode] = useState('sheet');
+  const [sheetLocked, setSheetLocked] = useState(false);
 
   const filterByCategory = useCallback((cat) => employees.filter(e =>
     cat === 'all' || (e.category || '').trim().toLowerCase() === cat.toLowerCase()
@@ -323,6 +326,18 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               <Input placeholder="Search employee..." className="pl-10" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} data-testid="payroll-search" />
             </div>
             <Input type="month" value={monthFilter} onChange={e => setMonthFilter(e.target.value)} className="w-full md:w-[180px]" data-testid="month-filter" />
+            {!isEmployee && (
+              <div className="flex rounded-md border overflow-hidden shrink-0">
+                <button type="button" onClick={() => setViewMode('sheet')} data-testid="view-mode-sheet"
+                  className={`px-3 py-2 text-xs font-medium transition-colors ${viewMode === 'sheet' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                  Review Sheet
+                </button>
+                <button type="button" onClick={() => setViewMode('records')} data-testid="view-mode-records"
+                  className={`px-3 py-2 text-xs font-medium transition-colors ${viewMode === 'records' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                  Records
+                </button>
+              </div>
+            )}
             {canGeneratePayroll && (
               <div className="flex gap-2">
                 <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
@@ -416,12 +431,12 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 </Dialog>
               </div>
             )}
-            {isFinance && (
+            {isFinance && sheetLocked && (
               <Button variant="outline" onClick={handleBankExport} data-testid="bank-export-btn">
                 <Download className="w-4 h-4 mr-1.5" />Bank Export
               </Button>
             )}
-            {(canApprovePayroll || canEditPayroll) && (
+            {(canApprovePayroll || canEditPayroll) && sheetLocked && (
               <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => setStmtOpen(true)} data-testid="dl-statement-open">
                 <Download className="w-4 h-4 mr-1.5" />Salary Statement
               </Button>
@@ -435,7 +450,18 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
         </CardContent>
       </Card>
 
+      {/* Review Sheet view (full statement table for cross-checking before lock) */}
+      {!isEmployee && viewMode === 'sheet' && (
+        <PayrollReviewSheet
+          selectedEntity={selectedEntity}
+          month={monthFilter}
+          canLock={canApprovePayroll || canEditPayroll}
+          onLockChange={setSheetLocked}
+        />
+      )}
+
       {/* Table */}
+      {(isEmployee || viewMode === 'records') && (
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><IndianRupee className="w-4 h-4 text-[#DC2626]" />Payroll Records - {formatMonth(monthFilter)}</CardTitle></CardHeader>
         <CardContent>
@@ -511,6 +537,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Payslip Detail Dialog */}
       <Dialog open={!!selectedPayroll} onOpenChange={() => setSelectedPayroll(null)}>

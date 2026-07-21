@@ -718,6 +718,13 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Frontend**: new `components/AttendancePendingApprovals.js` + "Approvals" tab in Attendance page (tab-pending-approvals) with decide dialog (att-decision-approve/reject, mark-as-select, approve-reason-select, deduction-select, leave-type-select, confirm-decision-btn).
 - Tested: all 5 decision paths via curl (present, half-day, LOP, 0.5 CL deduct, 1.0 CL deduct — balances & leave docs verified) + UI screenshot. Test data cleaned.
 
+### Iteration 67 (Jul 2026) — Payroll Review Sheet + Lock-before-Download
+- **Review Sheet view** (default for staff on Payroll page, toggle Sheet/Records): full salary-statement table on screen — Employee | Monthly CTC (master, DA%-aware) | Earned this month | all Deductions | Net, with TOTAL row, Department & Designation filters. Backend `GET /api/payroll/review-sheet?entity_id&month&department&designation` (rows sorted by display_order + totals + filter option lists + lock status).
+- **Sheet Lock**: `GET/POST /api/payroll/sheet-lock` (collection payroll_sheet_locks). HR reviews → Lock Sheet → only THEN the Bank Export & Salary Statement download buttons appear (gated on lock in Payroll.js). Unlock allowed for super_admin/admin/hr/branch_admin.
+- **Consistency fix**: statement Excel download CTC block now uses shared `_ctc_components()` (DA% auto DA/HRA, fixed CLA ₹800/₹400, consolidated handling) — matches the on-screen sheet.
+- New component: `components/PayrollReviewSheet.js`. Testids: view-mode-sheet/records, sheet-dept-filter, sheet-desig-filter, lock-sheet-btn, unlock-sheet-btn, sheet-locked-badge, sheet-totals-row.
+- Tested: curl (review-sheet data/totals/filters, lock/unlock cycle) + interactive screenshot (statement & bank buttons hidden before lock, visible after; locked badge shows).
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

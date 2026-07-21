@@ -1522,15 +1522,10 @@ async def download_sgi_salary_statement(
         name = f"{emp.get('first_name','')} {emp.get('last_name','')}".strip() or emp.get("employee_id", "")
         desig = emp.get("designation", "")
 
-        pay = float(emp.get("basic_salary") or p.get("pay") or 0)
-        agp = float(emp.get("agp") or p.get("agp") or 0)
-        gross_basic = pay + agp
-        da_ctc = float(emp.get("da") or 0)
-        hra_ctc = float(emp.get("hra") or 0)
-        cla_ctc = float(emp.get("cla") or 0)
-        hod_ctc = float(emp.get("hod_allowance") or 0)
-        special_ctc = float(emp.get("special_allowance") or emp.get("other_allowance") or 0)
-        gross_sal_ctc = gross_basic + da_ctc + hra_ctc + cla_ctc + hod_ctc + special_ctc
+        _ctc = _ctc_components(emp)
+        pay = _ctc["pay"]; agp = _ctc["agp"]; gross_basic = _ctc["gross_basic"]
+        da_ctc = _ctc["da"]; hra_ctc = _ctc["hra"]; cla_ctc = _ctc["cla"]
+        hod_ctc = _ctc["hod"]; special_ctc = _ctc["special"]; gross_sal_ctc = _ctc["gross"]
 
         present = float(p.get("payable_days") or p.get("present_days") or 0)
         basic_earned = float(p.get("basic_salary") or 0)
@@ -2086,3 +2081,121 @@ async def employee_comprehensive_report(
         "leave_balances": leave_balances,
         "ytd": ytd,
     }
+
+
+# ==================== PAYROLL REVIEW SHEET (on-screen statement) & SHEET LOCK ====================
+
+def _ctc_components(emp: dict) -> dict:
+    """Monthly CTC block from master data (DA%-aware, fixed CLA by category)."""
+    if (emp.get("salary_type") or "breakdown") == "consolidated":
+        cons = float(emp.get("consolidated_salary") or emp.get("gross_salary") or 0)
+        return {"pay": cons, "agp": 0, "gross_basic": cons, "da": 0, "hra": 0,
+                "cla": 0, "hod": 0, "special": 0, "gross": cons}
+    pay_v = float(emp.get("basic_salary") or 0)
+    agp = float(emp.get("agp") or 0)
+    gross_basic = pay_v + agp
+    da_pct = float(emp.get("da_percentage") or 0)
+    if da_pct > 0:
+        da = round(gross_basic * da_pct / 100.0, 2)
+        hra = round(gross_basic * 0.10, 2)
+    else:
+        da = float(emp.get("da") or 0)
+        hra = float(emp.get("hra") or 0)
+    cla = 400.0 if "non" in (emp.get("category") or "").lower() else 800.0
+    hod = float(emp.get("hod_allowance") or 0)
+    special = float(emp.get("special_allowance") or emp.get("other_allowance") or 0)
+    return {"pay": pay_v, "agp": agp, "gross_basic": gross_basic, "da": da, "hra": hra,
+            "cla": cla, "hod": hod, "special": special,
+            "gross": round(gross_basic + da + hra + cla + hod + special, 2)}
+
+
+@router.get("/payroll/review-sheet")
+async def get_payroll_review_sheet(entity_id: str, month: str,
+                                   department: Optional[str] = None,
+                                   designation: Optional[str] = None,
+                                   current_user: dict = Depends(require_permission("payroll.view"))):
+    """Full salary-statement data as JSON for on-screen review before locking/downloading."""
+    payrolls = await db.payroll.find({"entity_id": entity_id, "month": month}, {"_id": 0}).to_list(2000)
+    emp_ids = [p["employee_id"] for p in payrolls]
+    emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(len(emp_ids) + 5)
+    emp_map = {e["employee_id"]: e for e in emps}
+    payrolls.sort(key=lambda p: (
+        emp_map.get(p["employee_id"], {}).get("display_order") if emp_map.get(p["employee_id"], {}).get("display_order") is not None else 10 ** 9,
+        p["employee_id"]))
+
+    departments = sorted({emp_map.get(p["employee_id"], {}).get("department") or "" for p in payrolls} - {""})
+    designations = sorted({emp_map.get(p["employee_id"], {}).get("designation") or "" for p in payrolls} - {""})
+
+    keys = ["pay", "agp", "gross_basic", "da", "hra", "cla", "hod", "special", "gross_ctc",
+            "basic_e", "da_e", "hra_e", "cla_e", "hod_e", "special_e", "arrears", "gross_e",
+            "pf", "pt", "esic", "bus", "tds", "advance", "sq", "elec", "lm", "tot_ded", "net"]
+    totals = {k: 0.0 for k in keys}
+    rows = []
+    for p in payrolls:
+        emp = emp_map.get(p["employee_id"], {})
+        if department and (emp.get("department") or "") != department:
+            continue
+        if designation and (emp.get("designation") or "") != designation:
+            continue
+        ctc = _ctc_components(emp)
+        name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip() or p["employee_id"]
+        row = {
+            "payroll_id": p.get("payroll_id"), "employee_id": p["employee_id"],
+            "name": name, "designation": emp.get("designation", ""), "department": emp.get("department", ""),
+            "status": p.get("status"),
+            **{f"ctc_{k}": v for k, v in ctc.items()},
+            "present_days": float(p.get("payable_days") or p.get("present_days") or 0),
+            "basic_e": float(p.get("basic_salary") or 0),
+            "da_e": float(p.get("da") or 0), "hra_e": float(p.get("hra") or 0), "cla_e": float(p.get("cla") or 0),
+            "hod_e": float(p.get("hod_allowance") or 0),
+            "special_e": float(p.get("special_allowance") or p.get("allowance") or 0),
+            "arrears": float(p.get("arrears") or 0),
+            "gross_e": float(p.get("gross_salary") or 0),
+            "pf": float(p.get("pf") or 0), "pt": float(p.get("professional_tax") or 0),
+            "esic": float(p.get("esi") or 0), "bus": float(p.get("bus_charges") or 0),
+            "tds": float(p.get("tds") or 0), "advance": float(p.get("advance") or 0),
+            "sq": float(p.get("staff_quarters") or 0), "elec": float(p.get("electricity") or 0),
+            "lm": float(p.get("local_mart_deduction") or 0),
+            "tot_ded": float(p.get("total_deductions") or 0),
+            "net": float(p.get("net_salary") or 0),
+        }
+        rows.append(row)
+        totals["pay"] += ctc["pay"]; totals["agp"] += ctc["agp"]; totals["gross_basic"] += ctc["gross_basic"]
+        totals["da"] += ctc["da"]; totals["hra"] += ctc["hra"]; totals["cla"] += ctc["cla"]
+        totals["hod"] += ctc["hod"]; totals["special"] += ctc["special"]; totals["gross_ctc"] += ctc["gross"]
+        for k in ("basic_e", "da_e", "hra_e", "cla_e", "hod_e", "special_e", "arrears", "gross_e",
+                  "pf", "pt", "esic", "bus", "tds", "advance", "sq", "elec", "lm", "tot_ded", "net"):
+            totals[k] += row[k]
+
+    lock = await db.payroll_sheet_locks.find_one({"entity_id": entity_id, "month": month}, {"_id": 0})
+    return {"rows": rows, "totals": {k: round(v, 2) for k, v in totals.items()},
+            "departments": departments, "designations": designations,
+            "count": len(rows), "lock": lock or {"locked": False}}
+
+
+@router.get("/payroll/sheet-lock")
+async def get_payroll_sheet_lock(entity_id: str, month: str,
+                                 current_user: dict = Depends(require_permission("payroll.view"))):
+    doc = await db.payroll_sheet_locks.find_one({"entity_id": entity_id, "month": month}, {"_id": 0})
+    return doc or {"entity_id": entity_id, "month": month, "locked": False}
+
+
+@router.post("/payroll/sheet-lock")
+async def set_payroll_sheet_lock(request: Request,
+                                 current_user: dict = Depends(require_permission("payroll.process"))):
+    """HR locks the reviewed sheet; downloads unlock after this. action: lock|unlock."""
+    body = await request.json()
+    entity_id, month = body.get("entity_id"), body.get("month")
+    action = (body.get("action") or "lock").lower()
+    if not entity_id or not month:
+        raise HTTPException(status_code=400, detail="entity_id and month are required")
+    if action == "unlock" and current_user.get("role") not in ("super_admin", "admin", "hr", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR/Admin can unlock a payroll sheet")
+    await db.payroll_sheet_locks.update_one(
+        {"entity_id": entity_id, "month": month},
+        {"$set": {"entity_id": entity_id, "month": month, "locked": action == "lock",
+                  "locked_by": current_user.get("user_id"), "locked_by_name": current_user.get("name"),
+                  "locked_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True)
+    return {"message": f"Payroll sheet {'LOCKED' if action == 'lock' else 'unlocked'} for {month}",
+            "locked": action == "lock"}
