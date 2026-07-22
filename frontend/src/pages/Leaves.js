@@ -24,6 +24,7 @@ import {
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { safeJson } from '../lib/safeJson';
 // Default fallback when /api/leaves/types hasn't loaded yet (or returns nothing)
 const DEFAULT_LEAVE_TYPES = [
   "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
@@ -152,6 +153,7 @@ export default function Leaves() {
   const [approveDialog, setApproveDialog] = useState(null); // leave being approved by HR
   const [approveMode, setApproveMode] = useState('full');
   const [paidDaysInput, setPaidDaysInput] = useState('');
+  const [approveBalances, setApproveBalances] = useState(null);
   const [signoffs, setSignoffs] = useState([]);
 
   const openApprove = (leave) => {
@@ -160,6 +162,10 @@ export default function Leaves() {
       setApproveDialog(leave);
       setApproveMode('full');
       setPaidDaysInput('');
+      setApproveBalances(null);
+      fetch(`${API_URL}/api/leaves/balance/${leave.employee_id}`, { headers: getHeaders(), credentials: 'include' })
+        .then(res => safeJson(res).then(d => { if (res.ok && Array.isArray(d)) setApproveBalances(d); }))
+        .catch(() => {});
     } else {
       handleApprovalAction(leave.leave_id, 'approve');
     }
@@ -1445,6 +1451,32 @@ export default function Leaves() {
               Check eligibility before approving. You can approve all days, or pay only some days and mark the rest without pay (as per organisation policy).
             </DialogDescription>
           </DialogHeader>
+          {/* Leave balance panel so approvers see sufficiency at a glance */}
+          <div className="rounded-md border bg-slate-50 p-3" data-testid="approve-balance-panel">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">Employee Leave Balances</p>
+            {approveBalances === null ? (
+              <p className="text-xs text-slate-400">Loading balances…</p>
+            ) : approveBalances.length === 0 ? (
+              <p className="text-xs text-slate-400">No leave balances found for this employee.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {approveBalances.map((b) => {
+                  const isApplied = b.leave_type === approveDialog?.leave_type;
+                  const insufficient = isApplied && Number(b.balance || 0) < Number(approveDialog?.days || 0);
+                  return (
+                    <div key={b.leave_type}
+                      className={`px-2 py-1 rounded border text-xs ${isApplied ? (insufficient ? 'border-red-400 bg-red-50' : 'border-emerald-400 bg-emerald-50') : 'border-slate-200 bg-white'}`}
+                      data-testid={`approve-bal-${b.leave_type?.replace(/\s+/g, '-')}`}>
+                      <span className={isApplied ? 'font-bold' : 'font-medium'}>{b.leave_type}</span>
+                      <span className="ml-1.5 font-mono">{b.balance ?? 0}</span>
+                      <span className="text-slate-400"> / {b.total ?? 0}</span>
+                      {insufficient && <span className="block text-[10px] font-bold text-red-600" data-testid="insufficient-balance-warning">INSUFFICIENT — requested {approveDialog?.days}</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           <div className="space-y-3 mt-2">
             <label className="flex items-center gap-2 text-sm cursor-pointer p-2 rounded border hover:bg-slate-50">
               <input type="radio" name="approve-mode" checked={approveMode === 'full'} onChange={() => setApproveMode('full')} data-testid="approve-mode-full" />

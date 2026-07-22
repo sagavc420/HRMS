@@ -20,6 +20,7 @@ import {
 } from './ui/dropdown-menu';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import BirthdayNotification from './BirthdayNotification';
+import NotificationBell from './NotificationBell';
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
@@ -407,9 +408,7 @@ export default function Layout() {
               </Button>
 
               {/* Notifications */}
-              <Button variant="ghost" size="icon" className="h-9 w-9" data-testid="notifications-btn">
-                <Bell className="w-5 h-5" />
-              </Button>
+              <NotificationBell />
 
               {/* User Menu */}
               <DropdownMenu>

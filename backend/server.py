@@ -3,6 +3,7 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 import os
 import logging
+import asyncio
 from pathlib import Path
 
 from database import client, ensure_indexes
@@ -34,6 +35,7 @@ from routes.data_integrity import router as data_integrity_router
 from routes.branches import router as branches_router
 from routes.master_directory import router as master_directory_router
 from routes.system_settings import router as system_settings_router
+from routes.notifications import router as notifications_router, daily_jobs_loop
 from routes.backup import router as backup_router
 from routes.monthly_approval import router as monthly_approval_router
 from routes.leave_types import router as leave_types_router
@@ -78,6 +80,7 @@ api_router.include_router(branches_router)
 api_router.include_router(master_directory_router)
 api_router.include_router(system_settings_router)
 api_router.include_router(backup_router)
+api_router.include_router(notifications_router)
 
 app.include_router(api_router)
 
@@ -104,6 +107,7 @@ app.add_middleware(CORSMiddleware, **_cors_kwargs)
 @app.on_event("startup")
 async def startup_db():
     await ensure_indexes()
+    asyncio.create_task(daily_jobs_loop())
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

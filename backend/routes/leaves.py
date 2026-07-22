@@ -12,6 +12,7 @@ from helpers.email import send_email_notification, get_leave_email_html, get_app
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
+from routes.notifications import push_notification
 from config import *
 from models import *
 from helpers.audit import log_audit
@@ -866,6 +867,26 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
     except Exception as e:
         logger.error(f"Failed to send email notification: {str(e)}")
     
+    # In-app bell notification to the employee
+    try:
+        if action.action == "approve" and next_status == "approved":
+            extra = ""
+            if update_data.get("partial_approval"):
+                extra = f" ({update_data.get('paid_days')} paid / {update_data.get('unpaid_days')} without pay)"
+            await push_notification(
+                title="✅ Leave Approved",
+                message=f"Your {leave['leave_type']} ({leave['start_date']} to {leave['end_date']}, {leave['days']} day(s)) was approved by {current_user.get('name')}{extra}.",
+                ntype="leave", employee_id=leave["employee_id"],
+                sender_name=current_user.get("name") or "HR")
+        elif action.action != "approve":
+            await push_notification(
+                title="❌ Leave Rejected",
+                message=(f"Your {leave['leave_type']} ({leave['start_date']} to {leave['end_date']}) was rejected by {current_user.get('name')}. {action.comment or ''}").strip(),
+                ntype="leave", employee_id=leave["employee_id"],
+                sender_name=current_user.get("name") or "HR")
+    except Exception as e:
+        logger.error(f"In-app notification failed: {e}")
+
     await log_audit(current_user, f"leave_{action.action}", "leave", leave_id, f"Leave {action.action}d at {current_level} for employee {leave['employee_id']}")
     return {"message": f"Leave {action.action}d at {current_level} level"}
 
@@ -1097,6 +1118,22 @@ async def modify_employee_leave_balance(
         {"$set": {"total": new_total, "balance": new_balance}},
         upsert=True
     )
+
+    # Comp-off credits carry 1-month validity from the day of credit
+    if "compensatory" in leave_type.lower() and new_total > old_total:
+        _today = datetime.now(timezone.utc)
+        _exp = (_today + timedelta(days=30)).strftime("%Y-%m-%d")
+        await db.comp_off_credits.insert_one({
+            "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
+            "employee_id": employee_id, "leave_type": leave_type,
+            "days": new_total - old_total,
+            "credited_on": _today.strftime("%Y-%m-%d"), "expires_at": _exp,
+            "credited_by": current_user.get("name"), "reminded": False, "expired": False})
+        await push_notification(
+            title="🕐 Comp-Off Credited (valid 1 month)",
+            message=f"{new_total - old_total} compensatory off day(s) credited to you. Valid until {_exp} — apply before expiry or the balance lapses.",
+            ntype="comp_off", employee_id=employee_id,
+            sender_name=current_user.get("name") or "HR")
     
     # Log the change
     log_entry = {
@@ -1174,6 +1211,20 @@ async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get
             {"$set": {"total": total, "used": used, "balance": max(total - used, 0), "entity_id": emp.get("entity_id")}},
             upsert=True
         )
+        if "compensatory" in leave_type.lower() and total > old_total:
+            _today = datetime.now(timezone.utc)
+            _exp = (_today + timedelta(days=30)).strftime("%Y-%m-%d")
+            await db.comp_off_credits.insert_one({
+                "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
+                "employee_id": emp["employee_id"], "leave_type": leave_type,
+                "days": total - old_total,
+                "credited_on": _today.strftime("%Y-%m-%d"), "expires_at": _exp,
+                "credited_by": current_user.get("name"), "reminded": False, "expired": False})
+            await push_notification(
+                title="🕐 Comp-Off Credited (valid 1 month)",
+                message=f"{total - old_total} compensatory off day(s) credited to you. Valid until {_exp} — apply before expiry or the balance lapses.",
+                ntype="comp_off", employee_id=emp["employee_id"],
+                sender_name=current_user.get("name") or "HR")
         updated += 1
         await db.leave_policy_logs.insert_one({
             "log_id": f"lpl_{uuid.uuid4().hex[:10]}",

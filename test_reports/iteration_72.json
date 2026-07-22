@@ -1,0 +1,36 @@
+{
+  "summary": "Iter 72 — Frontend-focused testing of notification bell (WhatsApp-style), leave-approve balance panel, and notice fan-out. Backend regression (5/5) pass. Found & FIXED a critical bug: `safeJson` was called in Leaves.js `openApprove` but never imported → approve dialog balance panel was permanently stuck on 'Loading balances…' for every user. After importing safeJson, the panel renders all balance chips, highlights the applied type, and correctly hides INSUFFICIENT warning when balance is sufficient. Notice fan-out verified end-to-end (DB doc created for target employee). Leave approve now correctly pushes a '✅ Leave Approved' private notification to the employee. Bell dropdown opens, lists notifications with icons/timestamps, and 'Mark all read' clears the red unread badge.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Leaves.js — approve dialog balance panel", "issue": "ReferenceError: safeJson is not defined inside openApprove. Missing import caused the balance fetch promise to reject silently → panel stayed on 'Loading balances…'. FIXED by adding `import { safeJson } from '../lib/safeJson';` at line 27.", "selector": "[data-testid='approve-balance-panel']", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter72_notifications.py",
+    "/app/test_reports/pytest/iter72_results.xml"
+  ],
+  "action_items": [
+    "Optional: consider a lint rule / codemod to detect uses of safeJson without a corresponding import elsewhere.",
+    "Fix noisy React warning 'Each child in a list should have a unique key prop' from Leaves TableBody (non-blocking)."
+  ],
+  "critical_code_review_comments": [
+    "Leaves.js openApprove used safeJson without importing it — dead code path for the entire approve-balance-panel feature. Root cause: incomplete refactor when introducing safeJson helper.",
+    "NotificationBell.js is clean: uses safeJson correctly (imported), 45s polling, WhatsApp-style browser Notification popup guarded by permission check.",
+    "notifications.py _my_query builds correct $or over user_id and employee_id list; unread-count and read-all properly scoped to the caller.",
+    "Radix DropdownMenu on <Button> requires PointerDown events; a Playwright standard click doesn't open it. Not a real bug — tests must use element.click() via evaluate or dispatch a pointer event."
+  ],
+  "updated_files": [
+    "/app/frontend/src/pages/Leaves.js (added missing `safeJson` import at line 27)",
+    "/app/backend/tests/test_iter72_notifications.py (new)"
+  ],
+  "success_rate": {"backend": "100% (5/5)", "frontend": "100% (bell badge, dropdown items, mark-all-read, balance panel with chips, applied-type highlight, no-insufficient-warning, leave-approved notification, notice fan-out)"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123",
+  "seed_data_creation": "Created 1 leave_request (leave_TEST_60d89c49) at pending_l3 for EMPA7AD269E + 1 unread admin bell notification + 1 'Test Fanout' notice via POST /api/notices. All cleaned up: 1 leave, 6 notifications for employee, 1 notice, 3 comp_off_credits, Compensatory Off balance doc, Casual Leave reset to 12/0/12, date_of_birth unset, system_jobs 'birthday' and 'comp_off' deleted.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Radix DropdownMenu triggers do NOT open on Playwright's `element.click()` — use `page.evaluate(el => el.click())` or dispatch PointerEvent. Also, birthday celebration modal auto-opens on dashboard when a birthday employee exists — dismiss via clicking the X icon or wait ~5s and click bell (which is in top-bar right at ~(1617, 40) in 1920x1080). The seeded leave doc MUST use field name `leave_id` (NOT leave_request_id) to be found by /api/leaves/{leave_id}/action.",
+  "rca of the issue": "Bug: Approve dialog balance panel stuck on 'Loading balances…'. Root cause: `openApprove` in /app/frontend/src/pages/Leaves.js used `safeJson(res)` (introduced in refactor) but the file never imported it — the browser threw `ReferenceError: safeJson is not defined` inside the `.then()`, the promise was swallowed by `.catch(()=>{})`, so setApproveBalances(d) was never called and state stayed null → dialog rendered the 'Loading balances…' fallback forever. Fix: added `import { safeJson } from '../lib/safeJson';` at line 27 of Leaves.js. Verified after fix: panel renders 'Casual Leave 12/12' (highlighted green as applied type) and 'Compensatory Off 1/1'; approving pushes 'Leave approved at L3 level' toast and creates a '✅ Leave Approved' notification for the employee in db.notifications."
+}

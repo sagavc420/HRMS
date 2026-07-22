@@ -73,6 +73,42 @@ async def create_notice(notice_data: NoticeCreate, current_user: dict = Depends(
     
     notice_dict = notice.model_dump()
     await db.notices.insert_one(notice_dict)
+
+    # Fan out to the private notification bell of each targeted employee/user
+    try:
+        from routes.notifications import push_notifications_bulk
+        emp_q = {"is_active": {"$ne": False}}
+        target_user_ids = []
+        tt = notice_data.target_type
+        if tt == "employees" and notice_data.target_employees:
+            emp_q["employee_id"] = {"$in": notice_data.target_employees}
+        elif tt == "departments" and notice_data.target_departments:
+            emp_q["department"] = {"$in": notice_data.target_departments}
+            if notice_data.target_entities:
+                emp_q["entity_id"] = {"$in": notice_data.target_entities}
+        elif tt == "entities" and notice_data.target_entities:
+            emp_q["entity_id"] = {"$in": notice_data.target_entities}
+        elif tt == "roles" and notice_data.target_roles:
+            _users = await db.users.find({"role": {"$in": notice_data.target_roles}, "is_active": {"$ne": False}},
+                                         {"_id": 0, "user_id": 1}).to_list(2000)
+            target_user_ids = [u["user_id"] for u in _users]
+            emp_q = None
+        elif tt == "all":
+            if user_role != "super_admin" and user_entity:
+                emp_q["entity_id"] = user_entity
+        else:
+            emp_q = None
+        preview = (notice_data.content or "")[:160]
+        docs = []
+        if emp_q is not None:
+            _emps = await db.employees.find(emp_q, {"_id": 0, "employee_id": 1}).to_list(3000)
+            docs = [{"employee_id": em["employee_id"], "title": f"📢 {notice_data.title}",
+                     "message": preview, "type": "notice", "sender_name": sender_name} for em in _emps]
+        docs += [{"user_id": uid, "title": f"📢 {notice_data.title}", "message": preview,
+                  "type": "notice", "sender_name": sender_name} for uid in target_user_ids]
+        await push_notifications_bulk(docs)
+    except Exception:
+        pass
     
     # Return without attachment data
     notice_dict.pop("attachment_data", None)
