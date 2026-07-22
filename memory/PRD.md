@@ -725,6 +725,13 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - New component: `components/PayrollReviewSheet.js`. Testids: view-mode-sheet/records, sheet-dept-filter, sheet-desig-filter, lock-sheet-btn, unlock-sheet-btn, sheet-locked-badge, sheet-totals-row.
 - Tested: curl (review-sheet data/totals/filters, lock/unlock cycle) + interactive screenshot (statement & bank buttons hidden before lock, visible after; locked badge shows).
 
+### Iteration 68 (Jul 2026) — Notifications, Comp-Off validity, Birthday, Approve-dialog balances
+- **Leave balance in Approve dialog** (Leaves.js): `approve-balance-panel` shows all balances as chips, highlights applied type, red `insufficient-balance-warning` when balance < requested days. (Tester fixed missing safeJson import.)
+- **Comp-Off 1-month validity**: crediting Compensatory Off (single `PUT /employees/{id}/leave-balance` or bulk-assign) records a `comp_off_credits` doc (expires_at = +30d) + notifies employee. Daily job expires overdue credits (deducts balance & total, notifies) and reminds employees 3 days before expiry.
+- **Private notification center** (`routes/notifications.py`, `components/NotificationBell.js`): collection `notifications` (employee_id/user_id targeted). Endpoints: GET /notifications, /notifications/unread-count, PUT /notifications/read-all, /{id}/read. Bell in top bar: red unread badge, dropdown, mark-all-read, browser Notification popup, 45s polling. Notices (POST /api/notices) fan out to targeted employees/roles bells. Leave approve/reject pushes '✅ Leave Approved'/'❌ Leave Rejected' notification to the employee.
+- **Birthday**: daily job (startup asyncio loop, hourly check, once/day via db.system_jobs) sends 🎂 celebration notification to birthday employees + today's-birthdays reminder to HR/admin/principal/dean users (entity-scoped). Existing popup dialog retained.
+- Tested: direct job scripts (expiry deduction 2→1, reminder flags, birthday fan-out) + testing_agent iteration_72 (backend 5/5, frontend 100%: bell badge/dropdown/mark-read, balance panel, notice fan-out, approve notification). Note for tests: Radix DropdownMenu needs element.click() via evaluate in Playwright.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
