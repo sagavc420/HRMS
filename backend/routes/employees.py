@@ -289,6 +289,14 @@ async def reorder_employees(body: dict, current_user: dict = Depends(require_per
     orders = body.get("orders") or []
     if not orders:
         raise HTTPException(status_code=400, detail="orders list is required")
+    # Respect the sequence lock — must be explicitly unlocked before changing
+    first_emp = await db.employees.find_one({"employee_id": orders[0].get("employee_id")}, {"_id": 0, "entity_id": 1})
+    seq_entity = (first_emp or {}).get("entity_id")
+    if seq_entity:
+        lock = await db.employee_sequence_locks.find_one({"entity_id": seq_entity}, {"_id": 0})
+        if lock and lock.get("locked"):
+            raise HTTPException(status_code=409,
+                                detail=f"Sequence is LOCKED (by {lock.get('locked_by_name')}). Unlock it first to rearrange.")
     updated = 0
     for o in orders:
         eid = o.get("employee_id")
@@ -301,7 +309,15 @@ async def reorder_employees(body: dict, current_user: dict = Depends(require_per
         r = await db.employees.update_one({"employee_id": eid}, {"$set": {"display_order": pos}})
         updated += r.modified_count
     await log_audit(current_user, "update", "employee", "bulk", f"Reordered {updated} employees")
-    return {"updated": updated}
+    # Auto-lock the sequence after saving — protects against accidental changes
+    if seq_entity:
+        await db.employee_sequence_locks.update_one(
+            {"entity_id": seq_entity},
+            {"$set": {"entity_id": seq_entity, "locked": True,
+                      "locked_by": current_user.get("user_id"), "locked_by_name": current_user.get("name"),
+                      "locked_at": datetime.now(timezone.utc).isoformat()}},
+            upsert=True)
+    return {"updated": updated, "locked": bool(seq_entity)}
 
 @router.get("/employees/{employee_id}")
 async def get_employee(employee_id: str, current_user: dict = Depends(require_permission("employees.view"))):
@@ -1361,3 +1377,30 @@ async def generate_experience_letter(employee_id: str, current_user: dict = Depe
     await db.employee_exits.update_one({"employee_id": employee_id}, {"$set": {"experience_letter_generated": True}})
     return StreamingResponse(buffer, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=Experience_Letter_{name.replace(' ','_')}.pdf"})
 
+
+
+# ==================== EMPLOYEE SEQUENCE LOCK ====================
+
+@router.get("/employee-sequence-lock")
+async def get_sequence_lock(entity_id: str, current_user: dict = Depends(require_permission("employees.view"))):
+    doc = await db.employee_sequence_locks.find_one({"entity_id": entity_id}, {"_id": 0})
+    return doc or {"entity_id": entity_id, "locked": False}
+
+
+@router.post("/employee-sequence-lock")
+async def set_sequence_lock(body: dict, current_user: dict = Depends(get_current_user)):
+    """Lock/unlock the employee display sequence. Body: {entity_id, action: 'lock'|'unlock'}"""
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR/Admin can lock or unlock the sequence")
+    entity_id = body.get("entity_id")
+    action = (body.get("action") or "lock").lower()
+    if not entity_id:
+        raise HTTPException(status_code=400, detail="entity_id is required")
+    await db.employee_sequence_locks.update_one(
+        {"entity_id": entity_id},
+        {"$set": {"entity_id": entity_id, "locked": action == "lock",
+                  "locked_by": current_user.get("user_id"), "locked_by_name": current_user.get("name"),
+                  "locked_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True)
+    await log_audit(current_user, action, "employee_sequence", entity_id, f"Sequence {action}ed for {entity_id}")
+    return {"message": f"Employee sequence {'LOCKED' if action == 'lock' else 'unlocked'}", "locked": action == "lock"}

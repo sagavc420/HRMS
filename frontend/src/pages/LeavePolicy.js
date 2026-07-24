@@ -75,17 +75,17 @@ function PolicyTemplatesTab({ selectedEntity }) {
         name: form.name,
         appointment_type: form.appointment_type,
         entity_id: selectedEntity?.entity_id || '',
-        casual_leave: parseInt(form.casual_leave) || 0,
-        earned_leave: parseInt(form.earned_leave) || 0,
-        medical_leave: parseInt(form.medical_leave) || 0,
-        maternity_leave: parseInt(form.maternity_leave) || 0,
-        paternity_leave: parseInt(form.paternity_leave) || 0,
-        study_leave: parseInt(form.study_leave) || 0,
-        academic_leave: parseInt(form.academic_leave) || 0,
-        on_duty: parseInt(form.on_duty) || 0,
-        vacation_leave: parseInt(form.vacation_leave) || 0,
-        half_day: parseInt(form.half_day) || 0,
-        compensatory_off: parseInt(form.compensatory_off) || 0,
+        casual_leave: parseFloat(form.casual_leave) || 0,
+        earned_leave: parseFloat(form.earned_leave) || 0,
+        medical_leave: parseFloat(form.medical_leave) || 0,
+        maternity_leave: parseFloat(form.maternity_leave) || 0,
+        paternity_leave: parseFloat(form.paternity_leave) || 0,
+        study_leave: parseFloat(form.study_leave) || 0,
+        academic_leave: parseFloat(form.academic_leave) || 0,
+        on_duty: parseFloat(form.on_duty) || 0,
+        vacation_leave: parseFloat(form.vacation_leave) || 0,
+        half_day: parseFloat(form.half_day) || 0,
+        compensatory_off: parseFloat(form.compensatory_off) || 0,
         disabled_categories: form.disabled_categories || []
       };
 
@@ -195,7 +195,7 @@ function PolicyTemplatesTab({ selectedEntity }) {
                           <span className={`absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${isDisabled ? 'left-0.5' : 'left-[22px]'}`} />
                         </button>
                         <Label className={`text-sm flex-1 ${isDisabled ? 'text-slate-400 line-through' : 'text-slate-700'}`}>{label}</Label>
-                        <Input type="number" min="0" value={form[key]} onChange={e => setForm({...form, [key]: parseInt(e.target.value) || 0})}
+                        <Input type="number" min="0" step="0.5" value={form[key]} onChange={e => setForm({...form, [key]: e.target.value})}
                           disabled={isDisabled} className={`w-20 text-center ${isDisabled ? 'opacity-50' : ''}`} data-testid={`policy-${key}`} />
                       </div>
                     );
@@ -277,7 +277,7 @@ function EmployeeLeaveTab({ selectedEntity }) {
   const [assignDialog, setAssignDialog] = useState(null);
   const [modifyDialog, setModifyDialog] = useState(null);
   const [selectedPolicyId, setSelectedPolicyId] = useState('');
-  const [modifyForm, setModifyForm] = useState({ leave_type: '', new_total: 0, reason: '' });
+  const [modifyForm, setModifyForm] = useState({ leave_type: '', new_total: 0, reason: '', comp_off_date: '' });
   const [selectedEmployees, setSelectedEmployees] = useState([]);
   const [bulkAssignDialog, setBulkAssignDialog] = useState(false);
   const [bulkPolicyId, setBulkPolicyId] = useState('');
@@ -343,12 +343,15 @@ function EmployeeLeaveTab({ selectedEntity }) {
         new_total: modifyForm.new_total.toString(),
         reason: modifyForm.reason
       });
+      if (modifyForm.comp_off_date && modifyForm.leave_type.toLowerCase().includes('compensatory')) {
+        params.append('comp_off_date', modifyForm.comp_off_date);
+      }
       const res = await fetch(`${API_URL}/api/employees/${modifyDialog}/leave-balance?${params}`, {
         method: 'PUT', headers: getHeaders(), credentials: 'include'
       });
       if (res.ok) {
         toast.success('Leave balance updated');
-        setModifyDialog(null); setModifyForm({ leave_type: '', new_total: 0, reason: '' });
+        setModifyDialog(null); setModifyForm({ leave_type: '', new_total: 0, reason: '', comp_off_date: '' });
         if (selectedEmp?.employee_id === modifyDialog) fetchBalance(modifyDialog);
       } else { const err = await res.json(); toast.error(err.detail || 'Failed'); }
     } catch { toast.error('Failed to modify'); }
@@ -478,7 +481,7 @@ function EmployeeLeaveTab({ selectedEntity }) {
                     <Button size="sm" variant="outline" onClick={() => { setAssignDialog(selectedEmp.employee_id); setSelectedPolicyId(''); }} data-testid="assign-policy-btn">
                       <Shield className="w-3.5 h-3.5 mr-1" />Assign Policy
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => { setModifyDialog(selectedEmp.employee_id); setModifyForm({ leave_type: '', new_total: 0, reason: '' }); }} data-testid="modify-leave-btn">
+                    <Button size="sm" variant="outline" onClick={() => { setModifyDialog(selectedEmp.employee_id); setModifyForm({ leave_type: '', new_total: 0, reason: '', comp_off_date: '' }); }} data-testid="modify-leave-btn">
                       <Edit className="w-3.5 h-3.5 mr-1" />Modify Leave
                     </Button>
                   </div>
@@ -589,8 +592,14 @@ function EmployeeLeaveTab({ selectedEntity }) {
             </div>
             <div className="space-y-2">
               <Label>New Total (days/year)</Label>
-              <Input type="number" min="0" value={modifyForm.new_total} onChange={e => setModifyForm({...modifyForm, new_total: parseInt(e.target.value) || 0})} data-testid="modify-total" />
+              <Input type="number" min="0" step="0.5" value={modifyForm.new_total} onChange={e => setModifyForm({...modifyForm, new_total: e.target.value})} data-testid="modify-total" />
             </div>
+            {modifyForm.leave_type?.toLowerCase().includes('compensatory') && (
+              <div className="space-y-2">
+                <Label>Worked on holiday date <span className="text-xs text-slate-400">(comp-off valid 1 month from this date)</span></Label>
+                <Input type="date" value={modifyForm.comp_off_date} onChange={e => setModifyForm({...modifyForm, comp_off_date: e.target.value})} data-testid="comp-off-date-input" />
+              </div>
+            )}
             <div className="space-y-2">
               <Label>Reason for Change</Label>
               <Input value={modifyForm.reason} onChange={e => setModifyForm({...modifyForm, reason: e.target.value})} placeholder="e.g., Contract extension approved" data-testid="modify-reason" />
@@ -753,6 +762,9 @@ function AllBalancesTab({ selectedEntity }) {
     if (!editRow || !editForm.leave_type || editForm.new_total === '') { toast.error('Select leave type and total'); return; }
     try {
       const params = new URLSearchParams({ leave_type: editForm.leave_type, new_total: editForm.new_total.toString(), reason: editForm.reason });
+      if (editForm.comp_off_date && editForm.leave_type.toLowerCase().includes('compensatory')) {
+        params.append('comp_off_date', editForm.comp_off_date);
+      }
       const res = await fetch(`${API_URL}/api/employees/${editRow.employee_id}/leave-balance?${params}`, {
         method: 'PUT', headers: getHeaders(), credentials: 'include'
       });
@@ -918,6 +930,12 @@ function AllBalancesTab({ selectedEntity }) {
               <Label>New Total (days/year)</Label>
               <Input type="number" min="0" step="0.5" value={editForm.new_total} onChange={e => setEditForm({ ...editForm, new_total: e.target.value })} data-testid="bal-edit-total" />
             </div>
+            {editForm.leave_type?.toLowerCase().includes('compensatory') && (
+              <div className="space-y-2">
+                <Label>Worked on holiday date <span className="text-xs text-slate-400">(comp-off valid 1 month from this date)</span></Label>
+                <Input type="date" value={editForm.comp_off_date || ''} onChange={e => setEditForm({ ...editForm, comp_off_date: e.target.value })} data-testid="bal-edit-comp-off-date" />
+              </div>
+            )}
             <div className="space-y-2">
               <Label>Reason</Label>
               <Input value={editForm.reason} onChange={e => setEditForm({ ...editForm, reason: e.target.value })} data-testid="bal-edit-reason" />

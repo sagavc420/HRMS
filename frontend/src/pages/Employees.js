@@ -48,6 +48,8 @@ export default function Employees() {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [reorderOpen, setReorderOpen] = useState(false);
+  const [seqLock, setSeqLock] = useState({ locked: false });
+  const [moveDept, setMoveDept] = useState('');
   const [reorderList, setReorderList] = useState([]);
   const [reorderChecked, setReorderChecked] = useState({});
   const [movePos, setMovePos] = useState('');
@@ -127,11 +129,49 @@ export default function Employees() {
     }
   };
 
-  const openReorder = () => {
+  const openReorder = async () => {
     setReorderList([...employees]);
     setReorderChecked({});
     setMovePos('');
+    setMoveDept('');
     setReorderOpen(true);
+    // sequence lock state
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/employee-sequence-lock?entity_id=${selectedEntity?.entity_id}`,
+        { headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) }, credentials: 'include' });
+      const d = await res.json();
+      setSeqLock(res.ok ? d : { locked: false });
+    } catch { setSeqLock({ locked: false }); }
+  };
+
+  const toggleSeqLock = async (action) => {
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/employee-sequence-lock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        credentials: 'include',
+        body: JSON.stringify({ entity_id: selectedEntity?.entity_id, action })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message);
+      setSeqLock({ ...seqLock, locked: d.locked });
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const moveSelectedToDepartment = () => {
+    if (!moveDept) { toast.error('Choose a department'); return; }
+    const selected = reorderList.filter(e => reorderChecked[e.employee_id]);
+    if (selected.length === 0) { toast.error('Tick at least one employee to move'); return; }
+    const rest = reorderList.filter(e => !reorderChecked[e.employee_id]);
+    let lastIdx = -1;
+    rest.forEach((e, i) => { if ((e.department || '') === moveDept) lastIdx = i; });
+    const insertAt = lastIdx >= 0 ? lastIdx + 1 : rest.length;
+    setReorderList([...rest.slice(0, insertAt), ...selected, ...rest.slice(insertAt)]);
+    setReorderChecked({});
+    toast.success(`Moved ${selected.length} employee(s) into ${moveDept}`);
   };
 
   const moveSelectedToPosition = () => {
@@ -157,6 +197,17 @@ export default function Employees() {
   };
 
   const applyQuickSort = (mode) => {
+    if (mode === 'dept_category') {
+      setReorderList(prev => [...prev].sort((a, b) => {
+        const ad = (a.department || 'zzz').toLowerCase(), bd = (b.department || 'zzz').toLowerCase();
+        if (ad !== bd) return ad.localeCompare(bd);
+        const at = (a.category || '').toLowerCase().includes('non') ? 1 : 0;
+        const bt = (b.category || '').toLowerCase().includes('non') ? 1 : 0;
+        if (at !== bt) return at - bt;
+        return (a.first_name || '').toLowerCase().localeCompare((b.first_name || '').toLowerCase());
+      }));
+      return;
+    }
     const key = { department: 'department', designation: 'designation', category: 'category', name: 'first_name' }[mode];
     if (!key) return;
     setReorderList(prev => [...prev].sort((a, b) => {
@@ -179,7 +230,7 @@ export default function Employees() {
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Failed to save order');
-      toast.success(`Sequence saved for ${d.updated} employees — lists & salary statements will follow this order`);
+      toast.success(`Sequence saved & LOCKED for ${d.updated} employees — unlock required for further changes`);
       setReorderOpen(false);
       fetchEmployees();
     } catch (e) {
@@ -1468,11 +1519,22 @@ export default function Employees() {
             <DialogTitle className="flex items-center gap-2"><ListOrdered className="w-5 h-5 text-blue-600" />Rearrange Employee Sequence</DialogTitle>
             <DialogDescription>This order is used in the employee list, attendance approval and the salary statement download.</DialogDescription>
           </DialogHeader>
+          {seqLock.locked && (
+            <div className="rounded-md border border-amber-400 bg-amber-50 p-2.5 flex items-center justify-between gap-2" data-testid="seq-lock-banner">
+              <p className="text-xs text-amber-800">
+                🔒 Sequence LOCKED{seqLock.locked_by_name ? ` by ${seqLock.locked_by_name}` : ''} — unlock to make changes.
+              </p>
+              <Button size="sm" variant="outline" className="h-7 border-amber-500 text-amber-700"
+                onClick={() => toggleSeqLock('unlock')} data-testid="seq-unlock-btn">Unlock</Button>
+            </div>
+          )}
+          <fieldset disabled={seqLock.locked} className={seqLock.locked ? 'opacity-50 pointer-events-none space-y-3' : 'space-y-3'}>
           <div className="flex items-center gap-2">
             <Label className="text-xs text-slate-500 flex-shrink-0">Quick sort:</Label>
             <Select onValueChange={applyQuickSort}>
               <SelectTrigger className="h-8 text-sm" data-testid="reorder-sort-select"><SelectValue placeholder="Choose sorting..." /></SelectTrigger>
               <SelectContent>
+                <SelectItem value="dept_category">Department + Category (Teaching first)</SelectItem>
                 <SelectItem value="department">Department wise</SelectItem>
                 <SelectItem value="designation">Designation wise</SelectItem>
                 <SelectItem value="category">Category (Teaching / Non-Teaching)</SelectItem>
@@ -1501,6 +1563,17 @@ export default function Employees() {
                 <Button variant="outline" size="sm" className="h-8" onClick={moveSelectedToPosition} data-testid="reorder-move-btn">
                   Move Here
                 </Button>
+                <Select value={moveDept} onValueChange={setMoveDept}>
+                  <SelectTrigger className="h-8 w-36 text-sm" data-testid="reorder-dept-select"><SelectValue placeholder="Department…" /></SelectTrigger>
+                  <SelectContent>
+                    {[...new Set(reorderList.map(e => e.department).filter(Boolean))].sort().map(d => (
+                      <SelectItem key={d} value={d}>{d}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button variant="outline" size="sm" className="h-8" onClick={moveSelectedToDepartment} data-testid="reorder-move-dept-btn">
+                  Move to Dept
+                </Button>
               </div>
             );
           })()}
@@ -1524,10 +1597,11 @@ export default function Employees() {
             ))}
             {reorderList.length === 0 && <p className="text-xs text-slate-500 text-center py-4">No employees to arrange</p>}
           </div>
+          </fieldset>
           <div className="flex justify-end gap-3 pt-1">
             <Button variant="outline" onClick={() => setReorderOpen(false)}>Cancel</Button>
-            <Button className="btn-primary" onClick={handleSaveOrder} disabled={savingOrder} data-testid="save-order-btn">
-              {savingOrder && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Save Order
+            <Button className="btn-primary" onClick={handleSaveOrder} disabled={savingOrder || seqLock.locked} data-testid="save-order-btn">
+              {savingOrder && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}{seqLock.locked ? 'Locked' : 'Save & Lock Order'}
             </Button>
           </div>
         </DialogContent>

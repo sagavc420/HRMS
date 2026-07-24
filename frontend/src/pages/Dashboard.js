@@ -121,6 +121,7 @@ export default function Dashboard() {
   const [events, setEvents] = useState([]);
   const [myPhotoUrl, setMyPhotoUrl] = useState(null);
   const [leaveBalances, setLeaveBalances] = useState([]);
+  const [compOffCredits, setCompOffCredits] = useState([]);
   const [myAttStatus, setMyAttStatus] = useState(null);
   const [myPayslip, setMyPayslip] = useState(null);
   const [recentNotices, setRecentNotices] = useState([]);
@@ -271,6 +272,15 @@ export default function Dashboard() {
       if (balRes.ok) setLeaveBalances(await balRes.json());
     } catch {}
 
+    // Comp-off credits (worked-on date + 1-month expiry visibility)
+    try {
+      const coRes = await fetch(`${API_URL}/api/comp-off/credits`, { headers, credentials: 'include' });
+      if (coRes.ok) {
+        const cs = await coRes.json();
+        if (Array.isArray(cs)) setCompOffCredits(cs);
+      }
+    } catch {}
+
     // Employee-specific: attendance status, payslip, notices
     if (userRole === 'employee') {
       try {
@@ -413,6 +423,25 @@ export default function Dashboard() {
                   );
                 })}
               </div>
+              {compOffCredits.length > 0 && (
+                <div className="mt-3 border-t pt-2" data-testid="comp-off-validity-panel">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">Comp-Off Validity (1 month from worked date)</p>
+                  <div className="space-y-1">
+                    {compOffCredits.slice(0, 5).map(c => {
+                      const daysLeft = Math.ceil((new Date(c.expires_at) - Date.now()) / 86400000);
+                      const expired = c.expired || daysLeft < 0;
+                      return (
+                        <div key={c.credit_id} className={`flex items-center justify-between text-xs px-2 py-1 rounded ${expired ? 'bg-slate-100 text-slate-400 line-through' : daysLeft <= 3 ? 'bg-red-50' : 'bg-amber-50'}`} data-testid={`comp-off-credit-${c.credit_id}`}>
+                          <span>Worked on <strong>{c.worked_on || c.credited_on}</strong> · {c.days} day{c.days !== 1 ? 's' : ''}</span>
+                          <span className={`font-medium ${expired ? '' : daysLeft <= 3 ? 'text-red-600' : 'text-amber-700'}`}>
+                            {expired ? 'Expired' : `Expires ${c.expires_at}${daysLeft <= 3 ? ` (${daysLeft}d left!)` : ''}`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         )}

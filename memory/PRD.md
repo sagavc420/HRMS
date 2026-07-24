@@ -732,6 +732,13 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Birthday**: daily job (startup asyncio loop, hourly check, once/day via db.system_jobs) sends 🎂 celebration notification to birthday employees + today's-birthdays reminder to HR/admin/principal/dean users (entity-scoped). Existing popup dialog retained.
 - Tested: direct job scripts (expiry deduction 2→1, reminder flags, birthday fan-out) + testing_agent iteration_72 (backend 5/5, frontend 100%: bell badge/dropdown/mark-read, balance panel, notice fan-out, approve notification). Note for tests: Radix DropdownMenu needs element.click() via evaluate in Playwright.
 
+### Iteration 69 (Jul 2026) — Decimal balances, Comp-Off worked-date, Sequence lock
+- **Decimal leave balances**: `PUT /employees/{id}/leave-balance` new_total int→float; LeavePolicy.js accepts 0.5 steps everywhere (policy quotas, modify dialog, all-balances edit).
+- **Comp-Off worked-on date**: HR crediting Comp-Off gets "Worked on holiday date" field (modify + edit dialogs, `comp_off_date` param) — expiry = worked date + 30 days; credit stores `worked_on`; notification mentions it. New `GET /api/comp-off/credits` (self; HR may pass employee_id). Employee Dashboard leave-balance card shows "Comp-Off Validity" panel (worked date → expiry, red ≤3d, strikethrough expired), testid comp-off-validity-panel.
+- **Employee sequence lock + dept/category tools**: saving reorder AUTO-LOCKS (`employee_sequence_locks` per entity); locked reorder returns 409; `GET/POST /api/employee-sequence-lock` (hr/admin/super_admin/branch_admin can lock/unlock — user choice c). Rearrange dialog: lock banner + Unlock button, disabled controls when locked, "Save & Lock Order" label; new quick-sort "Department + Category (Teaching first)"; multi-select "Move to Dept" (drops selection at end of chosen department block).
+- LEARNING: parallel search_replace batches on the SAME file can race → tail duplication + lost edits (hit 3x: payroll.py, Employees.js twice). Edit one file sequentially.
+- Tested: curl (10.5 accepted, worked-date expiry 07-15→08-14, lock 409, unlock→save→auto-relock) + screenshots (locked dialog UI, unlock flow, employee dashboard CO panel). Test data cleaned.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

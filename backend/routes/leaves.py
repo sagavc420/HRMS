@@ -1094,8 +1094,9 @@ async def apply_leave_policy_to_employee(
 
 @router.put("/employees/{employee_id}/leave-balance")
 async def modify_employee_leave_balance(
-    employee_id: str, leave_type: str, new_total: int,
+    employee_id: str, leave_type: str, new_total: float,
     reason: Optional[str] = None,
+    comp_off_date: Optional[str] = None,
     current_user: dict = Depends(get_current_user)
 ):
     """Modify individual employee's leave balance - HR only"""
@@ -1119,19 +1120,26 @@ async def modify_employee_leave_balance(
         upsert=True
     )
 
-    # Comp-off credits carry 1-month validity from the day of credit
+    # Comp-off credits carry 1-month validity from the WORKED-ON-HOLIDAY date (or credit date)
     if "compensatory" in leave_type.lower() and new_total > old_total:
         _today = datetime.now(timezone.utc)
-        _exp = (_today + timedelta(days=30)).strftime("%Y-%m-%d")
+        worked_on = comp_off_date or _today.strftime("%Y-%m-%d")
+        try:
+            _base = datetime.fromisoformat(worked_on)
+        except ValueError:
+            _base = _today
+            worked_on = _today.strftime("%Y-%m-%d")
+        _exp = (_base + timedelta(days=30)).strftime("%Y-%m-%d")
         await db.comp_off_credits.insert_one({
             "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
             "employee_id": employee_id, "leave_type": leave_type,
             "days": new_total - old_total,
+            "worked_on": worked_on,
             "credited_on": _today.strftime("%Y-%m-%d"), "expires_at": _exp,
             "credited_by": current_user.get("name"), "reminded": False, "expired": False})
         await push_notification(
             title="🕐 Comp-Off Credited (valid 1 month)",
-            message=f"{new_total - old_total} compensatory off day(s) credited to you. Valid until {_exp} — apply before expiry or the balance lapses.",
+            message=f"{new_total - old_total} compensatory off day(s) credited for working on {worked_on}. Valid until {_exp} — apply before expiry or the balance lapses.",
             ntype="comp_off", employee_id=employee_id,
             sender_name=current_user.get("name") or "HR")
     
@@ -1449,3 +1457,29 @@ async def delete_leave_request(leave_id: str, current_user: dict = Depends(get_c
     await log_audit(current_user, "delete", "leave", leave_id, f"Deleted leave request {leave_id}")
     return {"message": "Leave request deleted"}
 
+
+
+@router.get("/comp-off/credits")
+async def get_comp_off_credits(employee_id: Optional[str] = None,
+                               current_user: dict = Depends(get_current_user)):
+    """Comp-off credit history with worked-on date & expiry. Self by default;
+    HR/Admin may pass employee_id to view any employee."""
+    if employee_id:
+        if current_user.get("role") not in ["hr", "admin", "super_admin", "branch_admin", "principal", "dean"]:
+            raise HTTPException(status_code=403, detail="Not allowed to view other employees' comp-off credits")
+        q = {"employee_id": employee_id}
+    else:
+        emp_ids = set()
+        if current_user.get("employee_id"):
+            emp_ids.add(current_user["employee_id"])
+        e = (current_user.get("email") or "").strip().lower()
+        if e:
+            docs = await db.employees.find(
+                {"email": {"$regex": f"^{re.escape(e)}$", "$options": "i"}},
+                {"_id": 0, "employee_id": 1}).to_list(20)
+            emp_ids.update(d["employee_id"] for d in docs if d.get("employee_id"))
+        if not emp_ids:
+            return []
+        q = {"employee_id": {"$in": list(emp_ids)}}
+    credits = await db.comp_off_credits.find(q, {"_id": 0}).sort("credited_on", -1).to_list(50)
+    return credits
