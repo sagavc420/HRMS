@@ -739,6 +739,11 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - LEARNING: parallel search_replace batches on the SAME file can race → tail duplication + lost edits (hit 3x: payroll.py, Employees.js twice). Edit one file sequentially.
 - Tested: curl (10.5 accepted, worked-date expiry 07-15→08-14, lock 409, unlock→save→auto-relock) + screenshots (locked dialog UI, unlock flow, employee dashboard CO panel). Test data cleaned.
 
+### Iteration 70 (Jul 2026) — Permission fallback for misconfigured accounts
+- Prod report: one employee (Makarand Kulkarni) got 403 "Permission denied: leaves.apply" — root cause class: user account with role not in DEFAULT_ROLES (typo/casing/custom role inactive) resolves to EMPTY permission set.
+- Hardened auth.py `get_user_permissions`: role lookup normalized (strip/lower); if the resolved permission set is EMPTY → fall back to baseline "employee" permissions (revoked_permissions still subtracted). 403 message now includes the account's role for self-diagnosis.
+- Reproduced with bogus role "Staff Member" (403 before, 200 after fix). Immediate prod workaround (no deploy needed): Admin Panel → fix that user's role to "employee".
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

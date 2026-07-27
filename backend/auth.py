@@ -30,20 +30,25 @@ def create_token(user_id: str, email: str, role: str) -> str:
 
 async def get_user_permissions(user: dict) -> List[str]:
     permissions = set()
-    if user.get("role") == "super_admin":
+    role = (user.get("role") or "").strip().lower()
+    if role == "super_admin":
         return ALL_PERMISSIONS
     if user.get("role_id"):
-        role = await db.roles.find_one({"role_id": user["role_id"]}, {"_id": 0})
-        if role and role.get("is_active"):
-            permissions.update(role.get("permissions", []))
-    if user.get("role") in DEFAULT_ROLES:
-        permissions.update(DEFAULT_ROLES[user["role"]].get("permissions", []))
+        role_doc = await db.roles.find_one({"role_id": user["role_id"]}, {"_id": 0})
+        if role_doc and role_doc.get("is_active"):
+            permissions.update(role_doc.get("permissions", []))
+    if role in DEFAULT_ROLES:
+        permissions.update(DEFAULT_ROLES[role].get("permissions", []))
     permissions.update(user.get("custom_permissions", []))
+    if not permissions:
+        # Misconfigured/unknown role (typo, inactive custom role, wrong casing) —
+        # fall back to baseline employee access so basic self-service still works
+        permissions.update(DEFAULT_ROLES.get("employee", {}).get("permissions", []))
     permissions -= set(user.get("revoked_permissions", []))
     return list(permissions)
 
 async def check_permission(user: dict, permission: str) -> bool:
-    if user.get("role") == "super_admin":
+    if (user.get("role") or "").strip().lower() == "super_admin":
         return True
     permissions = await get_user_permissions(user)
     return permission in permissions
@@ -80,6 +85,8 @@ async def get_current_user(request: Request, credentials=Depends(security)) -> d
 def require_permission(permission: str):
     async def permission_checker(current_user: dict = Depends(get_current_user)):
         if not await check_permission(current_user, permission):
-            raise HTTPException(status_code=403, detail=f"Permission denied: {permission}")
+            raise HTTPException(
+                status_code=403,
+                detail=f"Permission denied: {permission} (account role: '{current_user.get('role')}'). Ask your Admin to correct this account's role in the Admin Panel.")
         return current_user
     return permission_checker
