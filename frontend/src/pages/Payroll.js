@@ -1481,7 +1481,7 @@ export default function Payroll() {
   const [monthFilter, setMonthFilter] = useState(new Date().toISOString().slice(0, 7));
 
   const userRole = user?.role || 'employee';
-  const isEmployee = userRole === 'employee';
+  const isEmployee = ['employee', 'hod', 'principal', 'dean'].includes(userRole); // self-only payroll view
   const isAdmin = ['hr', 'admin', 'super_admin', 'finance'].includes(userRole);
   const isFinance = ['finance', 'super_admin'].includes(userRole);
   const canGeneratePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);

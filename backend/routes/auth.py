@@ -459,3 +459,18 @@ async def reset_password(request: Request):
     await db.password_resets.update_one({"email": email, "otp": otp}, {"$set": {"used": True}})
 
     return {"message": "Password reset successfully. You can now login with your new password."}
+
+
+@router.put("/me/employee-profile")
+async def update_my_employee_profile(body: dict, current_user: dict = Depends(get_current_user)):
+    """Self-service update of PERSONAL fields only. Department/designation/category
+    and all salary fields must go through the Request Correction flow."""
+    SELF_EDITABLE = {"phone", "address", "emergency_contact", "blood_group", "highest_qualification"}
+    updates = {k: v for k, v in body.items() if k in SELF_EDITABLE}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No editable fields provided. Use Request Correction for other fields.")
+    emp = await find_employee_by_email(current_user.get("email"))
+    if not emp:
+        raise HTTPException(status_code=404, detail="No employee profile linked to your account")
+    await db.employees.update_one({"employee_id": emp["employee_id"]}, {"$set": updates})
+    return {"message": "Profile updated", "updated_fields": list(updates.keys())}

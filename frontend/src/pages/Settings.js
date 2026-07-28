@@ -12,6 +12,7 @@ import AuditTrail from './AuditTrail';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { FaceRegistrationPanel } from '../components/FaceAttendance';
 import { ProfileCorrections } from '../components/ProfileCorrections';
+import { MyEmployeeProfile } from '../components/MyEmployeeProfile';
 import { Badge } from '../components/ui/badge';
 import {
   User, Lock, Bell, Palette, Shield, Database, Save, Upload,
@@ -253,11 +254,11 @@ export default function Settings() {
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="department">Department</Label>
+                      <Label htmlFor="department">Department <span className="text-[10px] text-slate-400">(change via Request Correction below)</span></Label>
                       <Input
                         id="department"
                         value={profileForm.department}
-                        onChange={(e) => setProfileForm({ ...profileForm, department: e.target.value })}
+                        disabled
                         data-testid="profile-department-input"
                       />
                     </div>
@@ -271,6 +272,11 @@ export default function Settings() {
                 </form>
               </CardContent>
             </Card>
+          </div>
+
+          {/* Full employee record — read-only official data + self-editable personal fields */}
+          <div className="mt-6">
+            <MyEmployeeProfile />
           </div>
 
           {/* Profile correction request panel (employee self-service) */}

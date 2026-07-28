@@ -249,7 +249,7 @@ class Employee(BaseModel):
     # Qualifications & experience
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
-    experience_years: int = 0
+    experience_years: float = 0
     ugc_approval_status: Optional[str] = None
     aicte_approval_status: Optional[str] = None
     api_score: float = 0
@@ -314,7 +314,7 @@ class EmployeeCreate(BaseModel):
     face_match_tolerance: Optional[float] = None
     highest_qualification: Optional[str] = None
     specialization: Optional[str] = None
-    experience_years: int = 0
+    experience_years: float = 0
     bank_name: Optional[str] = None
     bank_account: Optional[str] = None
     ifsc_code: Optional[str] = None

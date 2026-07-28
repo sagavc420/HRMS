@@ -744,6 +744,14 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Hardened auth.py `get_user_permissions`: role lookup normalized (strip/lower); if the resolved permission set is EMPTY → fall back to baseline "employee" permissions (revoked_permissions still subtracted). 403 message now includes the account's role for self-diagnosis.
 - Reproduced with bogus role "Staff Member" (403 before, 200 after fix). Immediate prod workaround (no deploy needed): Admin Panel → fix that user's role to "employee".
 
+### Iteration 71 (Jul 2026) — Access control, additive comp-off, fractional values, self-profile
+- **HOD payroll = self-only**: Payroll.js isEmployee now includes hod/principal/dean (My Salary view); backend review-sheet + sheet-lock GET now require payroll.view_all (HOD 403).
+- **Employee data isolation**: GET /api/attendance forces self-only for role employee (was leaking entity-wide records); leaves/payroll already self-scoped.
+- **Fractional values**: experience_years int→float in models (both), Employees.js inputs step 0.5 parseFloat.
+- **Comp-Off ADDITIVE**: `PUT /employees/{id}/leave-balance` now accepts `add_days` (new_total = old + add). LeavePolicy modify dialog shows "Days to ADD (added to current X)" for Compensatory Off instead of replace. Expiry visible to employee on Dashboard (already live).
+- **Self-service profile** (`components/MyEmployeeProfile.js` in Settings→Profile): shows full employee record — Official Details READ-ONLY with lock icons (employee_id, department, designation, category, DOJ, etc. → hint to use Request Correction) + editable Personal Details (phone, address, emergency_contact, blood_group, highest_qualification) saved via new `PUT /api/me/employee-profile` (server-side whitelist — dept/desig/category silently ignored). Settings account Department input disabled.
+- Tested: curl (comp-off 1.0→1.5 additive, HOD 403 on review-sheet, employee attendance no leak, profile whitelist blocks department) + screenshots (HOD "My Salary" view, employee My Employee Record card).
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

@@ -327,7 +327,23 @@ async def get_attendance(
     current_user: dict = Depends(require_permission("attendance.view"))
 ):
     query = {}
-    if employee_id:
+    user_role = current_user.get("role")
+    if user_role == "employee":
+        # Employees only ever see their OWN attendance
+        emp_ids = set()
+        if current_user.get("employee_id"):
+            emp_ids.add(current_user["employee_id"])
+        e = (current_user.get("email") or "").strip().lower()
+        if e:
+            import re as _re
+            docs = await db.employees.find(
+                {"email": {"$regex": f"^{_re.escape(e)}$", "$options": "i"}},
+                {"_id": 0, "employee_id": 1}).to_list(20)
+            emp_ids.update(d["employee_id"] for d in docs if d.get("employee_id"))
+        if not emp_ids:
+            return []
+        query["employee_id"] = {"$in": list(emp_ids)}
+    elif employee_id:
         query["employee_id"] = employee_id
     if entity_id:
         if include_descendants:

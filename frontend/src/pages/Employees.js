@@ -276,7 +276,7 @@ export default function Employees() {
           esic_applicable: formData.esic_applicable === true,
           is_handicapped: formData.is_handicapped === true,
           is_senior_citizen: formData.is_senior_citizen === true,
-          experience_years: parseInt(formData.experience_years) || 0,
+          experience_years: parseFloat(formData.experience_years) || 0,
           entity_id: formData.entity_id || selectedEntity?.entity_id || entities?.[0]?.entity_id
         }),
         credentials: 'include'
@@ -1243,7 +1243,7 @@ export default function Employees() {
                     </div>
                     <div className="space-y-1">
                       <Label>Experience (Years)</Label>
-                      <Input type="number" value={formData.experience_years} onChange={(e) => setFormData({ ...formData, experience_years: parseInt(e.target.value) || 0 })} data-testid="experience-input" />
+                      <Input type="number" step="0.5" value={formData.experience_years} onChange={(e) => setFormData({ ...formData, experience_years: e.target.value })} data-testid="experience-input" />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
@@ -1669,7 +1669,7 @@ export default function Employees() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div><Label className="text-xs">Gender</Label><Input value={editingEmployee.gender || ''} onChange={(e) => setEditingEmployee({...editingEmployee, gender: e.target.value})} /></div>
                 <div><Label className="text-xs">Qualification</Label><Input value={editingEmployee.highest_qualification || ''} onChange={(e) => setEditingEmployee({...editingEmployee, highest_qualification: e.target.value})} /></div>
-                <div><Label className="text-xs">Experience (yrs)</Label><Input type="number" value={editingEmployee.experience_years || 0} onChange={(e) => setEditingEmployee({...editingEmployee, experience_years: parseInt(e.target.value) || 0})} /></div>
+                <div><Label className="text-xs">Experience (yrs)</Label><Input type="number" step="0.5" value={editingEmployee.experience_years || 0} onChange={(e) => setEditingEmployee({...editingEmployee, experience_years: parseFloat(e.target.value) || 0})} /></div>
               </div>
               <div className="flex items-center gap-6">
                 <label className="flex items-center gap-1.5 text-xs cursor-pointer">

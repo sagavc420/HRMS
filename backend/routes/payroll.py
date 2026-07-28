@@ -2115,6 +2115,8 @@ async def get_payroll_review_sheet(entity_id: str, month: str,
                                    designation: Optional[str] = None,
                                    current_user: dict = Depends(require_permission("payroll.view"))):
     """Full salary-statement data as JSON for on-screen review before locking/downloading."""
+    if not await check_permission(current_user, "payroll.view_all"):
+        raise HTTPException(status_code=403, detail="Only HR/Admin can view the full payroll sheet")
     payrolls = await db.payroll.find({"entity_id": entity_id, "month": month}, {"_id": 0}).to_list(2000)
     emp_ids = [p["employee_id"] for p in payrolls]
     emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(len(emp_ids) + 5)
@@ -2176,6 +2178,8 @@ async def get_payroll_review_sheet(entity_id: str, month: str,
 @router.get("/payroll/sheet-lock")
 async def get_payroll_sheet_lock(entity_id: str, month: str,
                                  current_user: dict = Depends(require_permission("payroll.view"))):
+    if not await check_permission(current_user, "payroll.view_all"):
+        raise HTTPException(status_code=403, detail="Only HR/Admin can view the payroll sheet lock")
     doc = await db.payroll_sheet_locks.find_one({"entity_id": entity_id, "month": month}, {"_id": 0})
     return doc or {"entity_id": entity_id, "month": month, "locked": False}
 

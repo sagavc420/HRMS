@@ -338,13 +338,13 @@ function EmployeeLeaveTab({ selectedEntity }) {
   const handleModifyLeave = async () => {
     if (!modifyDialog || !modifyForm.leave_type) return;
     try {
-      const params = new URLSearchParams({
-        leave_type: modifyForm.leave_type,
-        new_total: modifyForm.new_total.toString(),
-        reason: modifyForm.reason
-      });
-      if (modifyForm.comp_off_date && modifyForm.leave_type.toLowerCase().includes('compensatory')) {
-        params.append('comp_off_date', modifyForm.comp_off_date);
+      const isComp = modifyForm.leave_type.toLowerCase().includes('compensatory');
+      const params = new URLSearchParams({ leave_type: modifyForm.leave_type, reason: modifyForm.reason });
+      if (isComp) {
+        params.append('add_days', (parseFloat(modifyForm.add_days) || 0).toString());
+        if (modifyForm.comp_off_date) params.append('comp_off_date', modifyForm.comp_off_date);
+      } else {
+        params.append('new_total', modifyForm.new_total.toString());
       }
       const res = await fetch(`${API_URL}/api/employees/${modifyDialog}/leave-balance?${params}`, {
         method: 'PUT', headers: getHeaders(), credentials: 'include'
@@ -590,10 +590,17 @@ function EmployeeLeaveTab({ selectedEntity }) {
                 <SelectContent>{LEAVE_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
               </Select>
             </div>
-            <div className="space-y-2">
-              <Label>New Total (days/year)</Label>
-              <Input type="number" min="0" step="0.5" value={modifyForm.new_total} onChange={e => setModifyForm({...modifyForm, new_total: e.target.value})} data-testid="modify-total" />
-            </div>
+            {modifyForm.leave_type?.toLowerCase().includes('compensatory') ? (
+              <div className="space-y-2">
+                <Label>Days to ADD <span className="text-xs text-slate-400">(added to current {empBalances.find(b => b.leave_type === modifyForm.leave_type)?.total || 0} — existing balance is kept)</span></Label>
+                <Input type="number" min="0" step="0.5" value={modifyForm.add_days || ''} onChange={e => setModifyForm({...modifyForm, add_days: e.target.value})} placeholder="e.g. 1 or 0.5" data-testid="modify-add-days" />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label>New Total (days/year)</Label>
+                <Input type="number" min="0" step="0.5" value={modifyForm.new_total} onChange={e => setModifyForm({...modifyForm, new_total: e.target.value})} data-testid="modify-total" />
+              </div>
+            )}
             {modifyForm.leave_type?.toLowerCase().includes('compensatory') && (
               <div className="space-y-2">
                 <Label>Worked on holiday date <span className="text-xs text-slate-400">(comp-off valid 1 month from this date)</span></Label>

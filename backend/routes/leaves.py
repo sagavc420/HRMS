@@ -1094,7 +1094,8 @@ async def apply_leave_policy_to_employee(
 
 @router.put("/employees/{employee_id}/leave-balance")
 async def modify_employee_leave_balance(
-    employee_id: str, leave_type: str, new_total: float,
+    employee_id: str, leave_type: str, new_total: Optional[float] = None,
+    add_days: Optional[float] = None,
     reason: Optional[str] = None,
     comp_off_date: Optional[str] = None,
     current_user: dict = Depends(get_current_user)
@@ -1112,6 +1113,11 @@ async def modify_employee_leave_balance(
     )
     old_total = existing.get("total", 0) if existing else 0
     used = existing.get("used", 0) if existing else 0
+    if add_days is not None:
+        # Additive mode (comp-off etc.): add to what's already available
+        new_total = float(old_total) + float(add_days)
+    if new_total is None:
+        raise HTTPException(status_code=400, detail="Provide new_total or add_days")
     new_balance = max(new_total - used, 0)
     
     await db.leave_balances.update_one(
