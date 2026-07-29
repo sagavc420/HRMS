@@ -1332,6 +1332,7 @@ async def recalculate_leave_balances(body: dict, current_user: dict = Depends(ge
         default_total = float(default_total)
     apply = bool(body.get("apply"))
     only_ids = body.get("employee_ids") or None
+    overrides = body.get("overrides") or {}
 
     q: dict = {"is_active": {"$ne": False}}
     scope_entity = body.get("entity_id")
@@ -1375,7 +1376,10 @@ async def recalculate_leave_balances(body: dict, current_user: dict = Depends(ge
         emp_id = e["employee_id"]
         old = bal_by_emp.get(emp_id) or {}
         policy_quota = quota_by_policy.get(e.get("leave_policy_id"))
-        if policy_quota is not None:
+        override_val = overrides.get(emp_id)
+        if override_val is not None and str(override_val) != "":
+            total, source = float(override_val), "manual"
+        elif policy_quota is not None:
             total, source = float(policy_quota), "policy"
         elif default_total is not None:
             total, source = default_total, "default"
@@ -1385,6 +1389,7 @@ async def recalculate_leave_balances(body: dict, current_user: dict = Depends(ge
             rows.append({"employee_id": emp_id,
                          "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
                          "department": e.get("department"), "skipped": True,
+                         "used": round(used_by_emp.get(emp_id, 0), 1),
                          "note": "No policy assigned & no default total given"})
             continue
         used = round(used_by_emp.get(emp_id, 0), 1)
