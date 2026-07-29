@@ -21,6 +21,7 @@ import {
   CheckCircle, XCircle, Clock, Loader2, ArrowRight, History
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { RecalculateBalancesDialog } from '../components/RecalculateBalances';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 const getHeaders = () => {
@@ -814,6 +815,7 @@ function AllBalancesTab({ selectedEntity }) {
             <Trash2 className="w-4 h-4 mr-1.5" />Delete ({selIds.length})
           </Button>
         )}
+        <RecalculateBalancesDialog selectedEntity={selectedEntity} onDone={fetchRows} />
         <Button variant="outline" className="border-red-600 text-red-700 hover:bg-red-50" onClick={() => { setDelAll(true); setDelDialog(true); }} data-testid="bal-delete-all-btn">
           <Trash2 className="w-4 h-4 mr-1.5" />Reset All
         </Button>

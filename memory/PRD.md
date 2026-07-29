@@ -758,6 +758,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Live statutory preview** (`StatutoryPreview` in Employees.js, testid `statutory-preview`): DA/HRA/CLA/GROSS/PF/PT/ESIC auto-compute live in both Add & Edit dialogs; formulas match backend (PF ceiling 15000×12%, gender PT slabs, ESIC 0.75% ≤21k).
 - Tested: testing_agent iteration_73 — backend 6/6, frontend 100% (login, dashboard, live preview DA=15k/GROSS=70800/PF=1800/PT=200/ESIC=0 at Basic=50000, DA%=30). No defects.
 
+### Iteration 74 (Jun 2026) — Recalculate Leave Balances tool (HR data-recovery)
+- Prod incident: HR accidentally wiped Casual Leave records for ALL employees while editing one record.
+- **New endpoint** `POST /api/leaves/balances/recalculate` (hr/admin/super_admin): body `{leave_type, year, entity_id?, default_total?, employee_ids?, apply}`. Total source priority: employee's leave-policy quota > default_total > existing total (skips + flags if none). Used = Σ approved paid_days (falls back to days; pending/rejected ignored) for the year. Balance = max(total − used, 0). apply=false → preview rows only; apply=true → upserts leave_balances {total, balance, used} + audit log + leave_policy_logs bulk entry.
+- **UI** (`components/RecalculateBalances.js`, wired into LeavePolicy → All Balances toolbar, testid `recalc-balances-btn`): dialog with leave-type/year/default-total inputs, Preview table (current bal/total, used, new bal/total, source, amber=changed, red=skipped) and "Apply to N employees" — nothing writes until Apply.
+- Tested: curl (preview 74 emps; seeded approved leaves paid_days=2 + days=1 → used=3, balance 9/12; pending ignored; apply wrote correct doc; test data cleaned) + screenshots (dialog preview with 49 employees, 46 will change). Fix must be DEPLOYED for HR to use on production data.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

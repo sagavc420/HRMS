@@ -1315,6 +1315,117 @@ async def get_all_leave_balances(
     return rows
 
 
+@router.post("/leaves/balances/recalculate")
+async def recalculate_leave_balances(body: dict, current_user: dict = Depends(get_current_user)):
+    """Rebuild leave balances from approved leave requests.
+    Body: { leave_type, entity_id?, year?, default_total?, apply: bool, employee_ids?: [] }
+    Preview when apply=false; writes to leave_balances when apply=true."""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR / Admin can recalculate balances")
+
+    leave_type = (body.get("leave_type") or "").strip()
+    if not leave_type:
+        raise HTTPException(status_code=400, detail="leave_type is required")
+    year = str(body.get("year") or datetime.now(timezone.utc).year)
+    default_total = body.get("default_total")
+    if default_total is not None:
+        default_total = float(default_total)
+    apply = bool(body.get("apply"))
+    only_ids = body.get("employee_ids") or None
+
+    q: dict = {"is_active": {"$ne": False}}
+    scope_entity = body.get("entity_id")
+    if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
+        scope_entity = scope_entity or current_user["entity_id"]
+    if scope_entity:
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(scope_entity)}
+    if only_ids:
+        q["employee_id"] = {"$in": only_ids}
+
+    employees = await db.employees.find(
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+            "department": 1, "designation": 1, "leave_policy_id": 1, "display_order": 1}
+    ).to_list(5000)
+    employees.sort(key=lambda e: (
+        e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
+        (e.get("first_name") or "").lower(),
+    ))
+    emp_ids = [e["employee_id"] for e in employees]
+
+    policy_ids = list({e.get("leave_policy_id") for e in employees if e.get("leave_policy_id")})
+    policies = await db.leave_policies.find({"policy_id": {"$in": policy_ids}}, {"_id": 0}).to_list(200)
+    quota_by_policy = {p["policy_id"]: (p.get("leave_quotas") or {}).get(leave_type) for p in policies}
+
+    existing = await db.leave_balances.find(
+        {"employee_id": {"$in": emp_ids}, "leave_type": leave_type}, {"_id": 0}).to_list(10000)
+    bal_by_emp = {b["employee_id"]: b for b in existing}
+
+    approved = await db.leave_requests.find(
+        {"employee_id": {"$in": emp_ids}, "leave_type": leave_type, "status": "approved",
+         "start_date": {"$regex": f"^{year}"}},
+        {"_id": 0, "employee_id": 1, "days": 1, "paid_days": 1}).to_list(20000)
+    used_by_emp: dict = {}
+    for lv in approved:
+        d = lv.get("paid_days") if lv.get("paid_days") is not None else lv.get("days", 0)
+        used_by_emp[lv["employee_id"]] = used_by_emp.get(lv["employee_id"], 0) + float(d or 0)
+
+    rows, applied = [], 0
+    for e in employees:
+        emp_id = e["employee_id"]
+        old = bal_by_emp.get(emp_id) or {}
+        policy_quota = quota_by_policy.get(e.get("leave_policy_id"))
+        if policy_quota is not None:
+            total, source = float(policy_quota), "policy"
+        elif default_total is not None:
+            total, source = default_total, "default"
+        elif old.get("total") is not None:
+            total, source = float(old.get("total") or 0), "existing"
+        else:
+            rows.append({"employee_id": emp_id,
+                         "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+                         "department": e.get("department"), "skipped": True,
+                         "note": "No policy assigned & no default total given"})
+            continue
+        used = round(used_by_emp.get(emp_id, 0), 1)
+        new_balance = max(round(total - used, 1), 0)
+        changed = (old.get("total") != total or old.get("balance") != new_balance
+                   or old.get("used", 0) != used)
+        rows.append({
+            "employee_id": emp_id,
+            "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+            "department": e.get("department"),
+            "old_total": old.get("total"), "old_balance": old.get("balance"),
+            "used": used, "new_total": total, "new_balance": new_balance,
+            "source": source, "changed": changed, "skipped": False,
+        })
+        if apply:
+            await db.leave_balances.update_one(
+                {"employee_id": emp_id, "leave_type": leave_type},
+                {"$set": {"total": total, "balance": new_balance, "used": used}},
+                upsert=True)
+            applied += 1
+
+    if apply:
+        await log_audit(current_user, "recalculate", "leave_balance", leave_type,
+                        f"Recalculated {leave_type} balances for {applied} employees (year {year}) from approved leaves")
+        await db.leave_policy_logs.insert_one({
+            "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
+            "action": "bulk_recalculation", "leave_type": leave_type,
+            "entity_id": scope_entity, "employee_id": "ALL",
+            "employee_name": f"{applied} employees",
+            "changed_by": current_user.get("user_id"),
+            "changed_by_name": current_user.get("name", ""),
+            "details": f"Recalculated {leave_type} (year {year}): total from policy/default, balance = total - approved paid days",
+            "created_at": datetime.now(timezone.utc).isoformat()})
+
+    return {"rows": rows, "applied": applied if apply else 0, "year": year,
+            "leave_type": leave_type,
+            "summary": {"employees": len(rows),
+                        "skipped": sum(1 for r in rows if r.get("skipped")),
+                        "changed": sum(1 for r in rows if r.get("changed"))}}
+
+
 @router.post("/leaves/balances/bulk-delete")
 async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(get_current_user)):
     """Delete leave-balance records for the selected employees, or ALL in scope.
