@@ -766,6 +766,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Per-employee editable totals** (user follow-up: CL total differs per staff): preview table "New total" is now an inline editable input for EVERY row; edits send `overrides {employee_id: total}` on apply (source shown as "manual", priority: manual > policy > default > existing). Skipped rows (no policy/default) also accept an inline total, un-skipping them; Apply count = non-skipped + overridden-skipped. Tested via curl (override 15 → applied, manual source; skipped row without override stays skipped) + screenshot (inline edit 12→8 shows 8/8 manual, skipped rows show "No policy — enter a total →").
 - LEARNING (again): parallel search_replace on the same file dropped one edit — edit a single file sequentially.
 
+### Iteration 75 (Jun 2026) — Comp-off expiry visibility for ALL staff
+- User: "employee unable to see expiry date of each comp-off". Reproduced in preview: worked for role=employee but (1) Leaves-page `CompOffValidity` card was gated `isEmployee` only — HOD/principal/dean/teaching roles never saw it; (2) Dashboard panel hid entirely when comp-off balance existed WITHOUT credit docs (comp-offs credited before worked-date tracking).
+- Fixes: Leaves.js renders `<CompOffValidity />` unconditionally (component self-hides when user has no comp-off); Dashboard leave-balance card now shows amber note (`comp-off-no-expiry-note`) "X comp-off day(s) but no worked-date on record — ask HR to re-credit with the holiday date" when balance>0 but credits empty.
+- Where staff see expiry: Dashboard → Leave Balance card → "Comp-Off Validity" panel; Leaves page → top card "Your Comp-Off Leaves — Expiry Dates".
+- Tested: screenshots as employee (dashboard panel + expiry rows + amber fallback note) and as HOD (Leaves card now visible: Worked on 2026-07-26, Expires 2026-08-25). Seed data cleaned. NOTE: production comp-offs credited before this feature have no worked-date → staff see the "ask HR to re-credit" note; HR must re-credit those with the worked date.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

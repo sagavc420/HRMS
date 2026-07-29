@@ -423,7 +423,7 @@ export default function Dashboard() {
                   );
                 })}
               </div>
-              {compOffCredits.length > 0 && (
+              {compOffCredits.length > 0 ? (
                 <div className="mt-3 border-t pt-2" data-testid="comp-off-validity-panel">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">Comp-Off Validity (1 month from worked date)</p>
                   <div className="space-y-1">
@@ -441,7 +441,17 @@ export default function Dashboard() {
                     })}
                   </div>
                 </div>
-              )}
+              ) : (() => {
+                const co = leaveBalances.find(lb => (lb.leave_type || '').toLowerCase().includes('compensatory'));
+                const coRemaining = co ? (co.total || 0) - (co.used || 0) : 0;
+                return coRemaining > 0 ? (
+                  <div className="mt-3 border-t pt-2" data-testid="comp-off-no-expiry-note">
+                    <p className="text-xs text-amber-700 bg-amber-50 rounded px-2 py-1.5">
+                      You have {coRemaining} comp-off day(s) but no worked-date on record, so the expiry date can't be shown. Ask HR to re-credit it with the holiday date you worked.
+                    </p>
+                  </div>
+                ) : null;
+              })()}
             </CardContent>
           </Card>
         )}

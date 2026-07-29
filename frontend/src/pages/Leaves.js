@@ -620,8 +620,8 @@ export default function Leaves() {
 
   return (
     <div className="space-y-4 md:space-y-6 animate-fade-in" data-testid="leaves-page">
-      {/* Comp-off expiry visibility for staff */}
-      {isEmployee && <CompOffValidity />}
+      {/* Comp-off expiry visibility — any user with comp-off balance/credits */}
+      <CompOffValidity />
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
