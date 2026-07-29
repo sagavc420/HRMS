@@ -772,6 +772,10 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Where staff see expiry: Dashboard → Leave Balance card → "Comp-Off Validity" panel; Leaves page → top card "Your Comp-Off Leaves — Expiry Dates".
 - Tested: screenshots as employee (dashboard panel + expiry rows + amber fallback note) and as HOD (Leaves card now visible: Worked on 2026-07-26, Expires 2026-08-25). Seed data cleaned. NOTE: production comp-offs credited before this feature have no worked-date → staff see the "ask HR to re-credit" note; HR must re-credit those with the worked date.
 
+### Iteration 76 (Jun 2026) — Per-employee leave delete now cleans comp-off credits
+- User asked how to delete/reset a specific leave type for one employee. Existing flow confirmed: Leave Policy → All Balances → tick employee → Delete → pick category. Gap found: deleting a Compensatory Off balance left `comp_off_credits` behind → stale expiry card. `POST /leaves/balances/bulk-delete` now also deletes comp_off_credits when leave_type is comp-off or all-types (both selected and ALL branches).
+- Tested via curl: delete Comp-Off only → balance doc gone, credits gone, Casual Leave untouched.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

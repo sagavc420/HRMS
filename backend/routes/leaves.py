@@ -1449,6 +1449,10 @@ async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(ge
         if leave_type:
             q["leave_type"] = leave_type
         r = await db.leave_balances.delete_many(q)
+        cq = dict(q)
+        if not leave_type or "compensatory" in leave_type.lower():
+            cq.pop("leave_type", None)
+            await db.comp_off_credits.delete_many(cq)
         await log_audit(current_user, "delete", "leave_balance", "ALL",
                         f"CLEARED ALL {r.deleted_count} leave balances ({leave_type or 'all types'}, scope: {ent or 'global'})")
         return {"deleted": r.deleted_count, "message": f"Cleared all {r.deleted_count} leave balance record(s)"}
@@ -1459,6 +1463,8 @@ async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(ge
     if leave_type:
         q["leave_type"] = leave_type
     r = await db.leave_balances.delete_many(q)
+    if not leave_type or "compensatory" in leave_type.lower():
+        await db.comp_off_credits.delete_many({"employee_id": {"$in": employee_ids}})
     await log_audit(current_user, "delete", "leave_balance", "bulk",
                     f"Deleted {r.deleted_count} leave balance records ({leave_type or 'all types'}) for {len(employee_ids)} employees")
     return {"deleted": r.deleted_count,
