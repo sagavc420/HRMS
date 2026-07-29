@@ -752,6 +752,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Self-service profile** (`components/MyEmployeeProfile.js` in Settings→Profile): shows full employee record — Official Details READ-ONLY with lock icons (employee_id, department, designation, category, DOJ, etc. → hint to use Request Correction) + editable Personal Details (phone, address, emergency_contact, blood_group, highest_qualification) saved via new `PUT /api/me/employee-profile` (server-side whitelist — dept/desig/category silently ignored). Settings account Department input disabled.
 - Tested: curl (comp-off 1.0→1.5 additive, HOD 403 on review-sheet, employee attendance no leak, profile whitelist blocks department) + screenshots (HOD "My Salary" view, employee My Employee Record card).
 
+### Iteration 73 (Jun 2026) — Final verification of additive comp-off + live statutory preview
+- **Additive Comp-Off verified**: `PUT /employees/{id}/leave-balance?add_days=` sums with existing total (2+1=3, not overwrite); legacy `new_total=` replace-mode intact for other leave types.
+- **Comp-off expiry**: credits carry `expires_at` (worked_on + 30d), retrievable via `GET /api/comp-off/credits`; CompOffValidity renders per-credit expiry (hides gracefully when user has no comp-off).
+- **Live statutory preview** (`StatutoryPreview` in Employees.js, testid `statutory-preview`): DA/HRA/CLA/GROSS/PF/PT/ESIC auto-compute live in both Add & Edit dialogs; formulas match backend (PF ceiling 15000×12%, gender PT slabs, ESIC 0.75% ≤21k).
+- Tested: testing_agent iteration_73 — backend 6/6, frontend 100% (login, dashboard, live preview DA=15k/GROSS=70800/PF=1800/PT=200/ESIC=0 at Basic=50000, DA%=30). No defects.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
