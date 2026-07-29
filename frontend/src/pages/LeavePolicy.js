@@ -766,11 +766,16 @@ function AllBalancesTab({ selectedEntity }) {
   };
 
   const handleEditSave = async () => {
-    if (!editRow || !editForm.leave_type || editForm.new_total === '') { toast.error('Select leave type and total'); return; }
+    const isComp = editForm.leave_type?.toLowerCase().includes('compensatory');
+    if (!editRow || !editForm.leave_type || (isComp ? !editForm.add_days : editForm.new_total === '')) { toast.error(isComp ? 'Enter days to add' : 'Select leave type and total'); return; }
     try {
-      const params = new URLSearchParams({ leave_type: editForm.leave_type, new_total: editForm.new_total.toString(), reason: editForm.reason });
-      if (editForm.comp_off_date && editForm.leave_type.toLowerCase().includes('compensatory')) {
-        params.append('comp_off_date', editForm.comp_off_date);
+      const params = new URLSearchParams({ leave_type: editForm.leave_type, reason: editForm.reason });
+      if (isComp) {
+        // Comp-off is ALWAYS additive — never replaces the existing balance
+        params.append('add_days', (parseFloat(editForm.add_days) || 0).toString());
+        if (editForm.comp_off_date) params.append('comp_off_date', editForm.comp_off_date);
+      } else {
+        params.append('new_total', editForm.new_total.toString());
       }
       const res = await fetch(`${API_URL}/api/employees/${editRow.employee_id}/leave-balance?${params}`, {
         method: 'PUT', headers: getHeaders(), credentials: 'include'
@@ -933,10 +938,17 @@ function AllBalancesTab({ selectedEntity }) {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2">
-              <Label>New Total (days/year)</Label>
-              <Input type="number" min="0" step="0.5" value={editForm.new_total} onChange={e => setEditForm({ ...editForm, new_total: e.target.value })} data-testid="bal-edit-total" />
-            </div>
+            {editForm.leave_type?.toLowerCase().includes('compensatory') ? (
+              <div className="space-y-2">
+                <Label>Days to ADD <span className="text-xs text-slate-400">(added on top of current {editRow?.balances?.find?.(b => b.leave_type === editForm.leave_type)?.total ?? editForm.new_total ?? 0})</span></Label>
+                <Input type="number" min="0" step="0.5" value={editForm.add_days || ''} onChange={e => setEditForm({ ...editForm, add_days: e.target.value })} placeholder="e.g. 1 or 0.5" data-testid="bal-edit-add-days" />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label>New Total (days/year)</Label>
+                <Input type="number" min="0" step="0.5" value={editForm.new_total} onChange={e => setEditForm({ ...editForm, new_total: e.target.value })} data-testid="bal-edit-total" />
+              </div>
+            )}
             {editForm.leave_type?.toLowerCase().includes('compensatory') && (
               <div className="space-y-2">
                 <Label>Worked on holiday date <span className="text-xs text-slate-400">(comp-off valid 1 month from this date)</span></Label>

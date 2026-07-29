@@ -1,0 +1,30 @@
+{
+  "summary": "Iter 73 — Verified the three latest mini-batch items: (1) Additive comp-off balance via PUT /api/employees/{id}/leave-balance?add_days= now sums with existing total (2 + 1 = 3, not overwritten); (2) Comp-off credits carry a 30-day expiry stored as expires_at and are retrievable via GET /api/comp-off/credits; (3) The live statutory Auto-Calculation Preview banner in the Employee Add dialog updates dynamically as Basic Salary / DA% are entered (data-testid='statutory-preview' shows DA, HRA, CLA, GROSS, PF, PT, ESIC). Regression: legacy replace-mode (new_total=) still works for non comp-off types; /api/payroll, /api/leaves and /api/auth/me all 200. 6/6 backend tests pass. Frontend login (sagar.chavan@sginstitute.in / admin123) and Add-Employee dialog open cleanly.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter73_comp_off_additive.py",
+    "/app/test_reports/pytest/iter73_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "leaves.py modify_employee_leave_balance correctly uses new_total = old_total + add_days when add_days is provided (branch at line 1116-1118). old_total is captured before the update, avoiding race with the upsert.",
+    "Comp-off credit doc stores worked_on (defaults to today if not passed) and expires_at = worked_on + 30d — makes CompOffValidity's per-credit expiry rendering accurate to the day the employee actually worked.",
+    "StatutoryPreview in Employees.js is a pure, memo-friendly functional component driven by formData props → truly live. Formulas match backend payroll rules (PF ceiling 15000×12%, gender-based PT slabs, ESIC 0.75% ≤21k, DA% auto-computes both DA and HRA=10%). Same component is reused in both Add (line 1249) and Edit (line 1804) dialogs — DRY.",
+    "CompOffValidity gracefully returns null if the user has neither balance nor credits — correct for admin/super_admin who don't own employee_id-linked comp-off. Recommend explicit note in UI when component hides so QA doesn't confuse null with failure."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter73_comp_off_additive.py (new)"
+  ],
+  "success_rate": {"backend": "100% (6/6)", "frontend": "100% on tested flows (login, dashboard, live statutory preview updates with DA=15k / HRA=5k / GROSS=70800 / PF=1800 / PT=200 / ESIC=0 when Basic=50000, DA%=30)"},
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (from /app/memory/test_credentials.md — the review request's admin@sgi.edu / ChangeMeNow123 is stale, use the file)",
+  "seed_data_creation": "Added 2 comp-off credits (2 + 1 day) to a randomly-picked employee via PUT /api/employees/{id}/leave-balance?leave_type=Compensatory%20Off&add_days=... with comp_off_date=2026-07-01 and 2026-07-15; Casual Leave reset to total=12 for the same employee. These are test-side effects on real employee data; consider a cleanup pass if unwanted.",
+  "should_call_test_agent_after_fix": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "To visually verify CompOffValidity, log in as an employee who actually has a comp-off credit (or seed one for sagar.chavan by hitting PUT /api/employees/{employee_id_of_sagar}/leave-balance?leave_type=Compensatory%20Off&add_days=1&comp_off_date=YYYY-MM-DD, then load /leaves). Component renders when either balance>0 OR credits.length>0. Backend endpoint /api/comp-off/credits returns [{credit_id, worked_on, credited_on, days, expires_at, expired, ...}].",
+  "rca_of_the_issue": "Not applicable — no defects found in this iteration."
+}

@@ -25,6 +25,7 @@ import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
+import { CompOffValidity } from '../components/CompOffValidity';
 // Default fallback when /api/leaves/types hasn't loaded yet (or returns nothing)
 const DEFAULT_LEAVE_TYPES = [
   "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
@@ -619,6 +620,8 @@ export default function Leaves() {
 
   return (
     <div className="space-y-4 md:space-y-6 animate-fade-in" data-testid="leaves-page">
+      {/* Comp-off expiry visibility for staff */}
+      {isEmployee && <CompOffValidity />}
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>

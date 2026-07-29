@@ -37,6 +37,37 @@ const EMPLOYEE_CATEGORIES = [
 
 const APPOINTMENT_TYPES = ["Permanent", "Contract", "Adhoc", "Guest"];
 
+const num = (v) => parseFloat(v) || 0;
+const StatutoryPreview = ({ f }) => {
+  if ((f.salary_type || 'breakdown') === 'consolidated') return null;
+  const gb = num(f.basic_salary) + num(f.agp);
+  const pct = num(f.da_percentage);
+  const da = pct > 0 ? Math.round(gb * pct / 100 * 100) / 100 : num(f.da);
+  const hra = pct > 0 ? Math.round(gb * 0.10 * 100) / 100 : num(f.hra);
+  const cla = (f.category || '').toLowerCase().includes('non') ? 400 : 800;
+  const gross = gb + da + hra + cla + num(f.hod_allowance) + num(f.special_allowance) + num(f.other_allowance);
+  const pf = f.pf_applicable === false ? 0 : Math.floor(Math.min(gb + da, 15000) * 0.12 + 0.5);
+  let pt = 0;
+  const g = (f.gender || 'male').toLowerCase();
+  if (f.is_handicapped === true || f.is_senior_citizen === true || f.pt_applicable === false) pt = 0;
+  else if (g === 'female') pt = gross > 25000 ? 200 : 0;
+  else pt = gross > 10000 ? 200 : (gross >= 7501 ? 175 : 0);
+  const esic = num(f.esic) > 0 ? num(f.esic) : (f.esic_applicable === true && gross <= 21000 ? Math.ceil(gross * 0.0075) : 0);
+  const rows = [['DA', da], ['HRA', hra], ['CLA (fixed)', cla], ['GROSS', gross], ['PF (12%)', pf], ['Prof. Tax', pt], ['ESIC', esic]];
+  return (
+    <div className="rounded-md border border-indigo-200 bg-indigo-50/50 p-2.5" data-testid="statutory-preview">
+      <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-500 mb-1.5">Auto-Calculation Preview (live)</p>
+      <div className="flex flex-wrap gap-2">
+        {rows.map(([l, v]) => (
+          <div key={l} className={`px-2 py-1 rounded bg-white border text-xs ${l === 'GROSS' ? 'border-indigo-400 font-bold' : 'border-slate-200'}`}>
+            <span className="text-slate-500">{l}:</span> <span className="font-mono">₹{Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 export default function Employees() {
   const navigate = useNavigate();
   const { selectedEntity, entities } = useOutletContext() || {};
@@ -1215,6 +1246,7 @@ export default function Employees() {
                       <Input type="number" value={formData.other_deduction} onChange={(e) => setFormData({ ...formData, other_deduction: e.target.value })} data-testid="other-ded-input" />
                     </div>
                   </div>
+                  <StatutoryPreview f={formData} />
                   </>
                   )}
 
@@ -1769,6 +1801,7 @@ export default function Employees() {
                 <div><Label className="text-xs">TDS</Label><Input type="number" value={editingEmployee.tds ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, tds: parseFloat(e.target.value) || 0})} data-testid="edit-tds" /></div>
                 <div><Label className="text-xs">Other Deduction</Label><Input type="number" value={editingEmployee.other_deduction ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, other_deduction: parseFloat(e.target.value) || 0})} data-testid="edit-other-ded" /></div>
               </div>
+              <StatutoryPreview f={editingEmployee} />
 
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="outline" onClick={() => setEditDialogOpen(false)}>Cancel</Button>
