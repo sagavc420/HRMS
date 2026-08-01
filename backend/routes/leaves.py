@@ -1630,31 +1630,63 @@ async def comp_off_register(entity_id: Optional[str] = None,
     employees = await db.employees.find(
         q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1}).to_list(5000)
     emp_map = {e["employee_id"]: e for e in employees}
+    emp_ids = list(emp_map.keys())
     credits = await db.comp_off_credits.find(
-        {"employee_id": {"$in": list(emp_map.keys())}}, {"_id": 0}).sort("expires_at", 1).to_list(5000)
+        {"employee_id": {"$in": emp_ids}}, {"_id": 0}).sort("expires_at", 1).to_list(5000)
     balances = await db.leave_balances.find(
-        {"employee_id": {"$in": list(emp_map.keys())},
+        {"employee_id": {"$in": emp_ids},
          "leave_type": {"$regex": "compensatory", "$options": "i"}}, {"_id": 0}).to_list(5000)
     bal_map = {b["employee_id"]: b for b in balances}
+    taken_leaves = await db.leave_requests.find(
+        {"employee_id": {"$in": emp_ids}, "status": "approved",
+         "leave_type": {"$regex": "compensatory", "$options": "i"}},
+        {"_id": 0, "employee_id": 1, "days": 1, "paid_days": 1, "start_date": 1}).to_list(5000)
+    taken_map: dict = {}
+    for lv in taken_leaves:
+        d = lv.get("paid_days") if lv.get("paid_days") is not None else lv.get("days", 0)
+        taken_map[lv["employee_id"]] = taken_map.get(lv["employee_id"], 0) + float(d or 0)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    out = []
+
+    per_emp: dict = {}
     for c in credits:
-        e = emp_map.get(c["employee_id"], {})
+        eid = c["employee_id"]
         exp = c.get("expires_at", "")
         days_left = None
         try:
             days_left = (datetime.fromisoformat(exp) - datetime.fromisoformat(today)).days
         except ValueError:
             pass
-        bal = bal_map.get(c["employee_id"], {})
-        out.append({
-            **c,
-            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or c["employee_id"],
+        status = ("expired" if (c.get("expired") or (days_left is not None and days_left < 0))
+                  else ("expiring_soon" if days_left is not None and days_left <= 3 else "active"))
+        per_emp.setdefault(eid, []).append({
+            "credit_id": c.get("credit_id"), "worked_on": c.get("worked_on"),
+            "credited_on": c.get("credited_on"), "days": c.get("days", 0),
+            "expires_at": exp, "days_left": days_left, "status": status})
+
+    rows = []
+    involved = set(per_emp.keys()) | set(bal_map.keys()) | set(taken_map.keys())
+    for eid in involved:
+        e = emp_map.get(eid)
+        if not e:
+            continue
+        emp_credits = per_emp.get(eid, [])
+        bal = bal_map.get(eid, {})
+        total_credited = round(sum(float(c.get("days") or 0) for c in emp_credits), 1)
+        taken = round(taken_map.get(eid, 0), 1)
+        if not emp_credits and not taken and not (bal.get("balance") or 0) and not (bal.get("total") or 0):
+            continue
+        active_credited = round(sum(float(c.get("days") or 0) for c in emp_credits if c["status"] != "expired"), 1)
+        rows.append({
+            "employee_id": eid,
+            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or eid,
             "department": e.get("department"),
-            "current_balance": bal.get("balance", 0),
-            "days_left": days_left,
-            "status": "expired" if (c.get("expired") or (days_left is not None and days_left < 0))
-                      else ("expiring_soon" if days_left is not None and days_left <= 3 else "active"),
+            "credits": emp_credits,
+            "total_credited": total_credited,
+            "active_credited": active_credited,
+            "taken_days": taken,
+            "balance": bal.get("balance", 0),
+            "total": bal.get("total", 0),
         })
-    return out
+    rows.sort(key=lambda r: (r["employee_name"] or "").lower())
+    return rows
 

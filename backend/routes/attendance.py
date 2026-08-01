@@ -1064,3 +1064,56 @@ async def monthly_attendance_report(
             "department": emp.get("department"), "month": month,
             "rows": rows, "summary": summary}
 
+
+
+
+@router.get("/attendance/decided-approvals")
+async def get_decided_attendance_approvals(entity_id: Optional[str] = None,
+                                           current_user: dict = Depends(get_current_user)):
+    """History of HR-decided attendance approvals (late in / early out etc.)."""
+    if current_user.get("role") not in ATT_APPROVAL_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can view attendance approvals")
+    q = {"hr_decision": {"$exists": True}}
+    ent = entity_id or (current_user.get("entity_id") if current_user.get("role") != "super_admin" else None)
+    if ent:
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(ent)}
+    records = await db.attendance.find(q, {"_id": 0}).sort("hr_decision.decided_at", -1).to_list(300)
+    emp_ids = list({r.get("employee_id") for r in records if r.get("employee_id")})
+    emps = await db.employees.find({"employee_id": {"$in": emp_ids}},
+                                   {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1}).to_list(len(emp_ids) + 5)
+    emap = {e["employee_id"]: e for e in emps}
+    for r in records:
+        e = emap.get(r.get("employee_id"), {})
+        r["employee_name"] = f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or r.get("employee_id")
+        r["department"] = e.get("department", "")
+        r["flags"] = _flag_reasons(r)
+    return records
+
+
+@router.post("/attendance/{attendance_id}/revert-decision")
+async def revert_attendance_decision(attendance_id: str,
+                                     current_user: dict = Depends(get_current_user)):
+    """Undo an HR decision so the record goes back to Pending for re-deciding.
+    If the decision had deducted a leave, that leave is deleted and the balance restored."""
+    if current_user.get("role") not in ATT_APPROVAL_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can revert attendance decisions")
+    rec = await db.attendance.find_one({"attendance_id": attendance_id}, {"_id": 0})
+    if not rec or not rec.get("hr_decision"):
+        raise HTTPException(status_code=404, detail="No decided record found")
+    hd = rec["hr_decision"]
+    # Undo leave deduction if the reject created one
+    if hd.get("leave_id"):
+        lv = await db.leave_requests.find_one({"leave_id": hd["leave_id"]}, {"_id": 0})
+        if lv:
+            days = float(lv.get("days") or 0)
+            await db.leave_balances.update_one(
+                {"employee_id": lv["employee_id"], "leave_type": lv["leave_type"]},
+                {"$inc": {"used": -days, "balance": days}})
+            await db.leave_requests.delete_one({"leave_id": hd["leave_id"]})
+    await db.attendance.update_one(
+        {"attendance_id": attendance_id},
+        {"$set": {"status": "pending_approval", "requires_approval": True},
+         "$unset": {"hr_decision": ""}})
+    await log_audit(current_user, "revert", "attendance", attendance_id,
+                    f"Reverted HR decision on {rec.get('employee_id')} {rec.get('date')} — back to pending")
+    return {"message": "Decision reverted — record is back in Pending for re-deciding"}

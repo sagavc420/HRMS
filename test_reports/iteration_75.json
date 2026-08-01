@@ -1,0 +1,32 @@
+{
+  "summary": "Iter 75 — Verified three main features requested: (1) Monthly-Approval Recalculate endpoint + 409 payroll guard, (2) per-staff Comp-Off Register, (3) Pending/Decided attendance approvals toggle with Re-decide revert cycle. Backend: 7/7 pytest cases pass (test_iter75_new_features.py). 409 payroll guard returns 'payroll already generated' when recalculating 2026-07 for entity_a1b1dc51. Full decide→decided-list→revert cycle deducts and restores Compensatory Off balance (1.0→0.0→1.0). Employee role gets 403 on both /recalculate and /decided-approvals. Comp-off register /api/comp-off/register returns per-staff rows: EMPE294D70E balance=1.0, total=2.0, total_credited=2.0, taken_days=1.0, 2 credit entries with worked_on/expires_at/days_left/status. Frontend: Comp-Off Register tab shows T BD row with 'Worked 2026-07-12 (1d) → expires 2026-08-11' + 'Worked 2026-07-30 (1d) → expires 2026-08-29', Total Credited 2, Taken 1, Remaining 1/2, search filter works. Attendance → Approvals shows Pending (1) / Decided (0) toggle with data-testid=att-view-pending/att-view-decided; Decide dialog on att_pend_ui1 approves → moves to Decided (1); redecide-btn-att_pend_ui1 visible with correct confirm dialog. Monthly Approval tab renders Recalculate button (data-testid=ma-recalc-btn) next to Refresh. Regression: Leaves Approved tab loads, Leave Policy All Balances shows 74 rows, Attendance Monthly Report tab loads.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Attendance → Monthly Approval", "issues": ["When sidebar entity is 'All Institutes' (entityId empty), the Recalculate button (data-testid=ma-recalc-btn) is not disabled but clicking it silently no-ops (guard `if (!entityId) return;` at MonthlyAttendanceApproval.js:364). Recommend: disable the button when !entityId and show a tooltip like 'Pick an institute first', consistent with the existing 'No employees match the filters. Try changing the filter or pick an Institute/Branch.' message shown below. Backend 409 guard itself is verified working via pytest."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter75_new_features.py",
+    "/app/test_reports/pytest/iter75_results.xml"
+  ],
+  "action_items": [
+    "(Minor) Disable ma-recalc-btn when entityId is falsy (All Institutes) to match existing UX for other actions and give clear feedback."
+  ],
+  "critical_code_review_comments": [
+    "routes/monthly_approval.py: clamp present_days<=working_days in _build_snapshot correctly prevents 31.5 overflow; recalculate route ordering is before GET /monthly-approval so no route-shadowing.",
+    "MonthlyAttendanceApproval.js `recalc()` silently returns when !entityId — button should be disabled for clarity."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter75_new_features.py (new)"
+  ],
+  "success_rate": {"backend": "100% (7/7)", "frontend": "95% — all core flows verified; only minor UX gap on recalc button when no entity selected"},
+  "test_credentials": "Admin: sagar.chavan@sginstitute.in / admin123. Employee: test_emp_bd_8d06f5@example.com / emp123 (EMPE294D70E, entity_a1b1dc51).",
+  "seed_data_creation": "No new seed data. Used seeded att_pend_ui1, cok_seed_* comp-off credits, lv_co_taken1 approved leave, pay_1db057c1be July 2026 payroll. During UI flow att_pend_ui1 was decided (approved as present) and then reverted via backend /revert-decision endpoint to leave record in PENDING state as required. Final state verified: Compensatory Off balance 1/2 used 1, att_pend_ui1 status=pending_approval, payroll for 2026-07 intact.",
+  "should_call_test_agent_after_fix": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Radix Select options for the sidebar Entity picker have `x-excluded=\"true\"` on their <span> children, and the same institute name also appears inside the Executive Dashboard donut-chart legend on the initial dashboard load. `page.get_by_text('Sanjay Ghodawat Junior College').first` will resolve to that dashboard span (not the dropdown menu item), causing pointer-intercept failures. Use `page.locator('[role=\"option\"]').filter(has_text=\"Sanjay Ghodawat Junior College\")` after opening the picker to click the actual menu item. For decision dialogs, there are TWO 'Approve' controls in the modal — a radio label at top AND a footer submit — always target the LAST one with `.nth(count-1)`. window.confirm dialogs fire for Recalculate + Re-decide — register page.on('dialog', d => d.accept()) BEFORE clicking. If entity is 'All Institutes', recalc button is enabled but silently no-ops (see design_issues above).",
+  "rca_of_the_issue": "Backend clamp + recalculate + 409 payroll guard implementations correct. Per-staff comp-off register shape is correct. Decision→decided-list→revert cycle correctly reverses balance and re-marks record pending_approval."
+}

@@ -140,6 +140,8 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         emp_paid_holidays = int(ov["paid_holidays"]) if "paid_holidays" in ov else paid_holiday_count
 
         late_deduction = emp_late // ratio
+        # Present can never exceed the month's working days (guards bad overrides/legacy data)
+        emp_present = min(emp_present, float(emp_working or working_days))
         payable_days = max(0.0, round(emp_present + emp_leaves + emp_paid_holidays - late_deduction, 1))
 
         snapshot.append({
@@ -383,6 +385,40 @@ async def unlock_monthly_attendance(
         f"HR unlocked attendance approval for {entity_id} {month}",
     )
     return {"message": f"Monthly attendance unlocked for {month}. You may now edit attendance and re-approve."}
+
+
+@router.post("/attendance/monthly-approval/{entity_id}/{month}/recalculate")
+async def recalculate_monthly_attendance(
+    entity_id: str, month: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Rebuild the month's snapshot from LIVE attendance, CLEARING all manual overrides.
+    Fixes corrupted values (e.g. present days > days in month from duplicate records).
+    Blocked if payroll already exists — delete payroll first, then recalculate."""
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can recalculate monthly attendance")
+    payroll_count = await db.payroll.count_documents({"entity_id": entity_id, "month": month})
+    if payroll_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"{payroll_count} payroll record(s) already exist for {month}. "
+                    "Delete those payroll records first, then recalculate."))
+    existing = await db.monthly_attendance_approvals.find_one(
+        {"entity_id": entity_id, "month": month}, {"_id": 0})
+    holidays = await _get_holidays_set(entity_id, month)
+    default_wd = max(1, _calendar_days(month) - len(holidays))
+    wd = int((existing or {}).get("working_days") or default_wd)
+    snapshot = await _build_snapshot(entity_id, month, wd, overrides=None)
+    if existing:
+        await db.monthly_attendance_approvals.update_one(
+            {"entity_id": entity_id, "month": month},
+            {"$set": {"employees_snapshot": snapshot, "working_days": wd,
+                      "recalculated_by": current_user.get("user_id"),
+                      "recalculated_at": datetime.now(timezone.utc).isoformat()}})
+    await log_audit(current_user, "recalculate_monthly_attendance", "attendance", f"{entity_id}:{month}",
+                    f"Rebuilt {month} snapshot from live attendance, cleared manual overrides ({len(snapshot)} employees)")
+    return {"message": f"Snapshot for {month} rebuilt from live attendance — manual edits cleared.",
+            "employees": len(snapshot), "saved": bool(existing)}
 
 
 @router.get("/attendance/monthly-approval")

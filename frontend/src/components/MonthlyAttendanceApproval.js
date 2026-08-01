@@ -360,6 +360,24 @@ export function MonthlyAttendanceApproval({ entityId }) {
     }
   };
 
+  const recalc = async () => {
+    if (!entityId) return;
+    if (!window.confirm(`Rebuild ${month} from live attendance? This CLEARS all manual per-employee edits and fixes wrong values (e.g. present days > days in month).`)) return;
+    setActing(true);
+    try {
+      const res = await fetch(`${API_URL}/api/attendance/monthly-approval/${entityId}/${month}/recalculate`,
+        { method: 'POST', headers: headers(), credentials: 'include' });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Failed to recalculate');
+      toast.success(d.message);
+      refresh();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setActing(false);
+    }
+  };
+
   const saveLatePolicy = async () => {
     if (!entityId) return;
     try {
@@ -486,6 +504,13 @@ export function MonthlyAttendanceApproval({ entityId }) {
             <div className="space-y-1 flex items-end gap-2">
               <Button variant="outline" onClick={refresh} disabled={loading || acting} data-testid="ma-refresh-btn">
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Refresh'}
+              </Button>
+              <Button variant="outline" onClick={recalc}
+                disabled={loading || acting || (data?.payroll_already_generated || 0) > 0}
+                className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
+                title="Rebuild from live attendance — clears manual edits, fixes wrong present-day counts"
+                data-testid="ma-recalc-btn">
+                Recalculate
               </Button>
               {!locked ? (
                 <Button

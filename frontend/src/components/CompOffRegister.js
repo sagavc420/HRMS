@@ -17,17 +17,11 @@ const getHeaders = () => {
   return token ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } : {};
 };
 
-const STATUS_BADGE = {
-  active: <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200">Active</Badge>,
-  expiring_soon: <Badge className="bg-red-100 text-red-700 border-red-200">Expiring Soon</Badge>,
-  expired: <Badge className="bg-slate-200 text-slate-500 border-slate-300 line-through">Expired</Badge>,
-};
-
 export const CompOffRegister = ({ selectedEntity }) => {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [filter, setFilter] = useState('all');
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -42,35 +36,31 @@ export const CompOffRegister = ({ selectedEntity }) => {
   useEffect(() => { fetchRows(); }, [fetchRows]);
 
   const filtered = rows.filter(r => {
-    if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+    if (filter === 'with_balance' && !(r.balance > 0)) return false;
+    if (filter === 'expiring_soon' && !(r.credits || []).some(c => c.status === 'expiring_soon')) return false;
+    if (filter === 'expired' && !(r.credits || []).some(c => c.status === 'expired')) return false;
     const s = search.toLowerCase();
     return !s || (r.employee_name || '').toLowerCase().includes(s) || (r.employee_id || '').toLowerCase().includes(s);
   });
-
-  const counts = rows.reduce((m, r) => { m[r.status] = (m[r.status] || 0) + 1; return m; }, {});
 
   return (
     <div className="space-y-4" data-testid="comp-off-register">
       <div className="flex flex-col md:flex-row gap-3 md:items-center">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <Input placeholder="Search employee..." className="pl-10" value={search}
+          <Input placeholder="Search staff..." className="pl-10" value={search}
             onChange={e => setSearch(e.target.value)} data-testid="co-register-search" />
         </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full md:w-44" data-testid="co-register-status-filter"><SelectValue /></SelectTrigger>
+        <Select value={filter} onValueChange={setFilter}>
+          <SelectTrigger className="w-full md:w-48" data-testid="co-register-status-filter"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All statuses</SelectItem>
-            <SelectItem value="active">Active</SelectItem>
-            <SelectItem value="expiring_soon">Expiring Soon</SelectItem>
-            <SelectItem value="expired">Expired</SelectItem>
+            <SelectItem value="all">All staff</SelectItem>
+            <SelectItem value="with_balance">With balance</SelectItem>
+            <SelectItem value="expiring_soon">Has expiring soon</SelectItem>
+            <SelectItem value="expired">Has expired</SelectItem>
           </SelectContent>
         </Select>
-        <div className="flex gap-2 text-xs">
-          <Badge variant="outline" className="border-emerald-300 text-emerald-700">{counts.active || 0} active</Badge>
-          <Badge variant="outline" className="border-red-300 text-red-700">{counts.expiring_soon || 0} expiring</Badge>
-          <Badge variant="outline" className="border-slate-300 text-slate-500">{counts.expired || 0} expired</Badge>
-        </div>
+        <Badge variant="outline" className="border-slate-300">{filtered.length} staff</Badge>
       </div>
 
       {loading ? (
@@ -82,42 +72,56 @@ export const CompOffRegister = ({ selectedEntity }) => {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Employee</TableHead>
-                    <TableHead>Department</TableHead>
-                    <TableHead className="text-center">Worked On</TableHead>
-                    <TableHead className="text-center">Days</TableHead>
-                    <TableHead className="text-center">Credited On</TableHead>
-                    <TableHead className="text-center">Expires On</TableHead>
-                    <TableHead className="text-center">Days Left</TableHead>
-                    <TableHead className="text-center">Current Balance</TableHead>
-                    <TableHead>Status</TableHead>
+                    <TableHead>Staff Name</TableHead>
+                    <TableHead className="text-center">Comp-Offs Available<p className="text-[9px] font-normal text-slate-400">balance</p></TableHead>
+                    <TableHead>Worked Date → Expiry <p className="text-[9px] font-normal text-slate-400">each credit</p></TableHead>
+                    <TableHead className="text-center">Total Credited</TableHead>
+                    <TableHead className="text-center">Taken</TableHead>
+                    <TableHead className="text-center">Remaining Balance</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filtered.map(r => (
-                    <TableRow key={r.credit_id} data-testid={`co-register-row-${r.credit_id}`}
-                      className={r.status === 'expired' ? 'opacity-60' : r.status === 'expiring_soon' ? 'bg-red-50' : ''}>
-                      <TableCell>
+                    <TableRow key={r.employee_id} data-testid={`co-register-row-${r.employee_id}`}>
+                      <TableCell className="align-top">
                         <p className="text-sm font-medium">{r.employee_name}</p>
                         <code className="text-[10px] text-slate-400">{r.employee_id}</code>
+                        <p className="text-[10px] text-slate-400">{r.department || ''}</p>
                       </TableCell>
-                      <TableCell className="text-xs">{r.department || '—'}</TableCell>
-                      <TableCell className="text-center text-xs font-medium">{r.worked_on || '—'}</TableCell>
-                      <TableCell className="text-center text-xs">{r.days}</TableCell>
-                      <TableCell className="text-center text-xs text-slate-500">{r.credited_on}</TableCell>
-                      <TableCell className="text-center text-xs font-semibold">{r.expires_at}</TableCell>
-                      <TableCell className={`text-center text-xs font-semibold ${r.days_left != null && r.days_left <= 3 && r.status !== 'expired' ? 'text-red-600' : ''}`}>
-                        {r.status === 'expired' ? '—' : (r.days_left != null ? r.days_left : '—')}
+                      <TableCell className="text-center align-top">
+                        <span className={`text-lg font-bold ${r.balance > 0 ? 'text-emerald-600' : 'text-slate-300'}`}>{r.balance}</span>
                       </TableCell>
-                      <TableCell className="text-center text-xs">{r.current_balance}</TableCell>
-                      <TableCell>{STATUS_BADGE[r.status]}</TableCell>
+                      <TableCell className="align-top">
+                        {(r.credits || []).length === 0 ? (
+                          <span className="text-[11px] text-amber-600">No worked-date on record</span>
+                        ) : (
+                          <div className="space-y-1">
+                            {r.credits.map(c => (
+                              <div key={c.credit_id}
+                                className={`flex items-center gap-2 text-[11px] px-2 py-1 rounded ${c.status === 'expired' ? 'bg-slate-100 text-slate-400 line-through' : c.status === 'expiring_soon' ? 'bg-red-50' : 'bg-amber-50'}`}
+                                data-testid={`co-credit-${c.credit_id}`}>
+                                <span>Worked <strong>{c.worked_on || c.credited_on}</strong> ({c.days}d)</span>
+                                <span className={`font-semibold ml-auto ${c.status === 'expired' ? '' : c.status === 'expiring_soon' ? 'text-red-600' : 'text-amber-700'}`}>
+                                  {c.status === 'expired' ? 'Expired ' + c.expires_at : `→ expires ${c.expires_at}${c.days_left != null && c.days_left <= 5 ? ` (${c.days_left}d left)` : ''}`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-center align-top text-sm">{r.total_credited}</TableCell>
+                      <TableCell className="text-center align-top text-sm text-blue-700 font-medium">{r.taken_days}</TableCell>
+                      <TableCell className="text-center align-top">
+                        <span className="text-sm font-semibold text-emerald-700">{r.balance}</span>
+                        <span className="text-[10px] text-slate-400"> / {r.total}</span>
+                      </TableCell>
                     </TableRow>
                   ))}
                   {filtered.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={9} className="text-center py-10 text-slate-500 text-sm">
+                      <TableCell colSpan={6} className="text-center py-10 text-slate-500 text-sm">
                         <Clock3 className="w-6 h-6 mx-auto mb-2 text-slate-300" />
-                        No comp-off credits found
+                        No comp-off records found
                       </TableCell>
                     </TableRow>
                   )}
