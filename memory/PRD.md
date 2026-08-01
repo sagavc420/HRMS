@@ -776,6 +776,13 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - User asked how to delete/reset a specific leave type for one employee. Existing flow confirmed: Leave Policy → All Balances → tick employee → Delete → pick category. Gap found: deleting a Compensatory Off balance left `comp_off_credits` behind → stale expiry card. `POST /leaves/balances/bulk-delete` now also deletes comp_off_credits when leave_type is comp-off or all-types (both selected and ALL branches).
 - Tested via curl: delete Comp-Off only → balance doc gone, credits gone, Casual Leave untouched.
 
+### Iteration 77 (Jun 2026) — Comp-Off Register + Monthly Attendance Report + Salary Visibility
+- **Comp-Off Register** (`GET /api/comp-off/register`, LeavePolicy → new "Comp-Off Register" tab, `components/CompOffRegister.js`): HR/Admin see EVERY employee's comp-off credits — worked date, days, credited on, expires on, days left, current balance, status badge (active/expiring_soon≤3d/expired), search + status filter, entity-scoped.
+- **Monthly Attendance Report** (`GET /api/attendance/monthly-report?month=YYYY-MM&employee_id=&format=json|excel`, Attendance → new "Monthly Report" tab, `components/MonthlyAttendanceReport.js`): one row per calendar date with in/out/hours + reason when punch missed — "Late Come (X min late)" (vs geofence late_after w/ per-emp override), "Early Out (X min early)" (vs checkout_start), "Punch-Out missed", "On Leave (type — approved)", "Holiday", "Week Off" (Sunday), "Absent", "Upcoming" for future dates. Summary counts + openpyxl Excel download. Employee role force-scoped to self (selector hidden); HR/HOD pick anyone. Attendance tabCount now 10/5/3.
+- **Salary Visibility control** (`GET/POST /api/payroll/visibility`, Payroll → new "Visibility" tab for hr/admin/super_admin, `components/PayrollVisibility.js`): per-employee `payroll_visible` flag on employees collection, DEFAULT FALSE (hidden). Enforced in GET /payroll self-view branch (returns []), GET /payroll/history (empty + message), GET /me/payslip-summary (null). UI: per-row Switch + Show All / Hide All + search + visible/hidden counts. IMPORTANT: after deploy, staff see NO salary until HR toggles them ON.
+- Tested: testing_agent iteration_74 — backend 9/9, frontend 100% (all flows + role enforcement + Excel + regressions). Seeded test attendance for EMPE294D70E July 2026 kept (att_test_*, lv_test_mar1).
+- Minor backlog note from tester: force-password-change dialog re-opens on each route for employees; consider sessionStorage dismissed flag.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
