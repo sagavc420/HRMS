@@ -311,6 +311,16 @@ async def create_attendance(att_data: AttendanceCreate, current_user: dict = Dep
 
     att_dict = att.model_dump()
     att_dict["created_at"] = att_dict["created_at"].isoformat()
+    existing = await db.attendance.find_one(
+        {"employee_id": att_data.employee_id, "date": att_data.date}, {"_id": 0})
+    if existing:
+        # One record per employee per date — update instead of duplicating
+        update_fields = {k: v for k, v in att_dict.items()
+                         if k not in ("attendance_id", "created_at") and v is not None}
+        await db.attendance.update_one(
+            {"attendance_id": existing["attendance_id"]}, {"$set": update_fields})
+        rec = await db.attendance.find_one({"attendance_id": existing["attendance_id"]}, {"_id": 0})
+        return rec
     await db.attendance.insert_one(att_dict)
     att_dict.pop("_id", None)
     return att_dict
@@ -409,12 +419,12 @@ async def compute_employee_analytics(employee_id: str, month: str = None):
         {"_id": 0}
     ).to_list(500)
 
-    total_records = len(records)
-    present = sum(1 for r in records if r.get("status") == "present")
-    absent = sum(1 for r in records if r.get("status") == "absent")
-    half_day = sum(1 for r in records if r.get("status") == "half_day")
-    on_leave = sum(1 for r in records if r.get("status") == "on_leave")
-    late_count = sum(1 for r in records if r.get("late_mark"))
+    total_records = len({r.get("date") for r in records})
+    present = len({r.get("date") for r in records if r.get("status") == "present"})
+    absent = len({r.get("date") for r in records if r.get("status") == "absent"})
+    half_day = len({r.get("date") for r in records if r.get("status") == "half_day"})
+    on_leave = len({r.get("date") for r in records if r.get("status") == "on_leave"})
+    late_count = len({r.get("date") for r in records if r.get("late_mark")})
     geo_count = sum(1 for r in records if r.get("attendance_type") == "geo")
     biometric_count = sum(1 for r in records if r.get("attendance_type") == "biometric")
 

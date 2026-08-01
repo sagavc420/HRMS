@@ -113,17 +113,22 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         records = await db.attendance.find(
             {"employee_id": emp_id, "date": {"$gte": month_start, "$lte": month_end}},
             {"_id": 0},
-        ).to_list(40)
-        # Subtract days that fell on approved holidays — those count via paid_holiday_count, not as a real present day
-        # Half-day presents count as 0.5
-        present_days = 0.0
+        ).to_list(200)
+        # DEDUPE BY DATE — duplicate records for the same day must count ONCE
+        # (a full-day record wins over a half-day one). Prevents present > days-in-month.
+        per_date, late_dates, half_dates = {}, set(), set()
         for r in records:
-            if r.get("status") != "present" or r.get("date") in paid_holidays:
+            d = r.get("date")
+            if r.get("late_mark"):
+                late_dates.add(d)
+            if r.get("half_day"):
+                half_dates.add(d)
+            if r.get("status") != "present" or d in paid_holidays:
                 continue
-            present_days += 0.5 if r.get("half_day") else 1.0
-        present_days = round(present_days, 1)
-        half_days = sum(0.5 for r in records if r.get("half_day"))
-        late_marks = sum(1 for r in records if r.get("late_mark"))
+            per_date[d] = max(per_date.get(d, 0.0), 0.5 if r.get("half_day") else 1.0)
+        present_days = round(sum(per_date.values()), 1)
+        half_days = 0.5 * len(half_dates)
+        late_marks = len(late_dates)
         approved_leave_days = await _count_approved_leave_days(emp_id, month)
 
         # Per-employee override (HR edits applied last)

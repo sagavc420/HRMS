@@ -783,6 +783,11 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Tested: testing_agent iteration_74 — backend 9/9, frontend 100% (all flows + role enforcement + Excel + regressions). Seeded test attendance for EMPE294D70E July 2026 kept (att_test_*, lv_test_mar1).
 - Minor backlog note from tester: force-password-change dialog re-opens on each route for employees; consider sessionStorage dismissed flag.
 
+### Iteration 78 (Jun 2026) — Present-days 31.5 bug fix + Approved leaves tab
+- **Present days > days-in-month (user saw 31.5 for July)**: root cause = duplicate attendance records for the SAME date each counted toward present_days. Fixed with date-dedupe in: `monthly_approval.py _build_snapshot` (per_date max: full day beats half; late_marks/half_days now distinct dates; to_list 40→200), `payroll.py` comprehensive-report att_summary (distinct dates), `attendance.py` analytics (distinct dates). ALSO fixed the SOURCE: `POST /api/attendance` now updates the existing employee+date record instead of inserting a duplicate. No data migration needed — computations dedupe existing prod duplicates automatically.
+- **Approved leaves tab** (Leaves.js): new "Approved (N)" tab for non-employee roles — table of all approved leaves (employee, type, dates, days, paid/LOP split, reason) with **Edit** (opens existing Edit Leave Record dialog — HR can fix mistakenly applied/approved leaves, incl. setting status back to pending) and Delete (restores balance). testids: tab-approved-leaves, edit-approved-{id}, delete-approved-{id}.
+- Tested: curl (3 dup records on one date → present_days 4.0 not 6; POST /attendance on existing date updates, count stays 3) + screenshots (Approved tab row with 1.5 paid/0.5 LOP, Edit dialog opens). NOTE: GET /leaves?entity_id= does NOT include descendant entities (pre-existing behavior) — leaves show under their own institute in the picker.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

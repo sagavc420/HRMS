@@ -2031,12 +2031,12 @@ async def employee_comprehensive_report(
     attendance = await db.attendance.find(
         {"employee_id": employee_id, "date": {"$gte": month_start, "$lt": next_month_first}},
         {"_id": 0}
-    ).to_list(40)
+    ).to_list(200)
     att_summary = {
-        "working_days": len(attendance) if attendance else payroll.get("working_days", 26),
-        "present_days": sum(1 for a in attendance if a.get("status") == "present"),
-        "late_marks": sum(1 for a in attendance if a.get("late_mark")),
-        "half_days": sum(1 for a in attendance if a.get("status") == "half-day"),
+        "working_days": len({a.get("date") for a in attendance}) if attendance else payroll.get("working_days", 26),
+        "present_days": len({a.get("date") for a in attendance if a.get("status") == "present"}),
+        "late_marks": len({a.get("date") for a in attendance if a.get("late_mark")}),
+        "half_days": len({a.get("date") for a in attendance if a.get("status") == "half-day"}),
     }
 
     # Leave summary for the month
