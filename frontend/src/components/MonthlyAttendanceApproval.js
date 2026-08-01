@@ -506,9 +506,9 @@ export function MonthlyAttendanceApproval({ entityId }) {
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Refresh'}
               </Button>
               <Button variant="outline" onClick={recalc}
-                disabled={loading || acting || (data?.payroll_already_generated || 0) > 0}
+                disabled={loading || acting || !entityId || (data?.payroll_already_generated || 0) > 0}
                 className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
-                title="Rebuild from live attendance — clears manual edits, fixes wrong present-day counts"
+                title={!entityId ? 'Pick an institute first' : 'Rebuild from live attendance — clears manual edits, fixes wrong present-day counts'}
                 data-testid="ma-recalc-btn">
                 Recalculate
               </Button>
