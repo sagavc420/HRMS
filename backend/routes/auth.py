@@ -260,7 +260,7 @@ async def get_my_payslip_summary(current_user: dict = Depends(get_current_user))
     """Get current user's latest payslip summary"""
     email = current_user.get("email")
     emp = await db.employees.find_one({"email": email}, {"_id": 0})
-    if not emp:
+    if not emp or not emp.get("payroll_visible"):
         return None
     latest = await db.salary_slips.find(
         {"employee_id": emp["employee_id"]}, {"_id": 0}

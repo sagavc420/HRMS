@@ -904,3 +904,153 @@ async def decide_pending_attendance(attendance_id: str, request: Request,
     await log_audit(current_user, "reject", "attendance", attendance_id,
                     f"Rejected pending attendance ({rec.get('employee_id')} {rec.get('date')}) — deducted {days} day(s) {leave_type}. Reason: {reason or 'N/A'}")
     return {"message": f"Decision saved — {days} day(s) deducted from {leave_type} balance"}
+
+
+@router.get("/attendance/monthly-report")
+async def monthly_attendance_report(
+    month: str,
+    employee_id: Optional[str] = None,
+    format: str = "json",
+    current_user: dict = Depends(get_current_user),
+):
+    """Cumulative day-by-day attendance report for one employee for a month.
+    Each date shows in/out time, hours and a reason when a punch is missed
+    (On Leave, Late Come, Early Out, Missed Punch-Out, Holiday, Week Off, Absent)."""
+    import calendar as _cal
+    role = current_user.get("role", "employee")
+    is_priv = role in ("super_admin", "admin", "hr", "principal", "hod", "branch_admin", "dean")
+
+    try:
+        year, mon = int(month[:4]), int(month[5:7])
+        last_day = _cal.monthrange(year, mon)[1]
+    except (ValueError, IndexError):
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+
+    if not is_priv or not employee_id:
+        from helpers.lookup import find_employee_by_email
+        me = await find_employee_by_email(current_user.get("email"))
+        if not me:
+            raise HTTPException(status_code=404, detail="Employee profile not linked")
+        employee_id = me["employee_id"]
+
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    m_start, m_end = f"{month}-01", f"{month}-{last_day:02d}"
+    att_docs = await db.attendance.find(
+        {"employee_id": employee_id, "date": {"$gte": m_start, "$lte": m_end}}, {"_id": 0}).to_list(100)
+    att = {}
+    for r in att_docs:
+        att[r["date"]] = r
+    leaves = await db.leave_requests.find(
+        {"employee_id": employee_id, "status": "approved",
+         "start_date": {"$lte": m_end}, "end_date": {"$gte": m_start}}, {"_id": 0}).to_list(100)
+    holidays = {h.get("date"): h for h in await db.holidays.find(
+        {"date": {"$gte": m_start, "$lte": m_end}}, {"_id": 0}).to_list(50)}
+
+    gf = await db.geofence_configs.find_one({"entity_id": emp.get("entity_id")}, {"_id": 0}) or {}
+    late_after = emp.get("late_check_in_after") or gf.get("late_mark_after", "09:15")
+    checkout_start = gf.get("checkout_start", "16:00")
+    today_str = now_ist().strftime("%Y-%m-%d")
+
+    def leave_for(d):
+        for lv in leaves:
+            if lv.get("start_date", "") <= d <= lv.get("end_date", ""):
+                return lv
+        return None
+
+    rows, summary = [], {"present": 0, "late": 0, "early_out": 0, "missed_out": 0,
+                         "on_leave": 0, "absent": 0, "week_off": 0, "holiday": 0, "half_day": 0}
+    for day in range(1, last_day + 1):
+        d = f"{month}-{day:02d}"
+        weekday = _cal.day_name[_cal.weekday(year, mon, day)]
+        row = {"date": d, "day": weekday, "check_in": None, "check_out": None,
+               "work_hours": None, "status": "", "reason": ""}
+        if d > today_str:
+            row["status"] = "Upcoming"
+            rows.append(row)
+            continue
+        rec = att.get(d)
+        if rec:
+            row["check_in"] = (rec.get("check_in") or "")[:5] or None
+            row["check_out"] = (rec.get("check_out") or "")[:5] or None
+            row["work_hours"] = rec.get("work_hours")
+            reasons = []
+            st = (rec.get("status") or "present").replace("_", " ").title()
+            if "half" in st.lower():
+                summary["half_day"] += 1
+            else:
+                summary["present"] += 1
+            if row["check_in"] and row["check_in"] > late_after:
+                mins = _hm_to_minutes(row["check_in"]) - _hm_to_minutes(late_after)
+                reasons.append(f"Late Come ({mins} min late)")
+                summary["late"] += 1
+            if not row["check_in"]:
+                reasons.append("In-time missed")
+            if not row["check_out"]:
+                reasons.append("Punch-Out missed")
+                summary["missed_out"] += 1
+            elif row["check_out"] < checkout_start:
+                mins = _hm_to_minutes(checkout_start) - _hm_to_minutes(row["check_out"])
+                reasons.append(f"Early Out ({mins} min early)")
+                summary["early_out"] += 1
+            row["status"] = st
+            row["reason"] = "; ".join(reasons)
+        else:
+            lv = leave_for(d)
+            if lv:
+                row["status"] = "On Leave"
+                extra = " (Half Day)" if float(lv.get("days") or 1) == 0.5 else ""
+                row["reason"] = f"{lv.get('leave_type', 'Leave')}{extra} — approved"
+                summary["on_leave"] += 1
+            elif d in holidays:
+                row["status"] = "Holiday"
+                row["reason"] = holidays[d].get("name", "Holiday")
+                summary["holiday"] += 1
+            elif weekday == "Sunday":
+                row["status"] = "Week Off"
+                summary["week_off"] += 1
+            else:
+                row["status"] = "Absent"
+                row["reason"] = "No check-in & not on approved leave"
+                summary["absent"] += 1
+        rows.append(row)
+
+    emp_name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip()
+    if format == "excel":
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+        import io
+        wb = Workbook()
+        ws = wb.active
+        ws.title = f"Attendance {month}"
+        ws.append([f"Monthly Attendance Report — {emp_name} ({employee_id}) — {month}"])
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=7)
+        ws["A1"].font = Font(bold=True, size=12)
+        headers = ["Date", "Day", "In Time", "Out Time", "Hours", "Status", "Reason / Remarks"]
+        ws.append(headers)
+        for c in ws[2]:
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor="FDE68A")
+        for r in rows:
+            ws.append([r["date"], r["day"], r["check_in"] or "—", r["check_out"] or "—",
+                       r["work_hours"] if r["work_hours"] is not None else "—", r["status"], r["reason"]])
+        ws.append([])
+        ws.append(["Summary", f"Present: {summary['present']}", f"Half Day: {summary['half_day']}",
+                   f"Late: {summary['late']}", f"Early Out: {summary['early_out']}",
+                   f"On Leave: {summary['on_leave']}", f"Absent: {summary['absent']}"])
+        for col, w in zip("ABCDEFG", [12, 11, 9, 9, 8, 14, 44]):
+            ws.column_dimensions[col].width = w
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(
+            buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=attendance_{employee_id}_{month}.xlsx"})
+
+    return {"employee_id": employee_id, "employee_name": emp_name,
+            "department": emp.get("department"), "month": month,
+            "rows": rows, "summary": summary}
+

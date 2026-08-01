@@ -1,0 +1,30 @@
+{
+  "summary": "Iter 74 — Comprehensive testing of three NEW features: (1) Comp-Off Register tab in Leave Policy, (2) Monthly Attendance Report tab in Attendance, (3) Payroll Visibility control. Backend: 9/9 pytest tests pass (test_iter74_new_features.py) covering role enforcement, seeded reason strings, Excel format, self-scope forcing, and payroll visibility ON/OFF short-circuit behavior. Frontend: Admin can view Comp-Off Register (3 rows with active/expired badges + search + status filter), Monthly Report for T BD (EMPE294D70E) 2026-07 shows exact expected summary (Present:4 Late:1 Early Out:1 Missed Punch-Out:1 On Leave:1 Absent:22 Week Off:4) with all reason phrases ('Late Come (30 min late)', 'Early Out (90 min early)', 'Punch-Out missed', 'Casual Leave — approved'), Excel download triggers with filename attendance_EMPE294D70E_2026-07.xlsx. Payroll Visibility tab shows show-all/hide-all buttons and per-employee switches (toggle unchecked→checked→restored). Employee login (test_emp_bd_8d06f5): Attendance shows 3 tabs incl. Monthly Report WITHOUT employee selector, loads own 31-row report. Payroll page shows 4 tabs, NO Visibility tab. Regression: Leave Policy 5 tabs incl. All Balances + Recalculate button intact. Cleanup verified: all 74 employees payroll_visible=false at end.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Employee login (force password change dialog)", "issues": ["The Change Password dialog re-opens on every page navigation, and clicking the X button visually closes it but re-mounts after next page load, which briefly blocks click-through until React settles. Only a QA-automation nuisance — real users would either change password or the dialog stays sticky per session. Consider persisting a 'dismissed' flag on sessionStorage so it only appears once per session."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter74_new_features.py",
+    "/app/test_reports/pytest/iter74_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "MonthlyAttendanceReport component fetches /api/employees filtered by entityId prop — so admin QA must switch the sidebar entity picker to the correct institute before the employee appears in the selector. This is expected multi-entity behavior, not a bug, but worth noting because if HR looks at 'All Entities' aggregation, they may miss cross-entity employees. Consider surfacing entity name in the employee-select options (already partially shown as department) to reduce confusion.",
+    "Payroll visibility enforcement is correctly short-circuited in get_payroll_records, get_salary_history, and /me/payslip-summary. history/{employee_id} returns empty history + a friendly 'not released' style message when hidden, and after admin sets visible=true the message is dropped — verified via automated test."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter74_new_features.py (new)"
+  ],
+  "success_rate": {"backend": "100% (9/9)", "frontend": "100% on all tested flows (comp-off register, monthly report with Excel, payroll visibility toggle, employee self-scope, no-visibility for employee, leave-policy regression)"},
+  "test_credentials": "Admin: sagar.chavan@sginstitute.in / admin123. Employee: test_emp_bd_8d06f5@example.com / emp123 (linked EMPE294D70E, entity_a1b1dc51 = Sanjay Ghodawat Junior College).",
+  "seed_data_creation": "No new seed data created. Used the seeded 2026-07-06..09 attendance and lv_test_mar1 leave. Payroll visibility temporarily toggled ON for EMPE294D70E during enforcement test and restored to OFF before finish. Verified final state: 0/74 employees visible.",
+  "should_call_test_agent_after_fix": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "To open the Radix Select in Playwright inside MonthlyAttendanceReport, remember the employees list is entity-scoped: switch the sidebar entity picker to 'Sanjay Ghodawat Junior College' (entity_a1b1dc51) first, then a normal .click() on [data-testid='mar-employee-select'] opens the portal correctly. If you open the select against an empty employee list, the portal still mounts but with 0 options and blocks subsequent clicks — always call page.keyboard.press('Escape') in that case. For employee login, the 'Change Your Password' dialog re-appears on every route; use `document.querySelectorAll('[role=\"dialog\"], [x-component=\"DialogOverlay\"]').forEach(el => el.remove())` to force-remove it before interacting with any tab.",
+  "rca_of_the_issue": "Not applicable — no defects found."
+}

@@ -33,6 +33,7 @@ import { FaceGeoCheckIn, FaceRegistrationPanel } from '../components/FaceAttenda
 import { ComprehensiveAttendanceReport } from '../components/ComprehensiveAttendanceReport';
 import { MonthlyAttendanceApproval } from '../components/MonthlyAttendanceApproval';
 import { AttendancePendingApprovals } from '../components/AttendancePendingApprovals';
+import { MonthlyAttendanceReport } from '../components/MonthlyAttendanceReport';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 /* ====================================================================
@@ -1560,7 +1561,7 @@ export default function Attendance() {
   // - employee: My Attendance + Report (2)
   // - HOD/Principal: My Attendance + Team + Analytics + Report (4)
   // - HR/Admin/SuperAdmin: My Attendance + Team + Analytics + Report + Monthly Approval + Biometric + Geo-Fence + Face = 8
-  const tabCount = isHR ? 9 : isHODOrAbove ? 4 : 2;
+  const tabCount = isHR ? 10 : isHODOrAbove ? 5 : 3;
 
   return (
     <div className="space-y-6 animate-fade-in" data-testid="attendance-page">
@@ -1595,6 +1596,11 @@ export default function Attendance() {
             <Download className="w-4 h-4" />
             <span className="hidden sm:inline">Report</span>
             <span className="sm:hidden">Report</span>
+          </TabsTrigger>
+          <TabsTrigger value="monthly-report" data-testid="tab-monthly-report" className="flex items-center gap-1.5">
+            <Timer className="w-4 h-4" />
+            <span className="hidden sm:inline">Monthly Report</span>
+            <span className="sm:hidden">Monthly</span>
           </TabsTrigger>
           {isHR && (
             <>
@@ -1646,6 +1652,10 @@ export default function Attendance() {
 
         <TabsContent value="report" className="mt-6">
           <ComprehensiveAttendanceReport entityId={entityId} currentUser={user} />
+        </TabsContent>
+
+        <TabsContent value="monthly-report" className="mt-6">
+          <MonthlyAttendanceReport entityId={entityId} currentUser={user} />
         </TabsContent>
 
         {isHR && (

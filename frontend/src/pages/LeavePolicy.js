@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { RecalculateBalancesDialog } from '../components/RecalculateBalances';
+import { CompOffRegister } from '../components/CompOffRegister';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 const getHeaders = () => {
@@ -1085,6 +1086,9 @@ export default function LeavePolicy() {
               <TabsTrigger value="balances" data-testid="tab-balances">
                 <FileText className="w-3.5 h-3.5 mr-1.5" />All Balances
               </TabsTrigger>
+              <TabsTrigger value="comp-off" data-testid="tab-comp-off-register">
+                <Clock className="w-3.5 h-3.5 mr-1.5" />Comp-Off Register
+              </TabsTrigger>
             </>
           )}
           <TabsTrigger value="logs" data-testid="tab-logs">
@@ -1100,6 +1104,9 @@ export default function LeavePolicy() {
         </TabsContent>
         <TabsContent value="balances">
           <AllBalancesTab selectedEntity={selectedEntity} />
+        </TabsContent>
+        <TabsContent value="comp-off">
+          <CompOffRegister selectedEntity={selectedEntity} />
         </TabsContent>
         <TabsContent value="logs">
           <ChangeLogTab selectedEntity={selectedEntity} isSuperAdmin={isSuperAdmin} />

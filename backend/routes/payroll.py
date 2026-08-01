@@ -529,6 +529,8 @@ async def get_payroll_records(
         # These roles can only see their own payroll
         emp = await find_employee_by_email(current_user.get("email"))
         if emp:
+            if not emp.get("payroll_visible"):
+                return []
             query["employee_id"] = emp["employee_id"]
         else:
             return []
@@ -1028,6 +1030,9 @@ async def get_salary_history(employee_id: str, current_user: dict = Depends(get_
         emp = await find_employee_by_email(current_user.get("email"))
         if not emp or emp["employee_id"] != employee_id:
             raise HTTPException(status_code=403, detail="Access denied")
+        if not emp.get("payroll_visible"):
+            return {"employee_id": employee_id, "history": [], "yearly_totals": {},
+                    "message": "Salary not released yet by HR"}
     elif user_role not in ["hr", "admin", "super_admin", "finance"]:
         raise HTTPException(status_code=403, detail="Access denied")
     
@@ -2203,3 +2208,49 @@ async def set_payroll_sheet_lock(request: Request,
         upsert=True)
     return {"message": f"Payroll sheet {'LOCKED' if action == 'lock' else 'unlocked'} for {month}",
             "locked": action == "lock"}
+
+
+@router.get("/payroll/visibility")
+async def get_payroll_visibility(entity_id: Optional[str] = None,
+                                 current_user: dict = Depends(get_current_user)):
+    """HR/Admin: list employees with their salary-visibility flag."""
+    role = current_user.get("role")
+    if role not in ["hr", "admin", "super_admin", "branch_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    q: dict = {"is_active": {"$ne": False}}
+    scope_entity = entity_id
+    if role != "super_admin" and current_user.get("entity_id"):
+        scope_entity = entity_id or current_user["entity_id"]
+    if scope_entity:
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(scope_entity)}
+    employees = await db.employees.find(
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+            "department": 1, "designation": 1, "payroll_visible": 1, "display_order": 1}).to_list(5000)
+    employees.sort(key=lambda e: (
+        e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
+        (e.get("first_name") or "").lower()))
+    return [{"employee_id": e["employee_id"],
+             "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip(),
+             "department": e.get("department"), "designation": e.get("designation"),
+             "payroll_visible": bool(e.get("payroll_visible"))} for e in employees]
+
+
+@router.post("/payroll/visibility")
+async def set_payroll_visibility(body: dict, current_user: dict = Depends(get_current_user)):
+    """HR/Admin: release (show) or hide salary in employee logins.
+    Body: {"employee_ids": [...], "visible": true/false}"""
+    role = current_user.get("role")
+    if role not in ["hr", "admin", "super_admin", "branch_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    employee_ids = body.get("employee_ids") or []
+    visible = bool(body.get("visible"))
+    if not employee_ids:
+        raise HTTPException(status_code=400, detail="employee_ids is required")
+    r = await db.employees.update_many(
+        {"employee_id": {"$in": employee_ids}}, {"$set": {"payroll_visible": visible}})
+    await log_audit(current_user, "update", "payroll_visibility", "bulk",
+                    f"Salary {'RELEASED (visible)' if visible else 'HIDDEN'} in employee login for {r.modified_count}/{len(employee_ids)} employees")
+    return {"updated": r.modified_count, "visible": visible,
+            "message": f"Salary now {'visible' if visible else 'hidden'} for {r.modified_count} employee(s)"}
+

@@ -31,6 +31,7 @@ import {
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
 import { PayrollReviewSheet } from '../components/PayrollReviewSheet';
+import { PayrollVisibility } from '../components/PayrollVisibility';
 const formatCurrency = (amount) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount || 0);
 
@@ -1540,6 +1541,11 @@ export default function Payroll() {
               <BarChart3 className="w-3.5 h-3.5 mr-1.5" />Dashboard
             </TabsTrigger>
           )}
+          {canGeneratePayroll && (
+            <TabsTrigger value="visibility" data-testid="tab-visibility">
+              <Eye className="w-3.5 h-3.5 mr-1.5" />Visibility
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="records">
@@ -1572,6 +1578,12 @@ export default function Payroll() {
         {isAdmin && (
           <TabsContent value="dashboard">
             <PayrollDashboardTab selectedEntity={selectedEntity} entities={entities} />
+          </TabsContent>
+        )}
+
+        {canGeneratePayroll && (
+          <TabsContent value="visibility">
+            <PayrollVisibility selectedEntity={selectedEntity} />
           </TabsContent>
         )}
       </Tabs>

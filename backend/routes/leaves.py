@@ -1611,3 +1611,50 @@ async def get_comp_off_credits(employee_id: Optional[str] = None,
         q = {"employee_id": {"$in": list(emp_ids)}}
     credits = await db.comp_off_credits.find(q, {"_id": 0}).sort("credited_on", -1).to_list(50)
     return credits
+
+
+@router.get("/comp-off/register")
+async def comp_off_register(entity_id: Optional[str] = None,
+                            current_user: dict = Depends(get_current_user)):
+    """HR/Admin: every employee's comp-off credits with worked & expiry dates."""
+    role = current_user.get("role")
+    if role not in ["hr", "admin", "super_admin", "branch_admin", "principal", "dean"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    q: dict = {"is_active": {"$ne": False}}
+    scope_entity = entity_id
+    if role != "super_admin" and current_user.get("entity_id"):
+        scope_entity = entity_id or current_user["entity_id"]
+    if scope_entity:
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(scope_entity)}
+    employees = await db.employees.find(
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1}).to_list(5000)
+    emp_map = {e["employee_id"]: e for e in employees}
+    credits = await db.comp_off_credits.find(
+        {"employee_id": {"$in": list(emp_map.keys())}}, {"_id": 0}).sort("expires_at", 1).to_list(5000)
+    balances = await db.leave_balances.find(
+        {"employee_id": {"$in": list(emp_map.keys())},
+         "leave_type": {"$regex": "compensatory", "$options": "i"}}, {"_id": 0}).to_list(5000)
+    bal_map = {b["employee_id"]: b for b in balances}
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    out = []
+    for c in credits:
+        e = emp_map.get(c["employee_id"], {})
+        exp = c.get("expires_at", "")
+        days_left = None
+        try:
+            days_left = (datetime.fromisoformat(exp) - datetime.fromisoformat(today)).days
+        except ValueError:
+            pass
+        bal = bal_map.get(c["employee_id"], {})
+        out.append({
+            **c,
+            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or c["employee_id"],
+            "department": e.get("department"),
+            "current_balance": bal.get("balance", 0),
+            "days_left": days_left,
+            "status": "expired" if (c.get("expired") or (days_left is not None and days_left < 0))
+                      else ("expiring_soon" if days_left is not None and days_left <= 3 else "active"),
+        })
+    return out
+
