@@ -1006,6 +1006,12 @@ async def monthly_attendance_report(
                 reasons.append(f"Early Out ({mins} min early)")
                 summary["early_out"] += 1
             row["status"] = st
+            lv_same_day = leave_for(d)
+            if lv_same_day:
+                half = float(lv_same_day.get("days") or 1) == 0.5 or lv_same_day.get("half_day")
+                reasons.append(f"{lv_same_day.get('leave_type', 'Leave')}{' (Half Day)' if half else ''} approved this day — counts {'0.5 worked + 0.5 leave' if half else 'as leave'}")
+                if half:
+                    row["status"] = "Present + Half Day Leave"
             row["reason"] = "; ".join(reasons)
         else:
             lv = leave_for(d)

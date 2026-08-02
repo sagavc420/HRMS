@@ -795,6 +795,13 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Tested: testing_agent iteration_75 — backend 7/7 pytest, frontend 95% (all flows verified; the one minor UX gap — recalc button enabled with All Institutes — fixed post-test by disabling when !entityId).
 - Playwright notes for future agents: entity picker options need `[role="option"]` filter; decision modal has 2 'Approve' controls (target last); window.confirm used on Recalculate/Re-decide.
 
+### Iteration 80 (Jun 2026) — Same-day present + half-day-leave double count (the REAL 31.5 cause)
+- User clarified: 30/07 Sagar reported 12:55, applied+approved HALF-DAY leave; the day counted 1.0 present AND 0.5 leave = 1.5 → 31.5 payable.
+- Fix: new `_leave_fraction_by_date()` in monthly_approval.py — per-date approved PAID-leave fraction (0.5 half/1.0 full); in `_build_snapshot` the attendance contribution per date is capped at `1.0 − leave_fraction` (worked half + half-day leave = exactly 1.0; full leave + present record = leave only). Applies to preview/approve/recalculate.
+- Monthly report (attendance.py): a day with both now shows status "Present + Half Day Leave" + reason "counts 0.5 worked + 0.5 leave".
+- Tested: curl reproduction (present record 12:55 + approved 0.5 CL on 07-30 → present 4.5 not 5.0, day totals 1.0) + pytest iter75 suite 7/7 passed. PRODUCTION: after deploy, use Monthly Approval → Recalculate (delete July payroll first if generated) — Sagar becomes correct.
+- Test data retained on EMPE294D70E: attendance 2026-07-06..09,13(pending),14(pending),30 + leaves lv_test_mar1 (CL 07-10), lv_co_taken1 (CO 07-15), lv_hd_0730 (0.5 CL 07-30), comp-off credits cok_seed_*.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

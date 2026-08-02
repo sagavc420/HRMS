@@ -21,7 +21,7 @@ from database import db
 from auth import get_current_user
 from helpers.audit import log_audit
 from models import MonthlyAttendanceApproval
-from routes.payroll import _count_approved_leave_days  # noqa: E402
+from routes.payroll import _count_approved_leave_days, PAID_LEAVE_TYPES  # noqa: E402
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -72,6 +72,32 @@ async def _get_holidays_set(entity_id: str, month: str) -> set:
         {"_id": 0, "date": 1},
     ).to_list(60)
     return {r["date"] for r in rows}
+
+
+async def _leave_fraction_by_date(emp_id: str, month_start: str, month_end: str) -> dict:
+    """Per-date approved PAID leave fraction (0.5 for half-day, 1.0 full).
+    Used to cap the attendance contribution so present + leave on the SAME
+    date never exceeds 1.0 (e.g. worked half day + approved half-day leave = 1.0)."""
+    from datetime import date as _date, timedelta as _td
+    leaves = await db.leave_requests.find({
+        "employee_id": emp_id, "status": "approved",
+        "start_date": {"$lte": month_end}, "end_date": {"$gte": month_start},
+    }, {"_id": 0, "leave_type": 1, "start_date": 1, "end_date": 1, "days": 1, "half_day": 1}).to_list(200)
+    frac: dict = {}
+    for lv in leaves:
+        if lv.get("leave_type") not in PAID_LEAVE_TYPES:
+            continue
+        f = 0.5 if (lv.get("half_day") or float(lv.get("days") or 1) == 0.5) else 1.0
+        try:
+            cur = _date.fromisoformat(max(lv["start_date"], month_start))
+            end = _date.fromisoformat(min(lv["end_date"], month_end))
+            while cur <= end:
+                ds = cur.isoformat()
+                frac[ds] = min(1.0, frac.get(ds, 0.0) + f)
+                cur += _td(days=1)
+        except (ValueError, KeyError):
+            pass
+    return frac
 
 
 async def _build_snapshot(entity_id: str, month: str, working_days: int, overrides: dict = None):
@@ -126,6 +152,11 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             if r.get("status") != "present" or d in paid_holidays:
                 continue
             per_date[d] = max(per_date.get(d, 0.0), 0.5 if r.get("half_day") else 1.0)
+        # A date can total at most 1.0 across attendance + approved leave:
+        # worked half day + approved half-day leave = 0.5 present + 0.5 leave.
+        leave_frac = await _leave_fraction_by_date(emp_id, month_start, month_end)
+        for d in list(per_date.keys()):
+            per_date[d] = min(per_date[d], max(0.0, 1.0 - leave_frac.get(d, 0.0)))
         present_days = round(sum(per_date.values()), 1)
         half_days = 0.5 * len(half_dates)
         late_marks = len(late_dates)
