@@ -90,6 +90,8 @@ async def list_salary_revisions(
     entity_id: Optional[str] = None,
     status: Optional[str] = None,
     employee_id: Optional[str] = None,
+    sort: Optional[str] = None,
+    format: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
 ):
     """List salary revisions. Finance/HR/Principal/Admin can view."""
@@ -118,6 +120,24 @@ async def list_salary_revisions(
         .sort("created_at", -1)
         .to_list(500)
     )
+    from helpers.excel import rows_to_xlsx, apply_sort
+    revisions = apply_sort(revisions, sort, date_key="created_at")
+    if format == "excel":
+        def change_text(r):
+            if r.get("salary_type") == "consolidated":
+                return f"{r.get('old_consolidated')} -> {r.get('new_consolidated')}"
+            return (f"Basic {r.get('old_basic')} -> {r.get('new_basic')} ({r.get('basic_pct', 0)}%); "
+                    f"AGP {r.get('old_agp')} -> {r.get('new_agp')} (+{r.get('agp_add', 0)})")
+        return rows_to_xlsx(
+            "Salary Revisions",
+            ["#", "Employee", "Emp ID", "Department", "Category", "Type", "Revision",
+             "Effective From", "Status", "Applied", "Proposed By", "Verified By", "Finalized By"],
+            [[i + 1, r.get("employee_name"), r.get("employee_id"), r.get("department"), r.get("category"),
+              r.get("salary_type"), change_text(r), r.get("effective_month"),
+              (r.get("status") or "").replace("_", " "), "Yes" if r.get("applied") else "No",
+              r.get("proposed_by_name", ""), r.get("verified_by_name", ""), r.get("finalized_by_name", "")]
+             for i, r in enumerate(revisions)],
+            "salary_revisions.xlsx")
     return revisions
 
 

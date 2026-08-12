@@ -813,6 +813,11 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Tested: testing_agent iteration_76 — backend 12/12 pytest, frontend 90% (all flows; one scoping issue found → FIXED post-test: GET /salary-revisions now uses descendant entity tree like /staff, verified via curl parent-scope query).
 - Old individual propose/approve endpoints kept for backward compat (unused by new UI).
 
+### Iteration 82 (Jun 2026) — Excel + sort on 3 reports, Department Sequence in Rearrange
+- **Excel download + sort dropdown** added to Leave Records (lr-sort/lr-excel-btn), Comp-Off Register (co-register-sort/co-register-excel-btn) and Salary Revisions list (rev-sort/rev-excel-btn). Backend: `helpers/excel.py` (rows_to_xlsx + apply_sort) with `format=excel&sort=` on /leaves/records-report, /comp-off/register, /salary-revisions. Sorts: name asc/desc, department (+date for leave records & revisions). Client sort mirrors via sortRows in lib/printReport.js (also exports downloadFile).
+- **Department Sequence** (Employees → Rearrange dialog): "Dept Sequence" toggle (dept-seq-toggle) opens a panel listing departments with up/down; "Apply Department Sequence" regroups reorderList by that order keeping in-dept relative order; then existing per-row fine-tuning + Save & Lock persists display_order → applies system-wide (lists, payroll sheets, reports). No backend change (reuses /employees/reorder).
+- Tested: curl (all 3 xlsx download & parse: 5/6/14 rows, headers correct) + screenshots (Leave Records with sort/Excel/data rows; dept-seq panel renders — dept list empty only when entity has no employees).
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

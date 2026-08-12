@@ -1,3 +1,28 @@
+export const downloadFile = async (url, filename, headers) => {
+  const res = await fetch(url, { headers, credentials: 'include' });
+  if (!res.ok) throw new Error('Download failed');
+  const blob = await res.blob();
+  const u = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = u;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(u);
+};
+
+export const sortRows = (rows, sort, dateKey) => {
+  const name = r => (r.employee_name || '').toLowerCase();
+  const dept = r => (r.department || '').toLowerCase();
+  switch (sort) {
+    case 'name_asc': return [...rows].sort((a, b) => name(a).localeCompare(name(b)));
+    case 'name_desc': return [...rows].sort((a, b) => name(b).localeCompare(name(a)));
+    case 'department': return [...rows].sort((a, b) => dept(a).localeCompare(dept(b)) || name(a).localeCompare(name(b)));
+    case 'date_desc': return dateKey ? [...rows].sort((a, b) => (b[dateKey] || '').localeCompare(a[dateKey] || '')) : rows;
+    case 'date_asc': return dateKey ? [...rows].sort((a, b) => (a[dateKey] || '').localeCompare(b[dateKey] || '')) : rows;
+    default: return rows;
+  }
+};
+
 export const printReport = (title, subtitle, headers, rows) => {
   const w = window.open('', '_blank', 'width=1000,height=700');
   if (!w) return;

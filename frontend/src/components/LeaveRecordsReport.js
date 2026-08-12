@@ -9,10 +9,10 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from './ui/select';
-import { Search, Printer, FileText, Trash2 } from 'lucide-react';
+import { Search, Printer, FileText, Trash2, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
-import { printReport } from '../lib/printReport';
+import { printReport, downloadFile, sortRows } from '../lib/printReport';
 
 const getHeaders = () => {
   const token = localStorage.getItem('hrms-token');
@@ -38,6 +38,7 @@ export const LeaveRecordsReport = ({ entityId, canEdit, onEdit, onDelete, refres
   const [leaveType, setLeaveType] = useState('all');
   const [month, setMonth] = useState('');
   const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('date_desc');
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -53,10 +54,22 @@ export const LeaveRecordsReport = ({ entityId, canEdit, onEdit, onDelete, refres
 
   useEffect(() => { fetchRows(); }, [fetchRows]);
 
-  const rows = (data.rows || []).filter(r => {
+  const rows = sortRows((data.rows || []).filter(r => {
     const s = search.toLowerCase();
     return !s || (r.employee_name || '').toLowerCase().includes(s) || (r.employee_id || '').toLowerCase().includes(s);
-  });
+  }), sort, 'start_date');
+
+  const buildParams = (extra = {}) => {
+    const params = new URLSearchParams({ status, department: dept, category, leave_type: leaveType, sort, ...extra });
+    if (entityId) params.append('entity_id', entityId);
+    if (month) params.append('month', month);
+    return params;
+  };
+
+  const handleExcel = async () => {
+    try { await downloadFile(`${API_URL}/api/leaves/records-report?${buildParams({ format: 'excel' })}`, 'leave_records.xlsx', getHeaders()); }
+    catch (e) { toast.error(e.message); }
+  };
 
   const handlePrint = () => {
     printReport(
@@ -107,11 +120,24 @@ export const LeaveRecordsReport = ({ entityId, canEdit, onEdit, onDelete, refres
           </SelectContent>
         </Select>
       </div>
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 flex-wrap">
         <Input type="month" className="w-44" value={month} onChange={e => setMonth(e.target.value)} data-testid="lr-month" />
         {month && <Button variant="ghost" size="sm" onClick={() => setMonth('')}>Clear month</Button>}
+        <Select value={sort} onValueChange={setSort}>
+          <SelectTrigger className="w-44" data-testid="lr-sort"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="date_desc">Date (newest first)</SelectItem>
+            <SelectItem value="date_asc">Date (oldest first)</SelectItem>
+            <SelectItem value="name_asc">Name (A–Z)</SelectItem>
+            <SelectItem value="name_desc">Name (Z–A)</SelectItem>
+            <SelectItem value="department">Department</SelectItem>
+          </SelectContent>
+        </Select>
         <Badge variant="outline" className="border-slate-300">{rows.length} record(s)</Badge>
-        <Button variant="outline" className="ml-auto" onClick={handlePrint} disabled={rows.length === 0} data-testid="lr-print-btn">
+        <Button variant="outline" className="ml-auto" onClick={handleExcel} disabled={rows.length === 0} data-testid="lr-excel-btn">
+          <Download className="w-4 h-4 mr-1.5" />Excel
+        </Button>
+        <Button variant="outline" onClick={handlePrint} disabled={rows.length === 0} data-testid="lr-print-btn">
           <Printer className="w-4 h-4 mr-1.5" />Print
         </Button>
       </div>

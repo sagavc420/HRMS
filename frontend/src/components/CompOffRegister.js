@@ -8,9 +8,11 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from './ui/select';
-import { Search, Clock3 } from 'lucide-react';
+import { Search, Clock3, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { downloadFile, sortRows } from '../lib/printReport';
+import { Button } from './ui/button';
 
 const getHeaders = () => {
   const token = localStorage.getItem('hrms-token');
@@ -22,6 +24,7 @@ export const CompOffRegister = ({ selectedEntity }) => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
+  const [sort, setSort] = useState('name_asc');
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -35,13 +38,21 @@ export const CompOffRegister = ({ selectedEntity }) => {
 
   useEffect(() => { fetchRows(); }, [fetchRows]);
 
-  const filtered = rows.filter(r => {
+  const filtered = sortRows(rows.filter(r => {
     if (filter === 'with_balance' && !(r.balance > 0)) return false;
     if (filter === 'expiring_soon' && !(r.credits || []).some(c => c.status === 'expiring_soon')) return false;
     if (filter === 'expired' && !(r.credits || []).some(c => c.status === 'expired')) return false;
     const s = search.toLowerCase();
     return !s || (r.employee_name || '').toLowerCase().includes(s) || (r.employee_id || '').toLowerCase().includes(s);
-  });
+  }), sort);
+
+  const handleExcel = async () => {
+    try {
+      const params = new URLSearchParams({ format: 'excel', sort });
+      if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
+      await downloadFile(`${API_URL}/api/comp-off/register?${params}`, 'comp_off_register.xlsx', getHeaders());
+    } catch (e) { toast.error(e.message); }
+  };
 
   return (
     <div className="space-y-4" data-testid="comp-off-register">
@@ -60,7 +71,18 @@ export const CompOffRegister = ({ selectedEntity }) => {
             <SelectItem value="expired">Has expired</SelectItem>
           </SelectContent>
         </Select>
+        <Select value={sort} onValueChange={setSort}>
+          <SelectTrigger className="w-full md:w-40" data-testid="co-register-sort"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="name_asc">Name (A–Z)</SelectItem>
+            <SelectItem value="name_desc">Name (Z–A)</SelectItem>
+            <SelectItem value="department">Department</SelectItem>
+          </SelectContent>
+        </Select>
         <Badge variant="outline" className="border-slate-300">{filtered.length} staff</Badge>
+        <Button variant="outline" onClick={handleExcel} disabled={filtered.length === 0} data-testid="co-register-excel-btn">
+          <Download className="w-4 h-4 mr-1.5" />Excel
+        </Button>
       </div>
 
       {loading ? (

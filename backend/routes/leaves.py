@@ -1615,6 +1615,8 @@ async def get_comp_off_credits(employee_id: Optional[str] = None,
 
 @router.get("/comp-off/register")
 async def comp_off_register(entity_id: Optional[str] = None,
+                            sort: Optional[str] = None,
+                            format: Optional[str] = None,
                             current_user: dict = Depends(get_current_user)):
     """HR/Admin: every employee's comp-off credits with worked & expiry dates."""
     role = current_user.get("role")
@@ -1688,6 +1690,17 @@ async def comp_off_register(entity_id: Optional[str] = None,
             "total": bal.get("total", 0),
         })
     rows.sort(key=lambda r: (r["employee_name"] or "").lower())
+    from helpers.excel import rows_to_xlsx, apply_sort
+    rows = apply_sort(rows, sort)
+    if format == "excel":
+        return rows_to_xlsx(
+            "Comp-Off Register",
+            ["#", "Staff Name", "Emp ID", "Department", "Available Balance",
+             "Worked Dates → Expiry", "Total Credited", "Taken", "Remaining / Total"],
+            [[i + 1, r["employee_name"], r["employee_id"], r["department"], r["balance"],
+              "; ".join(f"{c.get('worked_on') or c.get('credited_on')} ({c.get('days')}d) exp {c.get('expires_at')}{' EXPIRED' if c.get('status')=='expired' else ''}" for c in r["credits"]) or "No worked-date on record",
+              r["total_credited"], r["taken_days"], f"{r['balance']} / {r['total']}"] for i, r in enumerate(rows)],
+            "comp_off_register.xlsx")
     return rows
 
 
@@ -1700,6 +1713,8 @@ async def leave_records_report(
     category: Optional[str] = None,
     leave_type: Optional[str] = None,
     month: Optional[str] = None,
+    sort: Optional[str] = None,
+    format: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
 ):
     """Leave records report: employee, department, category, dates, reason, status."""
@@ -1749,5 +1764,14 @@ async def leave_records_report(
         })
     departments = sorted({r["department"] for r in rows if r["department"]})
     categories = sorted({r["category"] for r in rows if r["category"]})
+    from helpers.excel import rows_to_xlsx, apply_sort
+    rows = apply_sort(rows, sort, date_key="start_date")
+    if format == "excel":
+        return rows_to_xlsx(
+            "Leave Records Report",
+            ["#", "Employee", "Emp ID", "Department", "Category", "Leave Type", "From", "To", "Days", "Reason", "Status"],
+            [[i + 1, r["employee_name"], r["employee_id"], r["department"], r["category"], r["leave_type"],
+              r["start_date"], r["end_date"], r["days"], r["reason"], r["status"]] for i, r in enumerate(rows)],
+            "leave_records.xlsx")
     return {"rows": rows, "departments": departments, "categories": categories}
 

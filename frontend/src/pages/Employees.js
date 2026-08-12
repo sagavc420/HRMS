@@ -84,6 +84,8 @@ export default function Employees() {
   const [reorderList, setReorderList] = useState([]);
   const [reorderChecked, setReorderChecked] = useState({});
   const [movePos, setMovePos] = useState('');
+  const [deptSeq, setDeptSeq] = useState([]);
+  const [showDeptSeq, setShowDeptSeq] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [uploadResults, setUploadResults] = useState(null);
@@ -162,6 +164,8 @@ export default function Employees() {
 
   const openReorder = async () => {
     setReorderList([...employees]);
+    setDeptSeq([...new Set(employees.map(e => e.department).filter(Boolean))]);
+    setShowDeptSeq(false);
     setReorderChecked({});
     setMovePos('');
     setMoveDept('');
@@ -225,6 +229,29 @@ export default function Employees() {
     if (j < 0 || j >= next.length) return;
     [next[idx], next[j]] = [next[j], next[idx]];
     setReorderList(next);
+  };
+
+  const moveDeptSeq = (idx, dir) => {
+    const next = [...deptSeq];
+    const j = idx + dir;
+    if (j < 0 || j >= next.length) return;
+    [next[idx], next[j]] = [next[j], next[idx]];
+    setDeptSeq(next);
+  };
+
+  const applyDeptSequence = () => {
+    const order = {};
+    deptSeq.forEach((d, i) => { order[d] = i; });
+    setReorderList(prev => {
+      const idxMap = new Map(prev.map((e, i) => [e.employee_id, i]));
+      return [...prev].sort((a, b) => {
+        const ao = order[a.department || ''] ?? 9999;
+        const bo = order[b.department || ''] ?? 9999;
+        if (ao !== bo) return ao - bo;
+        return idxMap.get(a.employee_id) - idxMap.get(b.employee_id);
+      });
+    });
+    toast.success('Staff regrouped by department sequence — fine-tune below, then Save');
   };
 
   const applyQuickSort = (mode) => {
@@ -1573,7 +1600,36 @@ export default function Employees() {
                 <SelectItem value="name">Name (A–Z)</SelectItem>
               </SelectContent>
             </Select>
+            <Button variant="outline" size="sm" className="h-8 flex-shrink-0"
+              onClick={() => setShowDeptSeq(v => !v)} data-testid="dept-seq-toggle">
+              Dept Sequence
+            </Button>
           </div>
+          {showDeptSeq && (
+            <div className="border border-blue-200 bg-blue-50/50 rounded-md p-2 space-y-1" data-testid="dept-seq-panel">
+              <p className="text-[11px] text-slate-600">Set the department order — staff will be grouped in this sequence (relative order inside each department is kept):</p>
+              <div className="max-h-40 overflow-y-auto divide-y bg-white rounded border">
+                {deptSeq.map((d, i) => (
+                  <div key={d} className="flex items-center gap-2 px-2 py-1 text-xs" data-testid={`dept-seq-row-${i}`}>
+                    <span className="w-5 text-slate-400 font-mono">{i + 1}.</span>
+                    <span className="flex-1 truncate font-medium">{d}</span>
+                    <Button variant="ghost" size="sm" className="h-6 w-6 p-0" disabled={i === 0}
+                      onClick={() => moveDeptSeq(i, -1)} data-testid={`dept-seq-up-${i}`}>
+                      <ArrowUp className="w-3 h-3" />
+                    </Button>
+                    <Button variant="ghost" size="sm" className="h-6 w-6 p-0" disabled={i === deptSeq.length - 1}
+                      onClick={() => moveDeptSeq(i, 1)} data-testid={`dept-seq-down-${i}`}>
+                      <ArrowDown className="w-3 h-3" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <Button size="sm" className="h-7 bg-blue-600 hover:bg-blue-700 text-white"
+                onClick={applyDeptSequence} data-testid="dept-seq-apply-btn">
+                Apply Department Sequence
+              </Button>
+            </div>
+          )}
           {(() => {
             const selCount = reorderList.filter(e => reorderChecked[e.employee_id]).length;
             return (

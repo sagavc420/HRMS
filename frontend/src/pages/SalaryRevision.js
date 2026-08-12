@@ -14,11 +14,11 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import {
-  TrendingUp, Search, Loader2, Printer, CheckCircle, Lock, Trash2, Send
+  TrendingUp, Search, Loader2, Printer, CheckCircle, Lock, Trash2, Send, Download
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
-import { printReport } from '../lib/printReport';
+import { printReport, downloadFile, sortRows } from '../lib/printReport';
 
 const fmt = (n) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(n || 0);
 const h = () => {
@@ -312,6 +312,7 @@ function RevisionsTab({ selectedEntity, refreshKey, onChanged }) {
   const [acting, setActing] = useState(false);
   const [status, setStatus] = useState('all');
   const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('date_desc');
   const [selected, setSelected] = useState({});
 
   const fetchRows = useCallback(async () => {
@@ -328,11 +329,20 @@ function RevisionsTab({ selectedEntity, refreshKey, onChanged }) {
 
   useEffect(() => { fetchRows(); setSelected({}); }, [fetchRows]);
 
-  const filtered = rows.filter(r => {
+  const filtered = sortRows(rows.filter(r => {
     const q = search.toLowerCase();
     return !q || (r.employee_name || '').toLowerCase().includes(q) || (r.employee_id || '').toLowerCase().includes(q);
-  });
+  }), sort, 'created_at');
   const selIds = filtered.filter(r => selected[r.revision_id]).map(r => r.revision_id);
+
+  const handleExcel = async () => {
+    try {
+      const params = new URLSearchParams({ format: 'excel', sort });
+      if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
+      if (status !== 'all') params.append('status', status);
+      await downloadFile(`${API_URL}/api/salary-revisions?${params}`, 'salary_revisions.xlsx', h());
+    } catch (e) { toast.error(e.message); }
+  };
 
   const act = async (endpoint, label) => {
     if (!selIds.length) { toast.error('Select revisions first'); return; }
@@ -391,6 +401,19 @@ function RevisionsTab({ selectedEntity, refreshKey, onChanged }) {
             <SelectItem value="finalized">Finalized</SelectItem>
           </SelectContent>
         </Select>
+        <Select value={sort} onValueChange={setSort}>
+          <SelectTrigger className="w-full md:w-44" data-testid="rev-sort"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="date_desc">Date (newest first)</SelectItem>
+            <SelectItem value="date_asc">Date (oldest first)</SelectItem>
+            <SelectItem value="name_asc">Name (A–Z)</SelectItem>
+            <SelectItem value="name_desc">Name (Z–A)</SelectItem>
+            <SelectItem value="department">Department</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button variant="outline" onClick={handleExcel} data-testid="rev-excel-btn">
+          <Download className="w-4 h-4 mr-1.5" />Excel
+        </Button>
         <Button variant="outline" onClick={handlePrint} data-testid="rev-print-btn">
           <Printer className="w-4 h-4 mr-1.5" />Print
         </Button>
