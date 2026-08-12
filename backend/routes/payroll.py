@@ -390,6 +390,8 @@ async def _get_locked_attendance(employee_id: str, entity_id: str, month: str):
 
 @router.post("/payroll/generate")
 async def generate_payroll(payroll_data: PayrollCreate, current_user: dict = Depends(require_permission("payroll.generate"))):
+    from routes.salary_revision import apply_due_revisions
+    await apply_due_revisions(payroll_data.month)
     emp = await db.employees.find_one({"employee_id": payroll_data.employee_id}, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
@@ -829,6 +831,8 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
                 "Please go to Attendance → Monthly Approval and lock the month before generating payroll."
             ),
         )
+    from routes.salary_revision import apply_due_revisions
+    await apply_due_revisions(month, entity_id)
 
     snapshot_by_emp = {e.get("employee_id"): e for e in approval.get("employees_snapshot", [])}
 

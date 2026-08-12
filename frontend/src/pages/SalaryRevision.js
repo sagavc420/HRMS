@@ -1,565 +1,514 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Badge } from '../components/ui/badge';
-import { Textarea } from '../components/ui/textarea';
+import { Checkbox } from '../components/ui/checkbox';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '../components/ui/table';
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle
-} from '../components/ui/dialog';
-import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import {
-  IndianRupee, TrendingUp, Clock, CheckCircle, XCircle,
-  Plus, Eye, Users, ArrowUpRight, ArrowDownRight,
-  Search, Loader2, CalendarDays, FileText, Send
+  TrendingUp, Search, Loader2, Printer, CheckCircle, Lock, Trash2, Send
 } from 'lucide-react';
 import { toast } from 'sonner';
-
 import { API_BASE as API_URL } from '../lib/apiBase';
-const fmt = (amount) =>
-  new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount || 0);
+import { printReport } from '../lib/printReport';
 
+const fmt = (n) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(n || 0);
 const h = () => {
   const token = localStorage.getItem('hrms-token');
   return token ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
 };
 
-const STATUS_CONFIG = {
-  pending: { label: 'Pending', color: 'bg-amber-100 text-amber-700', icon: Clock },
-  approved: { label: 'Approved', color: 'bg-green-100 text-green-700', icon: CheckCircle },
-  rejected: { label: 'Rejected', color: 'bg-red-100 text-red-700', icon: XCircle },
+const STATUS_BADGE = {
+  pending_verification: 'bg-amber-100 text-amber-700',
+  verified: 'bg-blue-100 text-blue-700',
+  finalized: 'bg-green-100 text-green-700',
 };
 
-const SALARY_LABELS = {
-  basic_salary: 'Basic Salary', gross_salary: 'Gross Salary', agp: 'AGP',
-  da: 'DA', hra: 'HRA', cla: 'CLA', other_allowance: 'Other Allowance',
-  provident_fund: 'Provident Fund', profession_tax: 'Profession Tax',
-  bus: 'Bus', accommodation: 'Accommodation', tds: 'TDS',
-  localmart: 'LocalMart', other_deduction: 'Other Deduction',
-  pay_scale: 'Pay Scale', designation: 'Designation',
+const nextMonth = () => {
+  const d = new Date();
+  d.setMonth(d.getMonth() + 1);
+  return d.toISOString().slice(0, 7);
 };
 
-const EARNING_FIELDS = ['basic_salary', 'gross_salary', 'agp', 'da', 'hra', 'cla', 'other_allowance'];
-const DEDUCTION_FIELDS = ['provident_fund', 'profession_tax', 'bus', 'accommodation', 'tds', 'localmart', 'other_deduction'];
+/* ---------- Staff revision tab (breakdown or consolidated) ---------- */
+function StaffRevisionTab({ salaryType, selectedEntity, onSaved }) {
+  const isBreakdown = salaryType === 'breakdown';
+  const [staff, setStaff] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState('');
+  const [dept, setDept] = useState('all');
+  const [category, setCategory] = useState('all');
+  const [selected, setSelected] = useState({});
+  const [inputs, setInputs] = useState({});
+  const [effectiveMonth, setEffectiveMonth] = useState(nextMonth());
+  const [bulkBasicPct, setBulkBasicPct] = useState('');
+  const [bulkAgpAdd, setBulkAgpAdd] = useState('');
+  const [bulkPct, setBulkPct] = useState('');
 
-
-/* ====================================================================
-   PROPOSE DIALOG
-   ==================================================================== */
-function ProposeDialog({ open, onOpenChange, employees, entityId, onCreated }) {
-  const [employeeId, setEmployeeId] = useState('');
-  const [effectiveDate, setEffectiveDate] = useState('');
-  const [reason, setReason] = useState('');
-  const [changes, setChanges] = useState({});
-  const [submitting, setSubmitting] = useState(false);
-  const [selectedEmp, setSelectedEmp] = useState(null);
-
-  useEffect(() => {
-    if (!open) {
-      setEmployeeId(''); setEffectiveDate(''); setReason(''); setChanges({}); setSelectedEmp(null);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (employeeId) {
-      const emp = employees.find(e => e.employee_id === employeeId);
-      setSelectedEmp(emp || null);
-      setChanges({});
-    }
-  }, [employeeId, employees]);
-
-  const handleFieldChange = (field, value) => {
-    const numVal = field === 'pay_scale' || field === 'designation' ? value : parseFloat(value) || 0;
-    setChanges(prev => ({ ...prev, [field]: numVal }));
-  };
-
-  const removeField = (field) => {
-    setChanges(prev => { const c = { ...prev }; delete c[field]; return c; });
-  };
-
-  const handleSubmit = async () => {
-    if (!employeeId || !effectiveDate || !reason || Object.keys(changes).length === 0) {
-      toast.error('Fill all required fields and propose at least one change');
-      return;
-    }
-    setSubmitting(true);
+  const fetchStaff = useCallback(async () => {
+    setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/salary-revisions`, {
-        method: 'POST', headers: h(), credentials: 'include',
-        body: JSON.stringify({
-          employee_id: employeeId, entity_id: entityId,
-          effective_date: effectiveDate, reason, proposed_changes: changes,
-        }),
-      });
-      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Failed'); }
-      toast.success('Salary revision proposed');
-      onOpenChange(false);
-      onCreated();
-    } catch (e) { toast.error(e.message); }
-    finally { setSubmitting(false); }
+      const params = new URLSearchParams({ salary_type: salaryType });
+      if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
+      const res = await fetch(`${API_URL}/api/salary-revisions/staff?${params}`, { headers: h(), credentials: 'include' });
+      if (res.ok) setStaff(await res.json());
+    } catch { toast.error('Failed to load staff'); }
+    finally { setLoading(false); }
+  }, [salaryType, selectedEntity]);
+
+  useEffect(() => { fetchStaff(); setSelected({}); setInputs({}); }, [fetchStaff]);
+
+  const departments = [...new Set(staff.map(s => s.department).filter(Boolean))].sort();
+  const categories = [...new Set(staff.map(s => s.category).filter(Boolean))].sort();
+  const rows = staff.filter(s => {
+    if (dept !== 'all' && s.department !== dept) return false;
+    if (category !== 'all' && s.category !== category) return false;
+    const q = search.toLowerCase();
+    return !q || (s.employee_name || '').toLowerCase().includes(q) || (s.employee_id || '').toLowerCase().includes(q);
+  });
+
+  const selCount = rows.filter(r => selected[r.employee_id]).length;
+  const toggleAll = (v) => {
+    const next = { ...selected };
+    rows.forEach(r => { if (!r.has_active_revision) next[r.employee_id] = v; });
+    setSelected(next);
   };
+  const setInput = (id, field, val) =>
+    setInputs(prev => ({ ...prev, [id]: { ...prev[id], [field]: val } }));
+
+  const applyBulk = () => {
+    const next = { ...inputs };
+    rows.forEach(r => {
+      if (!selected[r.employee_id] || r.has_active_revision) return;
+      if (isBreakdown) {
+        next[r.employee_id] = { basic_pct: bulkBasicPct, agp_add: bulkAgpAdd };
+      } else if (bulkPct !== '') {
+        next[r.employee_id] = { revised: String(Math.round(r.consolidated_salary * (1 + parseFloat(bulkPct) / 100))) };
+      }
+    });
+    setInputs(next);
+    toast.success(`Filled ${selCount} selected row(s)`);
+  };
+
+  const newBasic = (r) => {
+    const p = parseFloat(inputs[r.employee_id]?.basic_pct || 0);
+    return Math.round(r.basic_salary * (1 + p / 100));
+  };
+  const newAgp = (r) => Math.round(r.agp + parseFloat(inputs[r.employee_id]?.agp_add || 0));
+
+  const save = async () => {
+    const revisions = rows.filter(r => selected[r.employee_id] && !r.has_active_revision).map(r => {
+      const inp = inputs[r.employee_id] || {};
+      return isBreakdown
+        ? { employee_id: r.employee_id, basic_pct: parseFloat(inp.basic_pct || 0), agp_add: parseFloat(inp.agp_add || 0) }
+        : { employee_id: r.employee_id, revised_consolidated: parseFloat(inp.revised || 0) };
+    }).filter(r => isBreakdown ? (r.basic_pct !== 0 || r.agp_add !== 0) : r.revised_consolidated > 0);
+    if (!revisions.length) { toast.error('Select staff and enter revision values first'); return; }
+    setSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-revisions/bulk`, {
+        method: 'POST', headers: h(), credentials: 'include',
+        body: JSON.stringify({ effective_month: effectiveMonth, revisions })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed to save');
+      toast.success(`${d.created} revision(s) created — pending verification`);
+      if (d.skipped?.length) toast.warning(`${d.skipped.length} skipped: ${d.skipped[0].reason}`);
+      setSelected({}); setInputs({});
+      fetchStaff(); onSaved && onSaved();
+    } catch (e) { toast.error(e.message); }
+    finally { setSaving(false); }
+  };
+
+  const handlePrint = () => printReport(
+    `Salary Revision Worksheet — ${isBreakdown ? 'Breakdown' : 'Consolidated'} Staff`,
+    `Effective ${effectiveMonth} · ${rows.length} staff`,
+    isBreakdown
+      ? ['#', 'Employee', 'Dept', 'Category', 'Current Basic', 'Basic %', 'New Basic', 'Current AGP', 'AGP +', 'New AGP']
+      : ['#', 'Employee', 'Dept', 'Category', 'Current Salary', 'Revised Salary'],
+    rows.map((r, i) => isBreakdown
+      ? [i + 1, `${r.employee_name} (${r.employee_id})`, r.department, r.category, fmt(r.basic_salary),
+         inputs[r.employee_id]?.basic_pct || '', fmt(newBasic(r)), fmt(r.agp), inputs[r.employee_id]?.agp_add || '', fmt(newAgp(r))]
+      : [i + 1, `${r.employee_name} (${r.employee_id})`, r.department, r.category, fmt(r.consolidated_salary),
+         inputs[r.employee_id]?.revised ? fmt(inputs[r.employee_id].revised) : ''])
+  );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-lg">
-            <TrendingUp className="w-5 h-5 text-[#DC2626]" />
-            Propose Salary Revision
-          </DialogTitle>
-        </DialogHeader>
-
-        <div className="space-y-5 pt-2">
-          {/* Employee + Date + Reason */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <Label className="text-xs font-semibold text-slate-500 mb-1">Employee</Label>
-              <Select value={employeeId} onValueChange={setEmployeeId}>
-                <SelectTrigger data-testid="rev-employee-select"><SelectValue placeholder="Select employee" /></SelectTrigger>
-                <SelectContent>
-                  {employees.map(e => (
-                    <SelectItem key={e.employee_id} value={e.employee_id}>
-                      {e.first_name} {e.last_name} — {e.department}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label className="text-xs font-semibold text-slate-500 mb-1">Effective Date</Label>
-              <Input type="date" value={effectiveDate} onChange={e => setEffectiveDate(e.target.value)}
-                className="rounded-sm" data-testid="rev-effective-date" />
-            </div>
-          </div>
-          <div>
-            <Label className="text-xs font-semibold text-slate-500 mb-1">Reason</Label>
-            <Textarea value={reason} onChange={e => setReason(e.target.value)}
-              placeholder="Annual increment, promotion, policy change..."
-              className="rounded-sm" rows={2} data-testid="rev-reason" />
-          </div>
-
-          {/* Current vs Proposed */}
-          {selectedEmp && (
-            <>
-              <div>
-                <p className="text-xs font-semibold text-slate-500 mb-2 uppercase tracking-wider">Earnings</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {EARNING_FIELDS.map(field => (
-                    <div key={field} className="flex items-center gap-2">
-                      <div className="flex-1">
-                        <Label className="text-[11px] text-slate-400">{SALARY_LABELS[field]}</Label>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-slate-500 w-20 text-right font-mono">{fmt(selectedEmp[field] || 0)}</span>
-                          <ArrowUpRight className="w-3 h-3 text-slate-300" />
-                          <Input type="number" placeholder="New value"
-                            value={changes[field] !== undefined ? changes[field] : ''}
-                            onChange={e => handleFieldChange(field, e.target.value)}
-                            className="h-8 text-sm rounded-sm flex-1" data-testid={`rev-field-${field}`} />
-                          {changes[field] !== undefined && (
-                            <button onClick={() => removeField(field)} className="text-slate-400 hover:text-red-500 text-xs">x</button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-slate-500 mb-2 uppercase tracking-wider">Deductions</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {DEDUCTION_FIELDS.map(field => (
-                    <div key={field} className="flex items-center gap-2">
-                      <div className="flex-1">
-                        <Label className="text-[11px] text-slate-400">{SALARY_LABELS[field]}</Label>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-slate-500 w-20 text-right font-mono">{fmt(selectedEmp[field] || 0)}</span>
-                          <ArrowDownRight className="w-3 h-3 text-slate-300" />
-                          <Input type="number" placeholder="New value"
-                            value={changes[field] !== undefined ? changes[field] : ''}
-                            onChange={e => handleFieldChange(field, e.target.value)}
-                            className="h-8 text-sm rounded-sm flex-1" data-testid={`rev-field-${field}`} />
-                          {changes[field] !== undefined && (
-                            <button onClick={() => removeField(field)} className="text-slate-400 hover:text-red-500 text-xs">x</button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Summary */}
-              {Object.keys(changes).length > 0 && (
-                <Card className="border-[#DC2626]/20 bg-red-50/30">
-                  <CardContent className="p-3">
-                    <p className="text-xs font-semibold text-[#DC2626] mb-2">Revision Summary</p>
-                    {Object.entries(changes).map(([k, v]) => (
-                      <div key={k} className="flex justify-between text-sm py-0.5">
-                        <span className="text-slate-600">{SALARY_LABELS[k]}</span>
-                        <span>
-                          <span className="text-slate-400 line-through mr-2">{typeof selectedEmp[k] === 'number' ? fmt(selectedEmp[k]) : selectedEmp[k] || '-'}</span>
-                          <span className="font-semibold text-[#DC2626]">{typeof v === 'number' ? fmt(v) : v}</span>
-                        </span>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-              )}
-            </>
-          )}
-
-          <Button onClick={handleSubmit} disabled={submitting} className="w-full bg-[#DC2626] hover:bg-[#B91C1C] text-white" data-testid="rev-submit-btn">
-            {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Send className="w-4 h-4 mr-2" />}
-            Submit Proposal
-          </Button>
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+        <div className="relative col-span-2">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <Input placeholder="Search staff..." className="pl-10" value={search}
+            onChange={e => setSearch(e.target.value)} data-testid={`sr-search-${salaryType}`} />
         </div>
-      </DialogContent>
-    </Dialog>
+        <Select value={dept} onValueChange={setDept}>
+          <SelectTrigger data-testid={`sr-dept-${salaryType}`}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All departments</SelectItem>
+            {departments.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={category} onValueChange={setCategory}>
+          <SelectTrigger data-testid={`sr-cat-${salaryType}`}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All categories</SelectItem>
+            {categories.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Button variant="outline" onClick={handlePrint} data-testid={`sr-print-${salaryType}`}>
+          <Printer className="w-4 h-4 mr-1.5" />Print
+        </Button>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-3 bg-slate-50 border rounded-lg p-3">
+        <div className="space-y-1">
+          <Label className="text-xs">Effective From (month)</Label>
+          <Input type="month" className="w-40" value={effectiveMonth}
+            onChange={e => setEffectiveMonth(e.target.value)} data-testid={`sr-eff-month-${salaryType}`} />
+        </div>
+        {isBreakdown ? (
+          <>
+            <div className="space-y-1">
+              <Label className="text-xs">Bulk: Basic increase %</Label>
+              <Input type="number" step="0.5" className="w-28" placeholder="e.g. 5" value={bulkBasicPct}
+                onChange={e => setBulkBasicPct(e.target.value)} data-testid="sr-bulk-basic-pct" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Bulk: AGP + value (₹)</Label>
+              <Input type="number" className="w-28" placeholder="e.g. 1000" value={bulkAgpAdd}
+                onChange={e => setBulkAgpAdd(e.target.value)} data-testid="sr-bulk-agp-add" />
+            </div>
+          </>
+        ) : (
+          <div className="space-y-1">
+            <Label className="text-xs">Bulk: increase %</Label>
+            <Input type="number" step="0.5" className="w-28" placeholder="e.g. 10" value={bulkPct}
+              onChange={e => setBulkPct(e.target.value)} data-testid="sr-bulk-pct" />
+          </div>
+        )}
+        <Button variant="outline" size="sm" onClick={applyBulk} disabled={selCount === 0} data-testid={`sr-apply-bulk-${salaryType}`}>
+          Fill {selCount} selected
+        </Button>
+        <Button className="bg-emerald-600 hover:bg-emerald-700 text-white ml-auto" onClick={save}
+          disabled={saving || selCount === 0} data-testid={`sr-save-${salaryType}`}>
+          {saving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Send className="w-4 h-4 mr-1.5" />}
+          Save {selCount} for Verification
+        </Button>
+      </div>
+
+      {loading ? (
+        <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-12 bg-slate-100 rounded animate-pulse" />)}</div>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-8">
+                      <Checkbox checked={rows.length > 0 && rows.every(r => selected[r.employee_id] || r.has_active_revision)}
+                        onCheckedChange={toggleAll} data-testid={`sr-select-all-${salaryType}`} />
+                    </TableHead>
+                    <TableHead>Employee</TableHead>
+                    <TableHead>Dept / Category</TableHead>
+                    {isBreakdown ? (
+                      <>
+                        <TableHead className="text-center">Current Basic</TableHead>
+                        <TableHead className="text-center">Basic %</TableHead>
+                        <TableHead className="text-center">New Basic</TableHead>
+                        <TableHead className="text-center">Current AGP</TableHead>
+                        <TableHead className="text-center">AGP + (₹)</TableHead>
+                        <TableHead className="text-center">New AGP</TableHead>
+                      </>
+                    ) : (
+                      <>
+                        <TableHead className="text-center">Current Salary</TableHead>
+                        <TableHead className="text-center">Revised Salary (₹)</TableHead>
+                        <TableHead className="text-center">Change</TableHead>
+                      </>
+                    )}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map(r => (
+                    <TableRow key={r.employee_id} className={r.has_active_revision ? 'opacity-50 bg-slate-50' : selected[r.employee_id] ? 'bg-emerald-50/50' : ''}
+                      data-testid={`sr-row-${r.employee_id}`}>
+                      <TableCell>
+                        <Checkbox checked={!!selected[r.employee_id]} disabled={r.has_active_revision}
+                          onCheckedChange={v => setSelected(p => ({ ...p, [r.employee_id]: v }))}
+                          data-testid={`sr-check-${r.employee_id}`} />
+                      </TableCell>
+                      <TableCell>
+                        <p className="text-sm font-medium">{r.employee_name}</p>
+                        <code className="text-[10px] text-slate-400">{r.employee_id}</code>
+                        {r.has_active_revision && <Badge className="bg-amber-100 text-amber-700 text-[9px] ml-1">Revision in progress</Badge>}
+                      </TableCell>
+                      <TableCell className="text-xs">{r.department || '—'}<p className="text-[10px] text-slate-400">{r.category}</p></TableCell>
+                      {isBreakdown ? (
+                        <>
+                          <TableCell className="text-center text-sm">₹{fmt(r.basic_salary)}</TableCell>
+                          <TableCell className="text-center">
+                            <Input type="number" step="0.5" className="h-8 w-20 text-xs text-center mx-auto" placeholder="%"
+                              value={inputs[r.employee_id]?.basic_pct ?? ''} disabled={r.has_active_revision}
+                              onChange={e => setInput(r.employee_id, 'basic_pct', e.target.value)}
+                              data-testid={`sr-basic-pct-${r.employee_id}`} />
+                          </TableCell>
+                          <TableCell className="text-center text-sm font-semibold text-emerald-700">₹{fmt(newBasic(r))}</TableCell>
+                          <TableCell className="text-center text-sm">₹{fmt(r.agp)}</TableCell>
+                          <TableCell className="text-center">
+                            <Input type="number" className="h-8 w-24 text-xs text-center mx-auto" placeholder="₹"
+                              value={inputs[r.employee_id]?.agp_add ?? ''} disabled={r.has_active_revision}
+                              onChange={e => setInput(r.employee_id, 'agp_add', e.target.value)}
+                              data-testid={`sr-agp-add-${r.employee_id}`} />
+                          </TableCell>
+                          <TableCell className="text-center text-sm font-semibold text-emerald-700">₹{fmt(newAgp(r))}</TableCell>
+                        </>
+                      ) : (
+                        <>
+                          <TableCell className="text-center text-sm">₹{fmt(r.consolidated_salary)}</TableCell>
+                          <TableCell className="text-center">
+                            <Input type="number" className="h-8 w-28 text-xs text-center mx-auto" placeholder="new ₹"
+                              value={inputs[r.employee_id]?.revised ?? ''} disabled={r.has_active_revision}
+                              onChange={e => setInput(r.employee_id, 'revised', e.target.value)}
+                              data-testid={`sr-revised-${r.employee_id}`} />
+                          </TableCell>
+                          <TableCell className="text-center text-xs">
+                            {inputs[r.employee_id]?.revised
+                              ? <span className={parseFloat(inputs[r.employee_id].revised) >= r.consolidated_salary ? 'text-emerald-600 font-semibold' : 'text-red-600 font-semibold'}>
+                                  {parseFloat(inputs[r.employee_id].revised) >= r.consolidated_salary ? '+' : ''}₹{fmt(parseFloat(inputs[r.employee_id].revised) - r.consolidated_salary)}
+                                </span>
+                              : '—'}
+                          </TableCell>
+                        </>
+                      )}
+                    </TableRow>
+                  ))}
+                  {rows.length === 0 && (
+                    <TableRow><TableCell colSpan={isBreakdown ? 9 : 6} className="text-center py-10 text-slate-500 text-sm">No {salaryType} staff found</TableCell></TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
   );
 }
 
-
-/* ====================================================================
-   DETAIL DIALOG
-   ==================================================================== */
-function DetailDialog({ open, onOpenChange, revision, canApprove, onAction }) {
-  const [comment, setComment] = useState('');
+/* ---------- Revisions list: verify → finalize ---------- */
+function RevisionsTab({ selectedEntity, refreshKey, onChanged }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
+  const [status, setStatus] = useState('all');
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState({});
 
-  if (!revision) return null;
-  const sc = STATUS_CONFIG[revision.status] || STATUS_CONFIG.pending;
-  const StatusIcon = sc.icon;
+  const fetchRows = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
+      if (status !== 'all') params.append('status', status);
+      const res = await fetch(`${API_URL}/api/salary-revisions?${params}`, { headers: h(), credentials: 'include' });
+      if (res.ok) setRows(await res.json());
+    } catch { toast.error('Failed to load revisions'); }
+    finally { setLoading(false); }
+  }, [selectedEntity, status, refreshKey]);
 
-  const handleAction = async (action) => {
+  useEffect(() => { fetchRows(); setSelected({}); }, [fetchRows]);
+
+  const filtered = rows.filter(r => {
+    const q = search.toLowerCase();
+    return !q || (r.employee_name || '').toLowerCase().includes(q) || (r.employee_id || '').toLowerCase().includes(q);
+  });
+  const selIds = filtered.filter(r => selected[r.revision_id]).map(r => r.revision_id);
+
+  const act = async (endpoint, label) => {
+    if (!selIds.length) { toast.error('Select revisions first'); return; }
     setActing(true);
     try {
-      const res = await fetch(`${API_URL}/api/salary-revisions/${revision.revision_id}/action`, {
+      const res = await fetch(`${API_URL}/api/salary-revisions/${endpoint}`, {
         method: 'POST', headers: h(), credentials: 'include',
-        body: JSON.stringify({ action, comment }),
+        body: JSON.stringify({ revision_ids: selIds })
       });
-      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Failed'); }
-      toast.success(`Revision ${action}d`);
-      onOpenChange(false);
-      onAction();
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || `Failed to ${label}`);
+      toast.success(d.message);
+      fetchRows(); onChanged && onChanged();
     } catch (e) { toast.error(e.message); }
     finally { setActing(false); }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-lg">
-            <Eye className="w-5 h-5 text-[#DC2626]" />
-            Salary Revision Details
-          </DialogTitle>
-        </DialogHeader>
+  const del = async (id) => {
+    if (!window.confirm('Delete this revision?')) return;
+    try {
+      const res = await fetch(`${API_URL}/api/salary-revisions/${id}`, { method: 'DELETE', headers: h(), credentials: 'include' });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message);
+      fetchRows(); onChanged && onChanged();
+    } catch (e) { toast.error(e.message); }
+  };
 
-        <div className="space-y-4 pt-2">
-          {/* Header info */}
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="font-semibold text-slate-900">{revision.employee_name}</p>
-              <p className="text-xs text-slate-500">{revision.department} &bull; {revision.employee_id}</p>
-            </div>
-            <Badge className={`${sc.color} gap-1`}>
-              <StatusIcon className="w-3 h-3" /> {sc.label}
-            </Badge>
-          </div>
+  const changeText = (r) => r.salary_type === 'consolidated'
+    ? `₹${fmt(r.old_consolidated)} → ₹${fmt(r.new_consolidated)}`
+    : `Basic ₹${fmt(r.old_basic)} → ₹${fmt(r.new_basic)} (${r.basic_pct || 0}%) · AGP ₹${fmt(r.old_agp)} → ₹${fmt(r.new_agp)} (+₹${fmt(r.agp_add || 0)})`;
 
-          <div className="grid grid-cols-2 gap-3 text-sm">
-            <div><span className="text-slate-400 text-xs">Effective Date</span><br /><span className="font-medium">{revision.effective_date}</span></div>
-            <div><span className="text-slate-400 text-xs">Proposed By</span><br /><span className="font-medium">{revision.proposed_by_email}</span></div>
-          </div>
-
-          <div>
-            <span className="text-slate-400 text-xs">Reason</span>
-            <p className="text-sm mt-0.5">{revision.reason}</p>
-          </div>
-
-          {/* Changes Table */}
-          <Card className="border border-slate-200">
-            <CardHeader className="p-3 border-b border-slate-100">
-              <CardTitle className="text-sm font-semibold text-slate-700">Proposed Changes</CardTitle>
-            </CardHeader>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-slate-50">
-                    <TableHead className="text-xs">Component</TableHead>
-                    <TableHead className="text-xs text-right">Current</TableHead>
-                    <TableHead className="text-xs text-right">Proposed</TableHead>
-                    <TableHead className="text-xs text-right">Diff</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {Object.entries(revision.proposed_changes).map(([k, v]) => {
-                    const cur = revision.current_salary?.[k];
-                    const isNum = typeof v === 'number' && typeof cur === 'number';
-                    const diff = isNum ? v - cur : null;
-                    return (
-                      <TableRow key={k} className="border-b border-slate-50" data-testid={`rev-detail-${k}`}>
-                        <TableCell className="text-sm">{SALARY_LABELS[k] || k}</TableCell>
-                        <TableCell className="text-sm text-right font-mono text-slate-500">{isNum ? fmt(cur) : (cur || '-')}</TableCell>
-                        <TableCell className="text-sm text-right font-mono font-semibold">{isNum ? fmt(v) : v}</TableCell>
-                        <TableCell className="text-sm text-right font-mono">
-                          {diff !== null && (
-                            <span className={diff > 0 ? 'text-green-600' : diff < 0 ? 'text-red-600' : 'text-slate-400'}>
-                              {diff > 0 ? '+' : ''}{fmt(diff)}
-                            </span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-
-          {/* Approval Log */}
-          {revision.approval_log?.length > 0 && (
-            <div>
-              <p className="text-xs font-semibold text-slate-500 mb-1">Approval History</p>
-              {revision.approval_log.map((log, i) => (
-                <div key={i} className="flex items-center gap-2 text-sm py-1 border-b border-slate-50 last:border-0">
-                  <Badge className={log.action === 'approve' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'} variant="outline">
-                    {log.action}
-                  </Badge>
-                  <span className="text-slate-600">{log.email}</span>
-                  {log.comment && <span className="text-slate-400 text-xs">— {log.comment}</span>}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Action Buttons (for Principal) */}
-          {canApprove && revision.status === 'pending' && (
-            <div className="space-y-3 border-t border-slate-100 pt-3">
-              <Textarea placeholder="Comment (optional)" value={comment} onChange={e => setComment(e.target.value)}
-                rows={2} className="rounded-sm" data-testid="rev-action-comment" />
-              <div className="flex gap-3">
-                <Button onClick={() => handleAction('approve')} disabled={acting}
-                  className="flex-1 bg-green-600 hover:bg-green-700 text-white" data-testid="rev-approve-btn">
-                  {acting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CheckCircle className="w-4 h-4 mr-2" />}
-                  Approve
-                </Button>
-                <Button onClick={() => handleAction('reject')} disabled={acting}
-                  variant="outline" className="flex-1 border-red-300 text-red-600 hover:bg-red-50" data-testid="rev-reject-btn">
-                  {acting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <XCircle className="w-4 h-4 mr-2" />}
-                  Reject
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
+  const handlePrint = () => printReport(
+    'Salary Revisions Report',
+    `Status: ${status} · ${filtered.length} revision(s)`,
+    ['#', 'Employee', 'Dept', 'Category', 'Type', 'Revision', 'Effective From', 'Status', 'Proposed By', 'Verified By', 'Finalized By'],
+    filtered.map((r, i) => [i + 1, `${r.employee_name} (${r.employee_id})`, r.department, r.category,
+      r.salary_type, changeText(r), r.effective_month, r.status?.replace('_', ' '),
+      r.proposed_by_name || '', r.verified_by_name || '', r.finalized_by_name || ''])
   );
-}
-
-
-/* ====================================================================
-   MAIN PAGE
-   ==================================================================== */
-export default function SalaryRevision() {
-  const { user } = useAuth();
-  const { selectedEntity } = useOutletContext() || {};
-  const entityId = selectedEntity?.entity_id;
-  const role = user?.role;
-
-  const canPropose = ['finance', 'hr', 'admin', 'super_admin'].includes(role);
-  const canApprove = ['principal', 'admin', 'super_admin'].includes(role);
-
-  const [revisions, setRevisions] = useState([]);
-  const [employees, setEmployees] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [search, setSearch] = useState('');
-  const [proposeOpen, setProposeOpen] = useState(false);
-  const [selectedRev, setSelectedRev] = useState(null);
-
-  const fetchRevisions = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (entityId) params.append('entity_id', entityId);
-      if (statusFilter !== 'all') params.append('status', statusFilter);
-      const res = await fetch(`${API_URL}/api/salary-revisions?${params}`, { headers: h(), credentials: 'include' });
-      if (res.ok) setRevisions(await res.json());
-    } catch (e) { toast.error('Failed to load revisions'); }
-    finally { setLoading(false); }
-  }, [entityId, statusFilter]);
-
-  const fetchEmployees = useCallback(async () => {
-    try {
-      const params = new URLSearchParams({ is_active: 'true' });
-      if (entityId) params.append('entity_id', entityId);
-      const res = await fetch(`${API_URL}/api/employees?${params}`, { headers: h(), credentials: 'include' });
-      if (res.ok) setEmployees(await res.json());
-    } catch (e) { console.error(e); }
-  }, [entityId]);
-
-  useEffect(() => { fetchRevisions(); fetchEmployees(); }, [fetchRevisions, fetchEmployees]);
-
-  const filtered = revisions.filter(r => {
-    if (!search) return true;
-    const q = search.toLowerCase();
-    return (
-      r.employee_name?.toLowerCase().includes(q) ||
-      r.employee_id?.toLowerCase().includes(q) ||
-      r.department?.toLowerCase().includes(q) ||
-      r.proposed_by_email?.toLowerCase().includes(q)
-    );
-  });
-
-  // KPI stats
-  const pending = revisions.filter(r => r.status === 'pending').length;
-  const approved = revisions.filter(r => r.status === 'approved').length;
-  const rejected = revisions.filter(r => r.status === 'rejected').length;
 
   return (
-    <div className="space-y-6 animate-fade-in" data-testid="salary-revision-page">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Salary Revisions
-          </h1>
-          <p className="text-slate-500 dark:text-slate-400 text-sm">
-            Finance proposes, Principal approves
-          </p>
-        </div>
-        {canPropose && (
-          <Button onClick={() => setProposeOpen(true)} className="bg-[#DC2626] hover:bg-[#B91C1C] text-white gap-2" data-testid="propose-revision-btn">
-            <Plus className="w-4 h-4" /> Propose Revision
-          </Button>
-        )}
-      </div>
-
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {[
-          { label: 'Total', value: revisions.length, icon: FileText, color: 'text-blue-600', bg: 'bg-blue-50' },
-          { label: 'Pending', value: pending, icon: Clock, color: 'text-amber-600', bg: 'bg-amber-50' },
-          { label: 'Approved', value: approved, icon: CheckCircle, color: 'text-green-600', bg: 'bg-green-50' },
-          { label: 'Rejected', value: rejected, icon: XCircle, color: 'text-red-600', bg: 'bg-red-50' },
-        ].map(s => (
-          <Card key={s.label} className="border border-slate-200 rounded-sm shadow-sm">
-            <CardContent className="p-4 flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-sm ${s.bg} flex items-center justify-center`}>
-                <s.icon className={`w-5 h-5 ${s.color}`} />
-              </div>
-              <div>
-                <p className="text-xs text-slate-500 tracking-wide">{s.label}</p>
-                <p className="text-xl font-bold" style={{ fontFamily: 'JetBrains Mono, monospace' }}>{s.value}</p>
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-3">
+    <div className="space-y-4">
+      <div className="flex flex-col md:flex-row gap-2 md:items-center">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <Input placeholder="Search by name, dept, employee ID..." className="pl-10 rounded-sm"
-            value={search} onChange={e => setSearch(e.target.value)} data-testid="rev-search" />
+          <Input placeholder="Search employee..." className="pl-10" value={search}
+            onChange={e => setSearch(e.target.value)} data-testid="rev-search" />
         </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-40 rounded-sm" data-testid="rev-status-filter">
-            <SelectValue placeholder="Status" />
-          </SelectTrigger>
+        <Select value={status} onValueChange={setStatus}>
+          <SelectTrigger className="w-full md:w-52" data-testid="rev-status-filter"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All Status</SelectItem>
-            <SelectItem value="pending">Pending</SelectItem>
-            <SelectItem value="approved">Approved</SelectItem>
-            <SelectItem value="rejected">Rejected</SelectItem>
+            <SelectItem value="all">All statuses</SelectItem>
+            <SelectItem value="pending_verification">Pending Verification</SelectItem>
+            <SelectItem value="verified">Verified</SelectItem>
+            <SelectItem value="finalized">Finalized</SelectItem>
           </SelectContent>
         </Select>
+        <Button variant="outline" onClick={handlePrint} data-testid="rev-print-btn">
+          <Printer className="w-4 h-4 mr-1.5" />Print
+        </Button>
+        <Button variant="outline" className="border-blue-500 text-blue-700 hover:bg-blue-50"
+          onClick={() => act('verify', 'verify')} disabled={acting || !selIds.length} data-testid="rev-verify-btn">
+          <CheckCircle className="w-4 h-4 mr-1.5" />Verify ({selIds.length})
+        </Button>
+        <Button className="bg-emerald-600 hover:bg-emerald-700 text-white"
+          onClick={() => { if (window.confirm(`Finalize & LOCK ${selIds.length} revision(s)? Salary applies from each revision's effective month across the entire payroll system.`)) act('finalize', 'finalize'); }}
+          disabled={acting || !selIds.length} data-testid="rev-finalize-btn">
+          <Lock className="w-4 h-4 mr-1.5" />Finalize & Lock ({selIds.length})
+        </Button>
       </div>
 
-      {/* Table */}
-      <Card className="border border-slate-200 rounded-sm shadow-sm">
-        <CardContent className="p-0">
-          {loading ? (
-            <div className="p-6 space-y-3">
-              {[...Array(5)].map((_, i) => <div key={i} className="h-12 bg-slate-100 rounded animate-pulse" />)}
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="text-center py-16">
-              <IndianRupee className="w-12 h-12 mx-auto text-slate-300 mb-3" />
-              <p className="text-slate-500 font-medium">No salary revisions found</p>
-              <p className="text-sm text-slate-400">{canPropose ? 'Click "Propose Revision" to create one' : 'No revisions pending your approval'}</p>
-            </div>
-          ) : (
+      {loading ? (
+        <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-12 bg-slate-100 rounded animate-pulse" />)}</div>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
-                  <TableRow className="bg-slate-50">
-                    <TableHead className="text-xs uppercase tracking-wider font-semibold text-slate-500">Employee</TableHead>
-                    <TableHead className="text-xs uppercase tracking-wider font-semibold text-slate-500">Department</TableHead>
-                    <TableHead className="text-xs uppercase tracking-wider font-semibold text-slate-500">Changes</TableHead>
-                    <TableHead className="text-xs uppercase tracking-wider font-semibold text-slate-500">Effective</TableHead>
-                    <TableHead className="text-xs uppercase tracking-wider font-semibold text-slate-500">Proposed By</TableHead>
-                    <TableHead className="text-xs uppercase tracking-wider font-semibold text-slate-500">Status</TableHead>
-                    <TableHead className="text-xs uppercase tracking-wider font-semibold text-slate-500 w-20"></TableHead>
+                  <TableRow>
+                    <TableHead className="w-8">
+                      <Checkbox checked={filtered.length > 0 && filtered.every(r => selected[r.revision_id] || r.status === 'finalized')}
+                        onCheckedChange={v => {
+                          const next = { ...selected };
+                          filtered.forEach(r => { if (r.status !== 'finalized') next[r.revision_id] = v; });
+                          setSelected(next);
+                        }} data-testid="rev-select-all" />
+                    </TableHead>
+                    <TableHead>Employee</TableHead>
+                    <TableHead>Dept / Category</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Revision</TableHead>
+                    <TableHead className="text-center">Effective From</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtered.map(rev => {
-                    const sc = STATUS_CONFIG[rev.status] || STATUS_CONFIG.pending;
-                    const StatusIcon = sc.icon;
-                    const changeCount = Object.keys(rev.proposed_changes || {}).length;
-                    return (
-                      <TableRow key={rev.revision_id} className="border-b border-slate-100 hover:bg-slate-50 transition-colors" data-testid={`rev-row-${rev.revision_id}`}>
-                        <TableCell>
-                          <p className="text-sm font-medium">{rev.employee_name}</p>
-                          <p className="text-xs text-slate-400 font-mono">{rev.employee_id}</p>
-                        </TableCell>
-                        <TableCell className="text-sm text-slate-600">{rev.department}</TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="text-xs">{changeCount} component{changeCount !== 1 ? 's' : ''}</Badge>
-                        </TableCell>
-                        <TableCell className="text-sm font-mono text-slate-600">
-                          <div className="flex items-center gap-1">
-                            <CalendarDays className="w-3 h-3 text-slate-400" />
-                            {rev.effective_date}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-sm text-slate-600">{rev.proposed_by_email?.split('@')[0]}</TableCell>
-                        <TableCell>
-                          <Badge className={`${sc.color} gap-1 text-xs`}>
-                            <StatusIcon className="w-3 h-3" /> {sc.label}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Button variant="ghost" size="sm" onClick={() => setSelectedRev(rev)} data-testid={`rev-view-${rev.revision_id}`}>
-                            <Eye className="w-4 h-4 text-slate-500" />
+                  {filtered.map(r => (
+                    <TableRow key={r.revision_id} data-testid={`rev-row-${r.revision_id}`}>
+                      <TableCell>
+                        <Checkbox checked={!!selected[r.revision_id]} disabled={r.status === 'finalized'}
+                          onCheckedChange={v => setSelected(p => ({ ...p, [r.revision_id]: v }))}
+                          data-testid={`rev-check-${r.revision_id}`} />
+                      </TableCell>
+                      <TableCell>
+                        <p className="text-sm font-medium">{r.employee_name}</p>
+                        <code className="text-[10px] text-slate-400">{r.employee_id}</code>
+                      </TableCell>
+                      <TableCell className="text-xs">{r.department || '—'}<p className="text-[10px] text-slate-400">{r.category}</p></TableCell>
+                      <TableCell><Badge variant="outline" className="text-[10px] capitalize">{r.salary_type}</Badge></TableCell>
+                      <TableCell className="text-xs">{changeText(r)}</TableCell>
+                      <TableCell className="text-center text-xs font-medium">{r.effective_month}
+                        {r.applied && <p className="text-[9px] text-emerald-600">applied ✓</p>}
+                      </TableCell>
+                      <TableCell>
+                        <span className={`text-xs px-2 py-0.5 rounded capitalize ${STATUS_BADGE[r.status] || 'bg-slate-100'}`}>
+                          {(r.status || '').replace('_', ' ')}
+                        </span>
+                        {r.status === 'finalized' && <Lock className="w-3 h-3 inline ml-1 text-slate-400" />}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {r.status !== 'finalized' && (
+                          <Button size="sm" variant="ghost" className="text-slate-400 hover:text-red-600 h-7 px-2"
+                            onClick={() => del(r.revision_id)} data-testid={`rev-del-${r.revision_id}`}>
+                            <Trash2 className="w-3.5 h-3.5" />
                           </Button>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {filtered.length === 0 && (
+                    <TableRow><TableCell colSpan={8} className="text-center py-10 text-slate-500 text-sm">No revisions found</TableCell></TableRow>
+                  )}
                 </TableBody>
               </Table>
             </div>
-          )}
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
 
-      {/* Dialogs */}
-      <ProposeDialog open={proposeOpen} onOpenChange={setProposeOpen}
-        employees={employees} entityId={entityId} onCreated={fetchRevisions} />
-      <DetailDialog open={!!selectedRev} onOpenChange={v => { if (!v) setSelectedRev(null); }}
-        revision={selectedRev} canApprove={canApprove} onAction={fetchRevisions} />
+export default function SalaryRevision() {
+  const { selectedEntity } = useOutletContext() || {};
+  const [refreshKey, setRefreshKey] = useState(0);
+  const bump = () => setRefreshKey(k => k + 1);
+
+  return (
+    <div className="space-y-6" data-testid="salary-revision-page">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+          <TrendingUp className="w-6 h-6 text-emerald-600" />Salary Revision
+        </h1>
+        <p className="text-sm text-slate-500 mt-1">
+          Propose revisions (individually or in bulk) → Verify → Finalize & Lock. Finalized revisions apply from their effective month across the entire payroll system.
+        </p>
+      </div>
+      <Tabs defaultValue="breakdown" className="w-full">
+        <TabsList className="grid w-full grid-cols-3">
+          <TabsTrigger value="breakdown" data-testid="tab-sr-breakdown">Breakdown Staff</TabsTrigger>
+          <TabsTrigger value="consolidated" data-testid="tab-sr-consolidated">Consolidated Staff</TabsTrigger>
+          <TabsTrigger value="revisions" data-testid="tab-sr-revisions">Verify & Finalize</TabsTrigger>
+        </TabsList>
+        <TabsContent value="breakdown" className="mt-4">
+          <StaffRevisionTab salaryType="breakdown" selectedEntity={selectedEntity} onSaved={bump} />
+        </TabsContent>
+        <TabsContent value="consolidated" className="mt-4">
+          <StaffRevisionTab salaryType="consolidated" selectedEntity={selectedEntity} onSaved={bump} />
+        </TabsContent>
+        <TabsContent value="revisions" className="mt-4">
+          <RevisionsTab selectedEntity={selectedEntity} refreshKey={refreshKey} onChanged={bump} />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

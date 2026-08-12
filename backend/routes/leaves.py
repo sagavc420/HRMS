@@ -1690,3 +1690,64 @@ async def comp_off_register(entity_id: Optional[str] = None,
     rows.sort(key=lambda r: (r["employee_name"] or "").lower())
     return rows
 
+
+
+@router.get("/leaves/records-report")
+async def leave_records_report(
+    entity_id: Optional[str] = None,
+    status: Optional[str] = "approved",
+    department: Optional[str] = None,
+    category: Optional[str] = None,
+    leave_type: Optional[str] = None,
+    month: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Leave records report: employee, department, category, dates, reason, status."""
+    role = current_user.get("role")
+    if role in (None, "employee"):
+        raise HTTPException(status_code=403, detail="Access denied")
+    q: dict = {}
+    scope = entity_id
+    if role != "super_admin" and current_user.get("entity_id"):
+        scope = entity_id or current_user["entity_id"]
+    if scope:
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(scope)}
+    if status and status != "all":
+        q["status"] = status
+    if leave_type and leave_type != "all":
+        q["leave_type"] = leave_type
+    if month:
+        last = 31
+        q["start_date"] = {"$lte": f"{month}-{last}"}
+        q["end_date"] = {"$gte": f"{month}-01"}
+    leaves = await db.leave_requests.find(q, {"_id": 0}).sort("start_date", -1).to_list(2000)
+    emp_ids = list({l.get("employee_id") for l in leaves})
+    emps = {e["employee_id"]: e for e in await db.employees.find(
+        {"employee_id": {"$in": emp_ids}},
+        {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+         "department": 1, "category": 1, "designation": 1}).to_list(len(emp_ids) + 5)}
+    rows = []
+    for l in leaves:
+        e = emps.get(l.get("employee_id"), {})
+        dept = e.get("department") or l.get("department") or ""
+        cat = e.get("category") or ""
+        if department and department != "all" and dept != department:
+            continue
+        if category and category != "all" and cat != category:
+            continue
+        rows.append({
+            "leave_id": l.get("leave_id"),
+            "employee_id": l.get("employee_id"),
+            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or l.get("employee_name") or l.get("employee_id"),
+            "department": dept, "category": cat, "designation": e.get("designation") or "",
+            "leave_type": l.get("leave_type"), "start_date": l.get("start_date"),
+            "end_date": l.get("end_date"), "days": l.get("days"),
+            "paid_days": l.get("paid_days"), "unpaid_days": l.get("unpaid_days"),
+            "partial_approval": l.get("partial_approval"),
+            "reason": l.get("reason", ""), "status": l.get("status"),
+        })
+    departments = sorted({r["department"] for r in rows if r["department"]})
+    categories = sorted({r["category"] for r in rows if r["category"]})
+    return {"rows": rows, "departments": departments, "categories": categories}
+

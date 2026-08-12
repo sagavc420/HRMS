@@ -26,6 +26,7 @@ import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
 import { CompOffValidity } from '../components/CompOffValidity';
+import { LeaveRecordsReport } from '../components/LeaveRecordsReport';
 // Default fallback when /api/leaves/types hasn't loaded yet (or returns nothing)
 const DEFAULT_LEAVE_TYPES = [
   "Casual Leave", "Earned Leave", "Medical Leave", "Maternity Leave",
@@ -876,7 +877,7 @@ export default function Leaves() {
           )}
           {!isEmployee && (
             <TabsTrigger value="approved" data-testid="tab-approved-leaves">
-              Approved ({approvedCount})
+              Leave Records ({approvedCount})
             </TabsTrigger>
           )}
           {!isEmployee && (
@@ -1223,79 +1224,16 @@ export default function Leaves() {
           </Card>
         </TabsContent>
 
-        {/* Approved Leaves Tab — approved records stay findable & editable */}
+        {/* Leave Records report — filterable & printable */}
         {!isEmployee && (
         <TabsContent value="approved">
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <CheckCircle className="w-5 h-5 text-green-600" />
-                Approved Leaves
-              </CardTitle>
-              <p className="text-xs text-slate-500">All approved leave records. Use Edit to correct anything applied or approved by mistake — changing status back to pending re-opens the approval.</p>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Employee</TableHead>
-                      <TableHead>Type</TableHead>
-                      <TableHead>Dates</TableHead>
-                      <TableHead className="text-center">Days</TableHead>
-                      <TableHead className="text-center">Paid / LOP</TableHead>
-                      <TableHead>Reason</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {leaveRequests.filter(l => l.status === 'approved').map(leave => (
-                      <TableRow key={leave.leave_id} data-testid={`approved-row-${leave.leave_id}`}>
-                        <TableCell>
-                          <p className="text-sm font-medium">{leave.employee_name || leave.employee_id}</p>
-                          <code className="text-[10px] text-slate-400">{leave.employee_id}</code>
-                        </TableCell>
-                        <TableCell><Badge variant="outline" className="text-xs">{leave.leave_type}</Badge></TableCell>
-                        <TableCell className="text-xs">
-                          {new Date(leave.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                          {' — '}
-                          {new Date(leave.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' })}
-                        </TableCell>
-                        <TableCell className="text-center font-semibold text-sm">{leave.days}</TableCell>
-                        <TableCell className="text-center text-xs">
-                          {leave.partial_approval
-                            ? <span className="text-amber-700">{leave.paid_days} paid / {leave.unpaid_days} LOP</span>
-                            : <span className="text-green-600">Fully paid</span>}
-                        </TableCell>
-                        <TableCell><p className="max-w-[180px] truncate text-xs text-slate-500">{leave.reason}</p></TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-1">
-                            {canEdit && (
-                              <Button size="sm" variant="outline" className="text-blue-600 hover:bg-blue-50 h-7 px-2"
-                                onClick={() => setEditingLeave({ ...leave })}
-                                data-testid={`edit-approved-${leave.leave_id}`} title="Edit this approved leave">
-                                <FileText className="w-3.5 h-3.5 mr-1" />Edit
-                              </Button>
-                            )}
-                            {canEdit && (
-                              <Button size="sm" variant="ghost" className="text-slate-400 hover:text-red-600 hover:bg-red-50 h-7 px-2"
-                                onClick={() => handleDeleteLeave(leave.leave_id)}
-                                data-testid={`delete-approved-${leave.leave_id}`} title="Delete (restores leave balance)">
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                    {leaveRequests.filter(l => l.status === 'approved').length === 0 && (
-                      <TableRow><TableCell colSpan={7} className="text-center py-10 text-slate-500 text-sm">No approved leaves yet</TableCell></TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
+          <LeaveRecordsReport
+            entityId={selectedEntity?.entity_id}
+            canEdit={canEdit}
+            onEdit={(leave) => setEditingLeave({ ...leave })}
+            onDelete={handleDeleteLeave}
+            refreshKey={leaveRequests.length}
+          />
         </TabsContent>
         )}
 

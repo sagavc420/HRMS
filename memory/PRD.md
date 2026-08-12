@@ -802,6 +802,17 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Tested: curl reproduction (present record 12:55 + approved 0.5 CL on 07-30 → present 4.5 not 5.0, day totals 1.0) + pytest iter75 suite 7/7 passed. PRODUCTION: after deploy, use Monthly Approval → Recalculate (delete July payroll first if generated) — Sagar becomes correct.
 - Test data retained on EMPE294D70E: attendance 2026-07-06..09,13(pending),14(pending),30 + leaves lv_test_mar1 (CL 07-10), lv_co_taken1 (CO 07-15), lv_hd_0730 (0.5 CL 07-30), comp-off credits cok_seed_*.
 
+### Iteration 81 (Jun 2026) — Leave Records report + Salary Revision module
+- **Leave Records report** (Leaves → "Leave Records" tab replaces plain Approved table, `components/LeaveRecordsReport.js`, `GET /api/leaves/records-report`): columns Employee/Department/Category/Type/Dates/Days/Reason/Status; filters status (default approved)+dept+category+type+month+search; **Print** via `lib/printReport.js` (landscape window.print); Edit/Delete kept for HR.
+- **Salary Revision module** (rewrote `pages/SalaryRevision.js` + extended `routes/salary_revision.py`): sidebar page, 3 tabs.
+  - Breakdown Staff: per-row Basic increase **%** + AGP increase **₹** (new values preview live), bulk-fill to selected, effective-month, Save → pending_verification.
+  - Consolidated Staff: per-row revised salary ₹, bulk % fill, same flow.
+  - Verify & Finalize: status filter, bulk checkbox → **Verify** → **Finalize & Lock** (immutable, delete blocked); Print.
+  - Endpoints: GET /salary-revisions/staff, POST /bulk, POST /verify, POST /finalize, DELETE /{id} (non-finalized only), all before GET /{revision_id} (route order). Duplicate-guard: one active revision per employee.
+  - Effective month: ≤ current → applied to employee master on finalize; future → `apply_due_revisions(month)` hooks in /payroll/generate + /payroll/generate-bulk apply it when that month's payroll runs.
+- Tested: testing_agent iteration_76 — backend 12/12 pytest, frontend 90% (all flows; one scoping issue found → FIXED post-test: GET /salary-revisions now uses descendant entity tree like /staff, verified via curl parent-scope query).
+- Old individual propose/approve endpoints kept for backward compat (unused by new UI).
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
