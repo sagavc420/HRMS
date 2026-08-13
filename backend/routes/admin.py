@@ -244,9 +244,14 @@ async def update_user(user_id: str, user_data: UserUpdate, current_user: dict = 
     if user.get("role") == "super_admin" and current_user.get("role") != "super_admin":
         raise HTTPException(status_code=403, detail="Cannot modify super admin")
 
-    # Super Admin role is protected — it can never be changed/demoted from here
+    # Super Admin demotion allowed only by a super_admin, and never for the LAST one
     if user.get("role") == "super_admin" and user_data.role and user_data.role != "super_admin":
-        raise HTTPException(status_code=403, detail="Super Admin role cannot be changed")
+        other_supers = await db.users.count_documents(
+            {"role": "super_admin", "user_id": {"$ne": user_id}, "is_active": {"$ne": False}})
+        if other_supers == 0:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot change the last Super Admin's role — first assign Super Admin to another user, then change this one.")
     
     # Only super_admin can change roles to admin/hr
     if user_data.role and user_data.role in ["super_admin", "admin"] and current_user.get("role") != "super_admin":

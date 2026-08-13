@@ -824,6 +824,11 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
   2. Startup self-heal (server.py startup_db): if zero users with role super_admin exist, restore owner `sagar.chavan@sginstitute.in` to super_admin + active (logged as SELF-HEAL warning). Production auto-repairs on redeploy (pod restart).
 - Tested: simulated demotion → backend restart → role restored (log confirmed); guard returns 403 via curl.
 
+### Iteration 84 (Jun 2026) — Super Admin role change relaxed to last-admin protection
+- User feedback: sagar chavan is an employee and shouldn't stay super admin forever. Guard changed: a super_admin CAN demote another super_admin, but demoting the LAST active super_admin is blocked (403 "assign Super Admin to another user first"). Startup self-heal (restores owner when zero supers) kept as disaster recovery.
+- Tested via curl: last-super demote blocked; promote inst.admin → demote sagar allowed; reverted to original roles.
+- Transfer procedure for user: promote new person to Super Admin → then change sagar's role.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
