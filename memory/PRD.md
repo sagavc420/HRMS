@@ -818,6 +818,12 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - **Department Sequence** (Employees → Rearrange dialog): "Dept Sequence" toggle (dept-seq-toggle) opens a panel listing departments with up/down; "Apply Department Sequence" regroups reorderList by that order keeping in-dept relative order; then existing per-row fine-tuning + Save & Lock persists display_order → applies system-wide (lists, payroll sheets, reports). No backend change (reuses /employees/reorder).
 - Tested: curl (all 3 xlsx download & parse: 5/6/14 rows, headers correct) + screenshots (Leave Records with sort/Excel/data rows; dept-seq panel renders — dept list empty only when entity has no employees).
 
+### Iteration 83 (Jun 2026) — Super Admin role protection + self-heal
+- User accidentally changed the super admin's role to principal ON PRODUCTION. Two fixes:
+  1. `PUT /api/users/{id}` (admin.py update_user): 403 "Super Admin role cannot be changed" for any role change away from super_admin.
+  2. Startup self-heal (server.py startup_db): if zero users with role super_admin exist, restore owner `sagar.chavan@sginstitute.in` to super_admin + active (logged as SELF-HEAL warning). Production auto-repairs on redeploy (pod restart).
+- Tested: simulated demotion → backend restart → role restored (log confirmed); guard returns 403 via curl.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

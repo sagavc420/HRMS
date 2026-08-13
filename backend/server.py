@@ -6,7 +6,7 @@ import logging
 import asyncio
 from pathlib import Path
 
-from database import client, ensure_indexes
+from database import client, db, ensure_indexes
 
 # Route modules
 from routes.auth import router as auth_router
@@ -107,6 +107,18 @@ app.add_middleware(CORSMiddleware, **_cors_kwargs)
 @app.on_event("startup")
 async def startup_db():
     await ensure_indexes()
+    # Self-heal: the system must always have a super admin. If none exists
+    # (e.g. the owner account was accidentally demoted), restore the owner.
+    try:
+        n = await db.users.count_documents({"role": "super_admin"})
+        if n == 0:
+            r = await db.users.update_one(
+                {"email": "sagar.chavan@sginstitute.in"},
+                {"$set": {"role": "super_admin", "is_active": True}})
+            if r.modified_count:
+                logging.warning("SELF-HEAL: restored super_admin role to sagar.chavan@sginstitute.in")
+    except Exception as e:
+        logging.error(f"super-admin self-heal check failed: {e}")
     asyncio.create_task(daily_jobs_loop())
 
 @app.on_event("shutdown")

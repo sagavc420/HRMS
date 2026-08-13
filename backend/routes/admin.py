@@ -243,6 +243,10 @@ async def update_user(user_id: str, user_data: UserUpdate, current_user: dict = 
     # Can't modify super_admin unless you're super_admin
     if user.get("role") == "super_admin" and current_user.get("role") != "super_admin":
         raise HTTPException(status_code=403, detail="Cannot modify super admin")
+
+    # Super Admin role is protected — it can never be changed/demoted from here
+    if user.get("role") == "super_admin" and user_data.role and user_data.role != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin role cannot be changed")
     
     # Only super_admin can change roles to admin/hr
     if user_data.role and user_data.role in ["super_admin", "admin"] and current_user.get("role") != "super_admin":
