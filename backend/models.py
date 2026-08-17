@@ -121,6 +121,7 @@ class UserResponse(BaseModel):
     role: str
     role_id: Optional[str] = None
     entity_id: Optional[str] = None
+    extra_entity_ids: List[str] = []
     department: Optional[str] = None
     picture: Optional[str] = None
     reports_to: Optional[str] = None
@@ -135,6 +136,7 @@ class UserUpdate(BaseModel):
     role: Optional[str] = None
     role_id: Optional[str] = None
     entity_id: Optional[str] = None
+    extra_entity_ids: Optional[List[str]] = None
     department: Optional[str] = None
     reports_to: Optional[str] = None
     is_active: Optional[bool] = None

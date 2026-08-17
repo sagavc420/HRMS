@@ -39,6 +39,7 @@ from routes.notifications import router as notifications_router, daily_jobs_loop
 from routes.backup import router as backup_router
 from routes.monthly_approval import router as monthly_approval_router
 from routes.leave_types import router as leave_types_router
+from routes.faculty_appraisal import router as faculty_appraisal_router
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -60,6 +61,7 @@ api_router.include_router(leave_types_router)
 api_router.include_router(leaves_router)
 api_router.include_router(payroll_router)
 api_router.include_router(performance_router)
+api_router.include_router(faculty_appraisal_router)
 api_router.include_router(recruitment_router)
 api_router.include_router(dashboard_router)
 api_router.include_router(dashboard_exec_router)

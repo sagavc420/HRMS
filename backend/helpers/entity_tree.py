@@ -14,6 +14,25 @@ async def get_descendant_entity_ids(root_entity_id: str) -> List[str]:
     return [r["entity_id"] for r in rows]
 
 
+async def get_user_entity_scope(user: dict) -> List[str]:
+    """Every entity a user may act on: their primary institute + each additionally
+    assigned institute (`extra_entity_ids`), each expanded to include descendants.
+    Used so one HR login can cover multiple institutes (e.g. SGI + SG Industrial Institute)."""
+    roots = []
+    primary = user.get("entity_id")
+    if primary:
+        roots.append(primary)
+    for e in (user.get("extra_entity_ids") or []):
+        if e and e not in roots:
+            roots.append(e)
+    scope: List[str] = []
+    for r in roots:
+        for eid in await get_descendant_entity_ids(r):
+            if eid not in scope:
+                scope.append(eid)
+    return scope
+
+
 async def get_ancestor_chain(entity_id: str) -> List[str]:
     """Return [entity_id, parent, grandparent, ..., root] for the given entity.
     Used e.g. by geofence lookup to fall back up the tree when a sub-entity has no config.

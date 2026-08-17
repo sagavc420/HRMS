@@ -829,6 +829,18 @@ Reported by user: (1) "distance not matched" for Pragati Chiknis & Ashwini Choug
 - Tested via curl: last-super demote blocked; promote inst.admin → demote sagar allowed; reverted to original roles.
 - Transfer procedure for user: promote new person to Super Admin → then change sagar's role.
 
+### Iteration 85 (Aug 2026) — SGI Faculty Performance Appraisal (4-part paper form digitised) + multi-institute HR
+User uploaded 4 docs (Teaching Form 2024-25, HOD Part, HOD Evaluation Guidelines, Director Part). Digitised as a new module inside Performance → first tab "Faculty Appraisal (SGI)".
+- **Backend** `routes/faculty_appraisal.py` (new): collections `fa_cycles`, `fa_forms`.
+  - `HOD_PARAMS` = the 24 Part-II parameters with multiplying factors (sum 140 → max 700), each carrying the verbatim HOD Evaluation Guidelines rows/items/notes; `ELIGIBLE_CUTOFF = 420`.
+  - Endpoints: GET /api/faculty-appraisal/meta (params + guidelines); cycles CRUD; GET /cycles/{id}/eligible-employees (DOJ cutoff + min-service-months rule → `eligible` flag + reason, descendant-entity aware); POST /cycles/{id}/assign (HR ticks/unticks then assigns); GET /forms (role-scoped: employee=own, hod=dept + own, hr/director=entity subtree); PUT /forms/{id}/save, /submit, /hr-absence, /evaluate, /director-approve, /return; GET /forms/{id}/report.
+  - Workflow statuses: pending → submitted → hod_evaluated → approved (plus `returned`).
+  - Guards: HOD cannot evaluate own form; a form flagged `is_hod` can be evaluated ONLY by Director (super_admin/principal/director); evaluation rejected unless all 24 parameters are scored; Director must give reasons when differing; staff cannot edit after submit.
+- **Frontend** `components/appraisal/`: FacultyAppraisalTab.js (role-aware table + Needs My Action / My Appraisal / All views), CycleManager.js (create cycle + "Set Who Can Fill" eligibility dialog), StaffAppraisalForm.js (Part I A/B — profile, theory/lab course tables, narrative blocks, faculty guardian, books/papers, feedback, strengths/weaknesses, admissions + revenue), EvaluationDialog.js (24 params, live total/700, inline guidelines per parameter, eligibility badge at 420), DirectorApprovalDialog.js (Part III agree/differ + Recommended/Not Recommended), printAppraisal.js (single consolidated A4 print: Part I A, Part I B, Records of Absence, Part II table, Part III, Director final remarks), faConstants.js.
+- **Multi-institute HR** ("HR for both institutes is the same"): users can carry `extra_entity_ids`; `helpers/entity_tree.get_user_entity_scope()`; `auth._apply_acting_entity()` honours an `X-Entity-Id` request header when inside the user's scope; GET /api/entities returns the whole scope; global fetch interceptor `lib/entityContext.js` sends the header; Layout institute switcher persists the choice + reloads; UserManagement Edit User dialog gained "Additional Institutes" checkboxes. Also fixed the pre-existing Radix crash in that dialog (`<SelectItem value="">` → `__none__` sentinel).
+- Tested: `backend/scripts/test_faculty_appraisal_e2e.py` (full chain + all permission guards) and `test_multi_institute_hr.py` both PASS; testing_agent iterations 77 & 78 (frontend E2E of assign → staff fill/submit → HOD evaluate → Director approve → Print, plus multi-institute switch) — all review items green after 2 fixes (descendant scoping on eligible-employees, UserManagement Select crash).
+- Director = existing super_admin / principal roles (user's choice); Records of Absence typed manually by HR.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

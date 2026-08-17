@@ -1,0 +1,56 @@
+{
+  "summary": "Iter 77 — SGI Faculty Performance Appraisal E2E (light backend + heavy frontend). Backend smoke: /api/faculty-appraisal/meta returns 24 params (factor sum 140×5=700); /cycles, /forms work; /cycles/{id}/eligible-employees works; multi-institute HR sees 2 entities via /api/entities. Frontend PASS: (a) Super Admin → Performance → tab-faculty-appraisal loads, Manage Cycles panel opens, created new cycle FY 2025-26 (facy_ce205e5529). (b) HOD login (hod.cs) — Faculty Appraisal is default, My Appraisal shows own form with NO Evaluate button (correct guard), Needs My Action shows T BD's form with Evaluate. Evaluation dialog renders 24 params + 24 guideline toggles + sticky total bar; scoring all 4s → 560/700 'Eligible for recommendation'; eval-confirm success toast 'Evaluation saved — 560/700 (eligible)' and form moves to 'Awaiting Director Approval'. (c) Super Admin acting as Director — Needs My Action shows Final Approval on T BD; DirectorApprovalDialog shows HOD score 560/Eligible, agree/differ + recommended/not-recommended radios; confirm → toast 'Appraisal recommended and finalised', row becomes Approved · 560/700 · Recommended. (d) Print button opens new window with 5328-byte HTML (contains '700', title 'Performance Appraisal — Test HOD CS'). (e) Multi-institute HR (hr.multi) — sidebar switcher lists BOTH 'Sanjay Ghodawat Institute(SGI)' and 'Sanjay Ghodawat Junior College'; selecting Junior College reloads and Employees page updates from 3 → 47 rows (X-Entity-Id scope switch confirmed). (f) Regression: Templates / Cycles / All Appraisals / Cross-Institute tabs all load without error. CRITICAL BLOCKERS found: (1) /users edit-dialog crashes with 'SelectItem must have a value prop that is not an empty string' (UserManagement.js lines 581 and 628 use value=\"\"). This blocks Super Admin from opening EditUserForm → cannot test Additional Institutes checkboxes at all. (2) New cycles are stamped with the CURRENT sidebar entity_id; when Super Admin sidebar is at parent 'Sou. Sushila Dhanchand Ghodawat Charitable Trust' (entity_f4d458e5), the cycle.entity_id is stored as that Trust and GET /cycles/{id}/eligible-employees returns employees=[] because it filters by exact entity_id (employees sit under child entity_a1b1dc51). The Assign dialog shows 'No staff found / 0 selected' → HR cannot assign anyone. Same descendant-scope bug pattern as iter76 salary_revision.list.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/faculty-appraisal/cycles/{cycle_id}/eligible-employees", "issue": "Filters employees by exact cycle.entity_id. When a cycle is created while the acting entity is a parent/trust (no direct employees), the endpoint returns employees=[] and the Assign dialog is empty. Should walk descendant tree via get_descendant_entity_ids like GET /salary-revisions/staff does.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/faculty-appraisal/cycles", "issue": "Silently stamps cycle.entity_id with acting entity — no validation that the entity actually contains employees. Users get a 'ghost' cycle."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "UserManagement.js EditUserForm", "issue": "Uncaught runtime error 'A <Select.Item /> must have a value prop that is not an empty string' — two <SelectItem value=\"\"> at UserManagement.js:581 (None (All Entities)) and :628 (None manager). Crashes the dialog immediately on open, blocks all user edits including the new 'Additional Institutes' feature.", "selector": "/users → Edit action", "priority": "CRITICAL"},
+      {"component": "CycleManager.js assign dialog", "issue": "'Eligibility' column badges are severely clipped/truncated; text overflows dialog boundary ('Joi aft 20 04') — column width too narrow or badge not truncating gracefully.", "selector": "assign-dialog table column 4", "priority": "MEDIUM"},
+      {"component": "Performance.js", "issue": "Multiple React hydration console errors on every load: <p> descendant of <div>, <tr> containing <span>, <span> child of <tbody>. Non-blocking but noisy and indicates malformed JSX in one of the appraisal tabs (Performance.js:863 area).", "selector": "Performance page", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "HR → New Cycle → Set Who Can Fill", "issue": "When HR/Super Admin creates a new cycle while sidebar is at a parent entity, the cycle is created but the Set Who Can Fill dialog lists ZERO employees (see backend issue #1). Users perceive feature as broken.", "affected_selectors": ["btn-assign-{cycle_id}", "elig-check-*", "assign-confirm"]},
+      {"flow": "Print consolidated report", "issue": "Print HTML is generated (5328 chars, contains '700') but literal headings 'Part I', 'Part II', 'Part III' not present in the emitted body text — either the headings use different casing/labels (e.g. 'PART I(A)') or are rendered as images. Please double-check the print template covers all three parts.", "affected_selectors": ["btn-print-{form_id}"]}
+    ],
+    "design_issues": [
+      {"screen": "Assign dialog (CycleManager)", "issues": ["Eligibility column badges clipped; consider widening column or truncating badge text with ellipsis + tooltip."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/test_reports/fa_admin.png",
+    "/app/test_reports/fa_cycles.png",
+    "/app/test_reports/fa_assign_dialog.png",
+    "/app/test_reports/eval_dialog.png",
+    "/app/test_reports/hod_confirmed.png",
+    "/app/test_reports/director_dialog.png",
+    "/app/test_reports/after_director.png",
+    "/app/test_reports/hr_junior.png",
+    "/app/test_reports/user_edit.png"
+  ],
+  "action_items": [
+    "URGENT: Replace <SelectItem value=\"\"> at UserManagement.js:581 and :628 with a non-empty sentinel value (e.g. value='__none__' + map to '' on submit). Currently blocks ALL user edits and the new Additional Institutes feature cannot be tested.",
+    "URGENT: In routes/faculty_appraisal.py list_eligible_employees, use get_descendant_entity_ids(cycle.entity_id) instead of exact entity match; OR stamp new cycle.entity_id with the first entity that actually has employees under the acting scope. Currently newly-created cycles are unusable when sidebar is at a parent entity.",
+    "Widen the 'Eligibility' column in Set Who Can Fill dialog or wrap the reason badge with truncate + tooltip.",
+    "Investigate hydration warnings on Performance.js (~line 863) — probably a <p> tag containing a block element and <span>/<tr> nesting inside a shadcn tab/table.",
+    "Confirm the consolidated print template includes all of Part I(A), Part I(B), Part II (24-row table + total/700), Records of Absence, Part III (agree/differ + recommendation + remarks). My assertion for 'Part I/II/III' literal strings failed; please verify manually."
+  ],
+  "critical_code_review_comments": [
+    "UserManagement.js:581 and :628 — <SelectItem value=\"\"> is a runtime crash in shadcn/Radix Select. Use a sentinel like '__none__' and convert to '' on submit.",
+    "routes/faculty_appraisal.py list_eligible_employees — same descendant-scope bug reported in iter76 for /salary-revisions. Use helpers.entity_tree.get_descendant_entity_ids on cycle.entity_id so parent-scope cycles can list all their descendants' employees.",
+    "CycleManager.js — the Assign dialog immediately renders even when the eligible-employees API returns an empty list; consider showing 'No employees under this cycle's entity (entity_id). Switch to a branch that owns employees.' explanatory message instead of the blank table."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "~90% (backend E2E already green per developer scripts; one HIGH-priority scoping bug on eligible-employees)", "frontend": "~80% — main faculty appraisal chain (HR create cycle → HOD evaluate → Director approve → Print → Multi-institute HR switch) works end-to-end; two critical blockers: user-edit crash and empty-assign-dialog"},
+  "seed_data_creation": "Created new cycle 'Faculty Performance Appraisal 2025-26' (facy_ce205e5529, entity_f4d458e5) — has 0 assignments due to the scoping bug. Advanced T BD's form in E2E 2024-25 cycle from Awaiting Evaluation → Awaiting Director Approval → Approved (560/700, Recommended). Test HOD CS form status unchanged (already Approved 420/700 Not Recommended before this iter).",
+  "should_call_test_agent_after_fix": true,
+  "should_main_agent_self_test": false,
+  "test_credentials": "sagar.chavan@sginstitute.in/admin123, hod.cs@sginstitute.in/hod123, test_emp_bd_8d06f5@example.com/emp123, hr.multi@sginstitute.in/hr123",
+  "context_for_next_testing_agent": "The E2E cycles 'E2E Faculty Appraisal 2024-25' (facy_d4159ef25a, facy_1c029e4fb7) plus my new 'Faculty Performance Appraisal 2025-26' (facy_ce205e5529) exist. T BD (EMPE294D70E) now has an Approved 2024-25 form with 560/700 Recommended; Test HOD CS still has 420/700 Not Recommended. To exercise a fresh fill→submit UI flow you need to (a) switch sidebar to Sanjay Ghodawat Junior College (entity_a1b1dc51) BEFORE creating a new cycle so cycle.entity_id points at a real employee-hosting entity, or (b) fix the descendant scoping bug in list_eligible_employees. Staff login blocked initially by 'Change Your Password' default-password modal — dismiss or reset the flag before staff-fill testing. Radix Select crash on /users → Edit blocks Additional Institutes checkboxes test entirely.",
+  "rca_of_the_issue": "Bug A (empty assign dialog): create_cycle stamps cycle.entity_id with the acting entity (from X-Entity-Id or user's primary entity). Super Admin's primary/scope is the Trust entity_f4d458e5 which has 0 direct employees; employees sit at child entity_a1b1dc51 (Junior College). GET /cycles/{id}/eligible-employees filters db.employees by exact entity_id → returns []. Fix: walk descendant tree via helpers.entity_tree.get_descendant_entity_ids(cycle.entity_id). Bug B (UserManagement crash): shadcn/Radix Select forbids SelectItem value=''; two such items exist to represent 'None (All Entities)' and 'None' (manager). Replace with sentinel value and translate on submit."
+}

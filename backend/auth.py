@@ -53,6 +53,25 @@ async def check_permission(user: dict, permission: str) -> bool:
     permissions = await get_user_permissions(user)
     return permission in permissions
 
+async def _apply_acting_entity(request: Request, user: dict) -> dict:
+    """Multi-institute support: if the client sends an `X-Entity-Id` header for an
+    institute inside the user's assigned scope (primary + extra_entity_ids + descendants),
+    act as if that institute is the user's entity. Super admins already see everything."""
+    acting = request.headers.get("x-entity-id")
+    if not acting or user.get("role") == "super_admin" or acting == user.get("entity_id"):
+        return user
+    try:
+        from helpers.entity_tree import get_user_entity_scope
+        scope = await get_user_entity_scope(user)
+    except Exception as e:
+        logger.error(f"acting-entity scope lookup failed: {e}")
+        return user
+    if acting in scope:
+        user["primary_entity_id"] = user.get("entity_id")
+        user["entity_id"] = acting
+    return user
+
+
 async def get_current_user(request: Request, credentials=Depends(security)) -> dict:
     session_token = request.cookies.get("session_token")
     if session_token:
@@ -67,7 +86,7 @@ async def get_current_user(request: Request, credentials=Depends(security)) -> d
                 user = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
                 if user:
                     user["permissions"] = await get_user_permissions(user)
-                    return user
+                    return await _apply_acting_entity(request, user)
     if credentials:
         token = credentials.credentials
         try:
@@ -75,7 +94,7 @@ async def get_current_user(request: Request, credentials=Depends(security)) -> d
             user = await db.users.find_one({"user_id": payload["user_id"]}, {"_id": 0})
             if user:
                 user["permissions"] = await get_user_permissions(user)
-                return user
+                return await _apply_acting_entity(request, user)
         except jwt.ExpiredSignatureError:
             raise HTTPException(status_code=401, detail="Token expired")
         except jwt.InvalidTokenError:

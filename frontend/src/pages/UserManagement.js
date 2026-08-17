@@ -527,6 +527,7 @@ function EditUserForm({ user, roles, entities, users, onSave, onCancel, isSuperA
     name: user.name || '',
     role: user.role || 'employee',
     entity_id: user.entity_id || '',
+    extra_entity_ids: user.extra_entity_ids || [],
     department: user.department || '',
     reports_to: user.reports_to || '',
     is_active: user.is_active !== false
@@ -570,14 +571,14 @@ function EditUserForm({ user, roles, entities, users, onSave, onCancel, isSuperA
       <div className="space-y-2">
         <Label>Entity</Label>
         <Select
-          value={formData.entity_id}
-          onValueChange={(value) => setFormData({ ...formData, entity_id: value })}
+          value={formData.entity_id || '__none__'}
+          onValueChange={(value) => setFormData({ ...formData, entity_id: value === '__none__' ? '' : value })}
         >
           <SelectTrigger>
             <SelectValue placeholder="Select entity" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="">None (All Entities)</SelectItem>
+            <SelectItem value="__none__">None (All Entities)</SelectItem>
             {entities?.map(entity => (
               <SelectItem key={entity.entity_id} value={entity.entity_id}>
                 {entity.name}
@@ -587,16 +588,44 @@ function EditUserForm({ user, roles, entities, users, onSave, onCancel, isSuperA
         </Select>
       </div>
       <div className="space-y-2">
+        <Label>Additional Institutes (multi-institute access)</Label>
+        <p className="text-xs text-slate-500">
+          Tick extra institutes this user should also be able to see and switch to — e.g. one HR
+          handling both Sanjay Ghodawat Institute and Sanjay Ghodawat Industrial Institute.
+        </p>
+        <div className="max-h-40 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+          {(entities || []).filter(e => e.entity_id !== formData.entity_id).map(entity => (
+            <div key={entity.entity_id} className="flex items-center gap-2">
+              <Checkbox
+                id={`extra-ent-${entity.entity_id}`}
+                data-testid={`extra-entity-${entity.entity_id}`}
+                checked={formData.extra_entity_ids.includes(entity.entity_id)}
+                onCheckedChange={(checked) => setFormData({
+                  ...formData,
+                  extra_entity_ids: checked
+                    ? [...formData.extra_entity_ids, entity.entity_id]
+                    : formData.extra_entity_ids.filter(id => id !== entity.entity_id)
+                })}
+              />
+              <Label htmlFor={`extra-ent-${entity.entity_id}`} className="text-sm font-normal cursor-pointer">
+                {entity.name}
+              </Label>
+            </div>
+          ))}
+          {(entities || []).length <= 1 && <p className="text-xs text-slate-400">No other institutes available</p>}
+        </div>
+      </div>
+      <div className="space-y-2">
         <Label>Reports To (for leave approval)</Label>
         <Select
-          value={formData.reports_to}
-          onValueChange={(value) => setFormData({ ...formData, reports_to: value })}
+          value={formData.reports_to || '__none__'}
+          onValueChange={(value) => setFormData({ ...formData, reports_to: value === '__none__' ? '' : value })}
         >
           <SelectTrigger>
             <SelectValue placeholder="Select supervisor" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="">None</SelectItem>
+            <SelectItem value="__none__">None</SelectItem>
             {users?.filter(u => u.user_id !== user.user_id && ['hod', 'principal', 'hr', 'admin'].includes(u.role)).map(u => (
               <SelectItem key={u.user_id} value={u.user_id}>
                 {u.name} ({u.role})

@@ -35,8 +35,28 @@
   case-insensitive email lookup and update by `user_id` (guaranteed unique) so
   mixed-case stored emails don't cause silent no-op updates.
 
-## Employee (role=employee) — comp-off visibility tests
-- Email: `test_emp_bd_8d06f5@example.com`
+## Employee (role=employee) — comp-off visibility tests- Email: `test_emp_bd_8d06f5@example.com`
 - Password: `emp123`
 - Role: employee, Linked Employee: `EMPE294D70E`
 - Password reset 2026-07-29 (Iter 75). Note: users collection stores hash in `password_hash` field.
+
+## HOD (Computer Science) — Faculty Appraisal Part II tests (added 2026-08-17)
+- Email: `hod.cs@sginstitute.in`
+- Password: `hod123`
+- Role: hod, Department: `Computer Science`, entity_id: `entity_a1b1dc51`
+- Linked Employee: `emp_test_hodcs` (DOJ 2020-06-01)
+- Seed script: `python3 /app/backend/scripts/seed_test_hod_cs.py`
+
+## Multi-institute HR — X-Entity-Id switch tests (added 2026-08-17)
+- Email: `hr.multi@sginstitute.in`
+- Password: `hr123`
+- Role: hr, primary entity_id: `entity_a1b1dc51` (Junior College)
+- extra_entity_ids: `["entity_5b6eba04"]` (Sanjay Ghodawat Institute / SGI)
+- Seed + verify: `python3 /app/backend/scripts/test_multi_institute_hr.py`
+
+## Director role note
+- Director actions (Part III + Final Remarks) are performed by `super_admin` / `principal` / `director` roles.
+- Use the Super Admin account above to test Director approval.
+
+## IMPORTANT — staff password rotated (2026-08-17, Iter 78)
+- `test_emp_bd_8d06f5@example.com` password is now `empNew78!` (was `emp123`) — rotated by the testing agent while dismissing the forced password-change modal.

@@ -25,6 +25,7 @@ import {
   Layers, Settings, BookOpen, GraduationCap, Shield, Users, ArrowRight
 } from 'lucide-react';
 import { toast } from 'sonner';
+import FacultyAppraisalTab from '../components/appraisal/FacultyAppraisalTab';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 const h = () => {
@@ -823,7 +824,7 @@ export default function Performance() {
     return actions;
   };
 
-  const defaultTab = isHR ? 'templates' : 'appraisals';
+  const defaultTab = 'faculty-appraisal';
 
   return (
     <div className="space-y-6" data-testid="performance-page">
@@ -861,11 +862,16 @@ export default function Performance() {
       {/* Tabs */}
       <Tabs defaultValue={defaultTab}>
         <TabsList>
+          <TabsTrigger value="faculty-appraisal" data-testid="tab-faculty-appraisal">Faculty Appraisal (SGI)</TabsTrigger>
           {isHR && <TabsTrigger value="templates" data-testid="tab-templates">Templates</TabsTrigger>}
           {isHR && <TabsTrigger value="cycles" data-testid="tab-cycles">Cycles</TabsTrigger>}
           <TabsTrigger value="appraisals" data-testid="tab-appraisals">{isEmployee ? 'My Appraisals' : 'All Appraisals'}</TabsTrigger>
           {isSuperAdmin && <TabsTrigger value="overview" data-testid="tab-overview">Cross-Institute</TabsTrigger>}
         </TabsList>
+
+        <TabsContent value="faculty-appraisal">
+          <FacultyAppraisalTab entityId={entityId} />
+        </TabsContent>
 
         {isHR && (
           <TabsContent value="templates">

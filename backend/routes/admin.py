@@ -266,6 +266,8 @@ async def update_user(user_id: str, user_data: UserUpdate, current_user: dict = 
         update_data["role_id"] = user_data.role_id
     if user_data.entity_id is not None:
         update_data["entity_id"] = user_data.entity_id
+    if user_data.extra_entity_ids is not None:
+        update_data["extra_entity_ids"] = [e for e in user_data.extra_entity_ids if e]
     if user_data.department is not None:
         update_data["department"] = user_data.department
     if user_data.reports_to is not None:
@@ -363,10 +365,13 @@ async def create_entity(entity_data: EntityCreate, current_user: dict = Depends(
 
 @router.get("/entities")
 async def get_entities(current_user: dict = Depends(get_current_user)):
-    """Get all entities"""
-    # Non-super-admins only see their assigned entity
-    if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
-        entities = await db.entities.find({"entity_id": current_user["entity_id"]}, {"_id": 0}).to_list(10)
+    """Get entities visible to the caller: their institute + any additionally assigned
+    institutes (`extra_entity_ids`) + all descendants. Super admins see everything."""
+    if current_user.get("role") != "super_admin" and (current_user.get("primary_entity_id") or current_user.get("entity_id")):
+        from helpers.entity_tree import get_user_entity_scope
+        scoped_user = {**current_user, "entity_id": current_user.get("primary_entity_id") or current_user.get("entity_id")}
+        scope = await get_user_entity_scope(scoped_user)
+        entities = await db.entities.find({"entity_id": {"$in": scope}}, {"_id": 0}).to_list(2000)
     else:
         entities = await db.entities.find({}, {"_id": 0}).to_list(2000)
     return entities

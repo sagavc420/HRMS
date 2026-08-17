@@ -25,6 +25,7 @@ import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
+import { getActiveEntityId, setActiveEntityId } from '../lib/entityContext';
 
 // Maps each sidebar path to the enabled_modules key the institute must have ticked.
 // Items NOT in this map are always shown (Dashboard, Employees, Settings, etc.).
@@ -229,8 +230,13 @@ export default function Layout() {
           return (a.name || '').localeCompare(b.name || '');
         });
         setEntities(data);
-        if (data.length > 0 && !selectedEntity && user?.role !== 'super_admin') {
+        const stored = getActiveEntityId();
+        const storedEntity = stored ? data.find(e => e.entity_id === stored) : null;
+        if (storedEntity) {
+          setSelectedEntity(storedEntity);
+        } else if (data.length > 0 && !selectedEntity && user?.role !== 'super_admin') {
           setSelectedEntity(data[0]);
+          setActiveEntityId(data.length > 1 ? data[0].entity_id : '');
         }
       }
     } catch (e) {
@@ -238,8 +244,16 @@ export default function Layout() {
     }
   };
 
-  const handleLogout = async () => {
-    await logout();
+  const handleSelectEntity = (entity) => {
+    const isSwitch = user?.role !== 'super_admin' && entity?.entity_id !== selectedEntity?.entity_id;
+    setActiveEntityId(entity?.entity_id || '');
+    setSelectedEntity(entity);
+    // Non-super-admin data is server-scoped to the acting institute — reload so every
+    // module refetches under the newly selected institute.
+    if (isSwitch) window.location.reload();
+  };
+
+  const handleLogout = async () => {    await logout();
     navigate('/login');
   };
 
@@ -298,7 +312,7 @@ export default function Layout() {
                 <DropdownMenuContent className="w-56">
                   {user?.role === 'super_admin' && (
                     <DropdownMenuItem
-                      onClick={() => setSelectedEntity(null)}
+                      onClick={() => { setActiveEntityId(''); setSelectedEntity(null); }}
                       data-testid="entity-option-all"
                     >
                       <div>
@@ -310,7 +324,7 @@ export default function Layout() {
                   {entities.map(entity => (
                     <DropdownMenuItem
                       key={entity.entity_id}
-                      onClick={() => setSelectedEntity(entity)}
+                      onClick={() => handleSelectEntity(entity)}
                       data-testid={`entity-option-${entity.entity_id}`}
                     >
                       <div>
