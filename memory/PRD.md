@@ -852,6 +852,10 @@ Reported on PRODUCTION: several staff could not register a face or mark attendan
 **Comp-Off Register**: new **Department filter** and a **sort dropdown defaulting to "Employee list order"** (uses the saved `display_order` from Employees → Rearrange, then department, then name). Backend `GET /api/comp-off/register` gained a `department` param, returns `display_order`, defaults to `sort=employee_list`; `helpers/excel.apply_sort()` and `lib/printReport.sortRows()` both learned the `employee_list` key; Excel export honours the department + sort.
 - Tested: testing_agent iteration_79 (5/6 items PASS, model-error branch not triggerable because the service worker serves `/models/*` and bypasses Playwright routing) + manual verification of the fixes above. Requires a **redeploy** to reach production.
 
+**Iteration 86b (Aug 2026) — follow-up from the user's production screenshots.** The phone showed a clear, well-lit, close-up face with a live camera yet a permanent "Face Not Found", and the old build's "Capture & Register" stayed disabled with no manual option in check-in mode. Two further recovery layers were added to `FaceAttendance.js`:
+- **Automatic CPU fallback while scanning**: some mobile GPUs return a working WebGL context but garbage from float-texture readback, so detection silently never succeeds. After ~8s of scanning with zero detections the component disposes the nets, switches TF.js to the `cpu` backend, reloads the models and continues ("Switched the face scanner to compatibility mode for your device"). The same fallback runs as a last resort inside `handleCapture`.
+- **Zoom-out (letterbox) pass**: a face held very close fills the frame and can be missed by the tiny detector. After ~5s the live scan switches to a zoomed-out copy of the frame, and two of the four capture passes use it (416@0.25 and 512@0.15). Verified in a 390px mobile viewport with a deliberately close-up face: detected at 0.98 confidence and registered successfully.
+
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 

@@ -62,6 +62,49 @@ async function loadModels() {
   return activeBackend;
 }
 
+// Some mobile GPUs (certain Mali / Adreno drivers) give a working WebGL context that returns
+// garbage from float-texture readback: the scan then runs forever and detects nothing, even
+// with a perfectly lit face. Falling back to the CPU backend is slower but always correct.
+let cpuFallbackDone = false;
+async function switchToCpuBackend() {
+  const tf = faceapi.tf;
+  if (!tf || cpuFallbackDone || activeBackend === 'cpu') return false;
+  cpuFallbackDone = true;
+  try {
+    faceapi.nets.tinyFaceDetector.dispose();
+    faceapi.nets.faceLandmark68Net.dispose();
+    faceapi.nets.faceRecognitionNet.dispose();
+  } catch { /* not loaded yet */ }
+  try {
+    await tf.setBackend('cpu');
+    await tf.ready();
+  } catch {
+    return false;
+  }
+  activeBackend = tf.getBackend() || 'cpu';
+  await Promise.all([
+    faceapi.nets.tinyFaceDetector.loadFromUri(MODELS_URL),
+    faceapi.nets.faceLandmark68Net.loadFromUri(MODELS_URL),
+    faceapi.nets.faceRecognitionNet.loadFromUri(MODELS_URL),
+  ]);
+  return true;
+}
+
+// A face held very close fills the whole frame, which the tiny detector can miss.
+// Re-drawing the frame smaller (letterboxed) restores a normal face-to-frame ratio.
+function zoomedOutFrame(video, scale = 0.6) {
+  const c = document.createElement('canvas');
+  c.width = video.videoWidth;
+  c.height = video.videoHeight;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, c.width, c.height);
+  const w = c.width * scale;
+  const h = c.height * scale;
+  ctx.drawImage(video, (c.width - w) / 2, (c.height - h) / 2, w, h);
+  return c;
+}
+
 // ============ FACE CAPTURE COMPONENT ============
 export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: externalLoading }) {
   const videoRef = useRef(null);
@@ -80,6 +123,7 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const detectionsRef = useRef(0);
   const lastErrRef = useRef('');
   const sensitiveRef = useRef(false);
+  const zoomOutRef = useRef(false);
   const autoTriggeredRef = useRef(false);
   const [canCapture, setCanCapture] = useState(false);
   const [modelError, setModelError] = useState('');
@@ -200,10 +244,11 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       const opts = sensitiveRef.current
         ? new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.25 })
         : new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
-      const detection = await faceapi.detectSingleFace(v, opts).withFaceLandmarks();
+      const input = zoomOutRef.current ? zoomedOutFrame(v) : v;
+      const detection = await faceapi.detectSingleFace(input, opts).withFaceLandmarks();
       consecutiveErrorsRef.current = 0;
 
-      if (canvasRef.current) {
+      if (canvasRef.current && !zoomOutRef.current) {
         const ds = { width: v.videoWidth, height: v.videoHeight };
         faceapi.matchDimensions(canvasRef.current, ds);
         const ctx = canvasRef.current.getContext('2d');
@@ -213,6 +258,9 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
           faceapi.draw.drawDetections(canvasRef.current, resized);
           faceapi.draw.drawFaceLandmarks(canvasRef.current, resized);
         }
+      } else if (canvasRef.current) {
+        const ctx = canvasRef.current.getContext('2d');
+        ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
       }
 
       if (detection) {
@@ -235,8 +283,30 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
         noFaceTicksRef.current += 1;
         // ~3s without a face: switch to the slower, far more sensitive scan
         if (noFaceTicksRef.current === 15) sensitiveRef.current = true;
-        if (noFaceTicksRef.current === 40) {
-          setHint('Tip: move closer, face a bright light and remove sunglasses/mask. You can also tap the button below to capture anyway.');
+        // ~5s: the face may be filling the whole frame — scan a zoomed-out copy
+        if (noFaceTicksRef.current === 25) {
+          zoomOutRef.current = true;
+          setStatus('Adjusting the scan for close-up faces...');
+        }
+        // ~8s and still nothing while frames ARE being processed: the GPU path is likely
+        // returning garbage on this device. Reload the models on the CPU backend.
+        if (noFaceTicksRef.current === 40 && !cpuFallbackDone && activeBackend !== 'cpu') {
+          setStatus('Switching to compatibility mode for this device...');
+          runningRef.current = false;
+          const ok = await switchToCpuBackend();
+          runningRef.current = true;
+          if (ok) {
+            noFaceTicksRef.current = 0;
+            zoomOutRef.current = false;
+            sensitiveRef.current = true;
+            setStatus('Compatibility mode active. Position your face in the frame');
+            toast.info('Switched the face scanner to compatibility mode for your device.');
+            schedule(0);
+            return;
+          }
+        }
+        if (noFaceTicksRef.current === 55) {
+          setHint('Tip: hold the phone about an arm\u2019s length away, face a bright light and remove sunglasses/mask. You can also tap the button below to capture anyway.');
         }
       }
     } catch (e) {
@@ -251,6 +321,7 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
     if (framesRef.current % 5 === 0) {
       setDiag(`${activeBackend || 'default'} · camera ${v?.videoWidth || 0}x${v?.videoHeight || 0} · scanned ${framesRef.current} · faces ${detectionsRef.current}`
         + (sensitiveRef.current ? ' · high-sensitivity' : '')
+        + (zoomOutRef.current ? ' · zoom-out' : '')
         + (lastErrRef.current ? ` · last error: ${lastErrRef.current}` : ''));
     }
     schedule();
@@ -271,21 +342,32 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
     try {
       const v = videoRef.current;
       if (v.paused) { try { await v.play(); } catch {} }
-      // Progressive passes — a weak/low-light camera that fails the fast scan usually
-      // succeeds on the larger, more sensitive pass. Never give up after one attempt.
+      // Progressive passes — a weak/low-light camera, a face held too close, or a broken GPU
+      // path usually succeeds on one of the later, more forgiving attempts. Never give up
+      // after one try.
       const passes = [
-        { inputSize: 320, scoreThreshold: 0.4 },
-        { inputSize: 416, scoreThreshold: 0.25 },
-        { inputSize: 512, scoreThreshold: 0.15 },
+        { inputSize: 320, scoreThreshold: 0.4, zoom: false },
+        { inputSize: 416, scoreThreshold: 0.25, zoom: false },
+        { inputSize: 416, scoreThreshold: 0.25, zoom: true },
+        { inputSize: 512, scoreThreshold: 0.15, zoom: true },
       ];
-      let detection = null;
-      for (const p of passes) {
-        // eslint-disable-next-line no-await-in-loop
-        detection = await faceapi
-          .detectSingleFace(v, new faceapi.TinyFaceDetectorOptions(p))
-          .withFaceLandmarks()
-          .withFaceDescriptor();
-        if (detection) break;
+      const runPasses = async () => {
+        for (const p of passes) {
+          const input = p.zoom ? zoomedOutFrame(v) : v;
+          // eslint-disable-next-line no-await-in-loop
+          const d = await faceapi
+            .detectSingleFace(input, new faceapi.TinyFaceDetectorOptions({ inputSize: p.inputSize, scoreThreshold: p.scoreThreshold }))
+            .withFaceLandmarks()
+            .withFaceDescriptor();
+          if (d) return d;
+        }
+        return null;
+      };
+      let detection = await runPasses();
+      if (!detection && !cpuFallbackDone && activeBackend !== 'cpu') {
+        // Last resort: this device's GPU path is not producing usable results.
+        setStatus('Switching to compatibility mode...');
+        if (await switchToCpuBackend()) detection = await runPasses();
       }
 
       if (!detection) {
