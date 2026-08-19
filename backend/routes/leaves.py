@@ -1616,6 +1616,7 @@ async def get_comp_off_credits(employee_id: Optional[str] = None,
 @router.get("/comp-off/register")
 async def comp_off_register(entity_id: Optional[str] = None,
                             sort: Optional[str] = None,
+                            department: Optional[str] = None,
                             format: Optional[str] = None,
                             current_user: dict = Depends(get_current_user)):
     """HR/Admin: every employee's comp-off credits with worked & expiry dates."""
@@ -1630,7 +1631,8 @@ async def comp_off_register(entity_id: Optional[str] = None,
         from helpers.entity_tree import get_descendant_entity_ids
         q["entity_id"] = {"$in": await get_descendant_entity_ids(scope_entity)}
     employees = await db.employees.find(
-        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1}).to_list(5000)
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1,
+            "display_order": 1}).to_list(5000)
     emp_map = {e["employee_id"]: e for e in employees}
     emp_ids = list(emp_map.keys())
     credits = await db.comp_off_credits.find(
@@ -1690,8 +1692,10 @@ async def comp_off_register(entity_id: Optional[str] = None,
             "total": bal.get("total", 0),
         })
     rows.sort(key=lambda r: (r["employee_name"] or "").lower())
+    if department and department != "all":
+        rows = [r for r in rows if (r.get("department") or "") == department]
     from helpers.excel import rows_to_xlsx, apply_sort
-    rows = apply_sort(rows, sort)
+    rows = apply_sort(rows, sort or "employee_list")
     if format == "excel":
         return rows_to_xlsx(
             "Comp-Off Register",

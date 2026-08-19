@@ -6,7 +6,7 @@
  *  - Face-api models: cache-first (large; rarely change)
  */
 
-const VERSION = 'sgi-hrms-v2';
+const VERSION = 'sgi-hrms-v3';
 const STATIC_CACHE = `${VERSION}-static`;
 const SHELL_CACHE = `${VERSION}-shell`;
 const MODEL_CACHE = `${VERSION}-models`;
@@ -50,18 +50,26 @@ self.addEventListener('fetch', (event) => {
     return; // let browser handle directly
   }
 
-  // Face-api models: cache-first (heavy, rarely change)
+  // Face-api models: cache-first (heavy, rarely change).
+  // Guard against ever caching/serving an HTML fallback page as a model file — that would
+  // permanently break face registration & attendance on that device.
   if (url.pathname.startsWith('/models/')) {
+    const isModelPayload = (res) => {
+      if (!res || res.status !== 200) return false;
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      return !ct.includes('text/html');
+    };
     event.respondWith(
       caches.open(MODEL_CACHE).then(async (cache) => {
         const cached = await cache.match(req);
-        if (cached) return cached;
+        if (isModelPayload(cached)) return cached;
+        if (cached) await cache.delete(req);   // poisoned entry — drop it
         try {
-          const res = await fetch(req);
-          if (res && res.status === 200) cache.put(req, res.clone());
+          const res = await fetch(req, { cache: 'reload' });
+          if (isModelPayload(res)) cache.put(req, res.clone());
           return res;
         } catch {
-          return cached || new Response('Network error', { status: 503 });
+          return new Response('Network error', { status: 503 });
         }
       })
     );

@@ -17,15 +17,49 @@ const MODELS_URL = '/models';
 
 // ============ MODEL LOADER ============
 let modelsLoaded = false;
+let activeBackend = '';
+
+export function getFaceBackend() {
+  return activeBackend;
+}
+
+// Some phones (older Android Chrome, iOS Safari in Low Power / Lockdown mode, or devices
+// where WebGL is blacklisted) leave TensorFlow.js without an initialised backend, which made
+// model loading fail with "Backend 'undefined' has not yet been initialized" — the user then
+// saw only a black box with the face circle and nothing ever happened. Pick a backend
+// explicitly, falling back all the way to CPU, before loading any model.
+async function initTfBackend() {
+  const tf = faceapi.tf;
+  if (!tf) return '';
+  const tryBackend = async (name) => {
+    try {
+      await tf.setBackend(name);
+      await tf.ready();
+      return tf.getBackend() === name;
+    } catch {
+      return false;
+    }
+  };
+  // WebGL first; straight to CPU if it is unavailable. (The wasm tier is skipped on purpose:
+  // the wasm binaries are not hosted with this build, so trying it only wasted seconds
+  // and logged hard errors on low-end phones.)
+  if (!(await tryBackend('webgl'))) {
+    await tryBackend('cpu');
+  }
+  try { await tf.ready(); } catch {}
+  return tf.getBackend() || '';
+}
 
 async function loadModels() {
-  if (modelsLoaded) return;
+  if (modelsLoaded) return activeBackend;
+  activeBackend = await initTfBackend();
   await Promise.all([
     faceapi.nets.tinyFaceDetector.loadFromUri(MODELS_URL),
     faceapi.nets.faceLandmark68Net.loadFromUri(MODELS_URL),
     faceapi.nets.faceRecognitionNet.loadFromUri(MODELS_URL),
   ]);
   modelsLoaded = true;
+  return activeBackend;
 }
 
 // ============ FACE CAPTURE COMPONENT ============
@@ -37,6 +71,19 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const detectStartRef = useRef(Date.now());
   const consecutiveErrorsRef = useRef(0);
   const noFaceTicksRef = useRef(0);
+  // Self-healing scan loop refs — the loop must NEVER die, otherwise the user is left
+  // staring at a live camera with a disabled button (the exact bug staff reported).
+  const runningRef = useRef(false);
+  const timerRef = useRef(null);
+  const tickRef = useRef(null);
+  const framesRef = useRef(0);
+  const detectionsRef = useRef(0);
+  const lastErrRef = useRef('');
+  const sensitiveRef = useRef(false);
+  const autoTriggeredRef = useRef(false);
+  const [canCapture, setCanCapture] = useState(false);
+  const [modelError, setModelError] = useState('');
+  const [diag, setDiag] = useState('');
   const [modelsReady, setModelsReady] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
@@ -48,14 +95,24 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const faceStableCountRef = useRef(0);
 
   useEffect(() => {
-    loadModels().then(() => {
-      setModelsReady(true);
-      setStatus('Models loaded. Starting camera...');
-      startCamera();
-    }).catch(() => setStatus('Failed to load face models. Please refresh the page.'));
+    startFlow();
     return () => stopCamera();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const startFlow = () => {
+    setModelError('');
+    setStatus('Loading face detection models...');
+    loadModels().then((backend) => {
+      setModelsReady(true);
+      setStatus(`Models loaded (${backend || 'default'}). Starting camera...`);
+      startCamera();
+    }).catch((e) => {
+      lastErrRef.current = e?.message || 'model load failed';
+      setModelError(lastErrRef.current);
+      setStatus('Could not load the face scanner.');
+    });
+  };
 
   // 20-second watchdog: if no face is captured by then, show the "having trouble?" panel.
   useEffect(() => {
@@ -79,13 +136,20 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        try { await videoRef.current.play(); } catch { /* iOS may reject the first play() — the loop retries */ }
         setCameraActive(true);
         setStatus('Position your face in the frame');
         detectStartRef.current = Date.now();
         consecutiveErrorsRef.current = 0;
         noFaceTicksRef.current = 0;
-        detectLoop();
+        framesRef.current = 0;
+        detectionsRef.current = 0;
+        sensitiveRef.current = false;
+        // Manual capture becomes available shortly after the camera starts, so nobody
+        // is ever blocked by a face outline that refuses to turn green.
+        setTimeout(() => setCanCapture(true), 3000);
+        runningRef.current = true;
+        schedule(0);
       }
     } catch (err) {
       const denied = err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError');
@@ -99,82 +163,137 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   };
 
   const stopCamera = () => {
+    runningRef.current = false;
+    if (timerRef.current) clearTimeout(timerRef.current);
     if (animRef.current) cancelAnimationFrame(animRef.current);
     if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
   };
 
-  const detectLoop = useCallback(async () => {
-    if (!videoRef.current || videoRef.current.paused) return;
-    try {
-      // 192 inputSize = roughly 6x faster than default 416 with similar real-world accuracy
-      // for cooperative selfie-style attendance use case
-      const detection = await faceapi
-        .detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions({ inputSize: 192, scoreThreshold: 0.45 }))
-        .withFaceLandmarks();
+  // Always reschedules while the camera is running — no code path may leave the loop dead.
+  const schedule = (delay = 200) => {
+    if (!runningRef.current) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      if (!runningRef.current) return;
+      if (tickRef.current) tickRef.current();
+    }, delay);
+  };
 
+  const tick = async () => {
+    if (!runningRef.current) return;
+    const v = videoRef.current;
+    try {
+      if (!v) { schedule(300); return; }
+      // Mobile browsers (iOS Safari / Android Chrome) frequently leave the element paused
+      // after the first play(), or pause it when the app is backgrounded. Recover instead of dying.
+      if (v.paused || v.ended) {
+        try { await v.play(); } catch { /* retry on the next tick */ }
+      }
+      if (!v.videoWidth || v.readyState < 2) {
+        setStatus('Waiting for the camera to start...');
+        schedule(300);
+        return;
+      }
+      framesRef.current += 1;
+      if (framesRef.current === 1) setStatus('Position your face in the frame');
+
+      const opts = sensitiveRef.current
+        ? new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.25 })
+        : new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
+      const detection = await faceapi.detectSingleFace(v, opts).withFaceLandmarks();
       consecutiveErrorsRef.current = 0;
 
-      if (canvasRef.current && videoRef.current) {
-        const ds = { width: videoRef.current.videoWidth, height: videoRef.current.videoHeight };
+      if (canvasRef.current) {
+        const ds = { width: v.videoWidth, height: v.videoHeight };
         faceapi.matchDimensions(canvasRef.current, ds);
         const ctx = canvasRef.current.getContext('2d');
         ctx.clearRect(0, 0, ds.width, ds.height);
-
         if (detection) {
-          setFaceDetected(true);
-          noFaceTicksRef.current = 0;
           const resized = faceapi.resizeResults(detection, ds);
           faceapi.draw.drawDetections(canvasRef.current, resized);
           faceapi.draw.drawFaceLandmarks(canvasRef.current, resized);
+        }
+      }
 
-          // Auto-trigger: face stable ~1.2s
-          if (mode === 'checkin' && !autoTriggered) {
-            faceStableCountRef.current += 1;
-            if (faceStableCountRef.current >= 6) {
-              setAutoTriggered(true);
-              handleCapture();
-              return;
-            }
+      if (detection) {
+        detectionsRef.current += 1;
+        setFaceDetected(true);
+        setCanCapture(true);
+        noFaceTicksRef.current = 0;
+        if (mode === 'checkin' && !autoTriggeredRef.current) {
+          faceStableCountRef.current += 1;
+          if (faceStableCountRef.current >= 6) {
+            autoTriggeredRef.current = true;
+            setAutoTriggered(true);
+            handleCapture();
+            return;   // handleCapture stops the camera on success
           }
-        } else {
-          setFaceDetected(false);
-          faceStableCountRef.current = 0;
-          noFaceTicksRef.current += 1;
-          // After ~10s of no face, surface targeted hints
-          if (noFaceTicksRef.current === 50) {
-            setHint('Tip: move closer to the camera, face a bright light, and remove sunglasses/mask.');
-          }
+        }
+      } else {
+        setFaceDetected(false);
+        faceStableCountRef.current = 0;
+        noFaceTicksRef.current += 1;
+        // ~3s without a face: switch to the slower, far more sensitive scan
+        if (noFaceTicksRef.current === 15) sensitiveRef.current = true;
+        if (noFaceTicksRef.current === 40) {
+          setHint('Tip: move closer, face a bright light and remove sunglasses/mask. You can also tap the button below to capture anyway.');
         }
       }
     } catch (e) {
+      lastErrRef.current = e?.message || String(e);
       consecutiveErrorsRef.current += 1;
-      if (consecutiveErrorsRef.current === 10) {
-        // Hard-fail toast — user sees something, not silence
-        toast.error('Face detection is having trouble. Please reload the page and try again.');
+      sensitiveRef.current = true;
+      if (consecutiveErrorsRef.current === 15) {
         setTooSlow(true);
-        setHint('Repeated detection errors. The page may need a reload.');
+        setHint(`Face scanner error: ${lastErrRef.current}`);
       }
     }
-    // Throttle to ~5fps
-    setTimeout(() => {
-      animRef.current = requestAnimationFrame(detectLoop);
-    }, 200);
-  }, [autoTriggered, mode]);
+    if (framesRef.current % 5 === 0) {
+      setDiag(`${activeBackend || 'default'} · camera ${v?.videoWidth || 0}x${v?.videoHeight || 0} · scanned ${framesRef.current} · faces ${detectionsRef.current}`
+        + (sensitiveRef.current ? ' · high-sensitivity' : '')
+        + (lastErrRef.current ? ` · last error: ${lastErrRef.current}` : ''));
+    }
+    schedule();
+  };
+
+  useEffect(() => { tickRef.current = tick; });
+
+  const copyDiag = async () => {
+    const text = `${diag || 'no scan data'} | ua: ${navigator.userAgent}`;
+    try { await navigator.clipboard.writeText(text); toast.success('Diagnostics copied — please send it to HR'); }
+    catch { toast.info(text); }
+  };
 
   const handleCapture = async () => {
     if (!videoRef.current || capturing) return;
     setCapturing(true);
     setStatus('Verifying face...');
     try {
-      const detection = await faceapi
-        .detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.45 }))
-        .withFaceLandmarks()
-        .withFaceDescriptor();
+      const v = videoRef.current;
+      if (v.paused) { try { await v.play(); } catch {} }
+      // Progressive passes — a weak/low-light camera that fails the fast scan usually
+      // succeeds on the larger, more sensitive pass. Never give up after one attempt.
+      const passes = [
+        { inputSize: 320, scoreThreshold: 0.4 },
+        { inputSize: 416, scoreThreshold: 0.25 },
+        { inputSize: 512, scoreThreshold: 0.15 },
+      ];
+      let detection = null;
+      for (const p of passes) {
+        // eslint-disable-next-line no-await-in-loop
+        detection = await faceapi
+          .detectSingleFace(v, new faceapi.TinyFaceDetectorOptions(p))
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+        if (detection) break;
+      }
 
       if (!detection) {
-        toast.error('No face captured. Move closer, ensure good lighting, and try again.');
+        toast.error('Could not read your face. Move closer, turn on more light, then tap the button again.');
+        sensitiveRef.current = true;
         setCapturing(false);
         setAutoTriggered(false);
+        autoTriggeredRef.current = false;
         faceStableCountRef.current = 0;
         return;
       }
@@ -193,8 +312,10 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       stopCamera();
       onCapture(descriptor, snapshot);
     } catch (e) {
-      toast.error('Face capture failed: ' + (e?.message || 'unknown error') + '. Please try again.');
+      lastErrRef.current = e?.message || 'unknown error';
+      toast.error('Face capture failed: ' + lastErrRef.current + '. Please try again.');
       setAutoTriggered(false);
+      autoTriggeredRef.current = false;
       faceStableCountRef.current = 0;
     }
     setCapturing(false);
@@ -206,7 +327,12 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
     detectStartRef.current = Date.now();
     noFaceTicksRef.current = 0;
     faceStableCountRef.current = 0;
+    consecutiveErrorsRef.current = 0;
+    sensitiveRef.current = true;
     setAutoTriggered(false);
+    autoTriggeredRef.current = false;
+    if (!runningRef.current) { runningRef.current = true; }
+    schedule(0);
   };
 
   return (
@@ -237,11 +363,36 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
           </div>
         )}
 
-        {!modelsReady && (
+        {!modelsReady && !modelError && (
           <div className="absolute inset-0 bg-black/70 flex items-center justify-center">
             <div className="text-center text-white">
               <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />
               <p className="text-sm">{status}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Model / scanner load failure — explicit, actionable, never an endless spinner */}
+        {modelError && (
+          <div className="absolute inset-0 bg-black/90 flex items-center justify-center px-4" data-testid="face-model-error">
+            <div className="text-center text-white space-y-3 max-w-xs">
+              <AlertTriangle className="w-10 h-10 mx-auto text-amber-400" />
+              <p className="text-sm font-semibold">Face scanner could not start on this device</p>
+              <p className="text-[11px] text-slate-300 break-words">{modelError}</p>
+              <p className="text-[11px] text-slate-300">
+                Check your internet, then tap Try Again. If it keeps failing, use Chrome (Android) or Safari (iPhone)
+                with normal power mode, or ask HR to mark your attendance manually.
+              </p>
+              <div className="flex gap-2 justify-center">
+                <Button size="sm" variant="outline" className="text-slate-900" onClick={startFlow} data-testid="face-model-retry">
+                  <RefreshCw className="w-4 h-4 mr-1.5" /> Try Again
+                </Button>
+                {onCancel && (
+                  <Button size="sm" variant="outline" className="text-slate-900" onClick={onCancel} data-testid="face-model-cancel">
+                    Cancel
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -271,15 +422,15 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
                 <li>Remove sunglasses or face mask</li>
                 <li>Switch to your phone if you're on laptop with weak camera</li>
               </ul>
-              <div className="flex gap-2 justify-center pt-2">
-                <Button size="sm" variant="outline" className="text-slate-900" onClick={handleRetry} data-testid="face-trouble-retry">
+              <div className="flex gap-2 justify-center pt-2 flex-wrap">
+                <Button size="sm" className="bg-white text-slate-900 hover:bg-slate-100" onClick={handleRetry} data-testid="face-trouble-retry">
                   <RefreshCw className="w-4 h-4 mr-1.5" /> Try Again
                 </Button>
-                <Button size="sm" variant="outline" className="text-slate-900" onClick={() => window.location.reload()} data-testid="face-trouble-reload">
+                <Button size="sm" className="bg-white text-slate-900 hover:bg-slate-100" onClick={() => window.location.reload()} data-testid="face-trouble-reload">
                   Reload Page
                 </Button>
                 {onCancel && (
-                  <Button size="sm" variant="outline" className="text-slate-900" onClick={onCancel} data-testid="face-trouble-cancel">
+                  <Button size="sm" className="bg-white text-slate-900 hover:bg-slate-100" onClick={onCancel} data-testid="face-trouble-cancel">
                     Cancel
                   </Button>
                 )}
@@ -309,35 +460,43 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
         )}
       </div>
 
-      {/* Actions — manual capture for register mode */}
-      {mode === 'register' && (
-        <div className="flex gap-2 justify-center">
-          {onCancel && (
-            <Button variant="outline" onClick={() => { stopCamera(); onCancel(); }} data-testid="face-cancel-btn">
-              Cancel
-            </Button>
-          )}
-          <Button
-            onClick={handleCapture}
-            disabled={!faceDetected || capturing || externalLoading}
-            className="bg-[#DC2626] hover:bg-[#B91C1C] text-white min-w-[150px]"
-            data-testid="face-capture-btn"
-          >
-            {capturing || externalLoading ? (
-              <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Processing...</>
-            ) : (
-              <><Camera className="w-4 h-4 mr-2" /> Capture & Register</>
-            )}
-          </Button>
-        </div>
-      )}
-
-      {/* Cancel only for checkin mode */}
-      {mode === 'checkin' && onCancel && (
-        <div className="flex justify-center">
-          <Button variant="outline" size="sm" onClick={() => { stopCamera(); onCancel(); }} data-testid="face-cancel-btn">
+      {/* Actions — a manual capture is ALWAYS reachable once the camera is up, so a face
+          outline that never turns green can no longer block registration or attendance. */}
+      <div className="flex gap-2 justify-center flex-wrap">
+        {onCancel && (
+          <Button variant="outline" onClick={() => { stopCamera(); onCancel(); }} data-testid="face-cancel-btn">
             Cancel
           </Button>
+        )}
+        <Button
+          onClick={handleCapture}
+          disabled={(!faceDetected && !canCapture) || capturing || externalLoading}
+          className="bg-[#DC2626] hover:bg-[#B91C1C] text-white min-w-[180px]"
+          data-testid={mode === 'register' ? 'face-capture-btn' : 'face-manual-checkin-btn'}
+        >
+          {capturing || externalLoading ? (
+            <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Processing...</>
+          ) : mode === 'register' ? (
+            <><Camera className="w-4 h-4 mr-2" /> {faceDetected ? 'Capture & Register' : 'Capture Anyway'}</>
+          ) : (
+            <><Camera className="w-4 h-4 mr-2" /> {faceDetected ? 'Mark Attendance Now' : 'Try Anyway'}</>
+          )}
+        </Button>
+      </div>
+
+      {!faceDetected && canCapture && !capturing && (
+        <p className="text-[11px] text-center text-slate-500" data-testid="face-capture-anyway-hint">
+          Outline not turning green? Tap the button — we will do a slower, more sensitive scan.
+        </p>
+      )}
+
+      {/* Diagnostics — lets a stuck user send HR the exact reason */}
+      {cameraActive && (
+        <div className="flex items-center justify-center gap-2 text-[10px] text-slate-400" data-testid="face-diagnostics">
+          <span className="truncate max-w-[70%]">{diag || 'starting scan...'}</span>
+          <button type="button" onClick={copyDiag} className="underline hover:text-slate-600" data-testid="face-diag-copy">
+            Copy details
+          </button>
         </div>
       )}
     </div>
@@ -533,12 +692,15 @@ function AttendanceReadiness({ location }) {
   // GPS state
   let gpsLabel = 'Waiting for GPS…';
   let gpsColor = 'amber';
-  if (permState === 'denied') { gpsLabel = 'GPS Blocked'; gpsColor = 'red'; }
-  else if (location && location.accuracy) {
+  if (location && location.accuracy != null) {
     const acc = Math.round(location.accuracy);
     if (acc <= 50) { gpsLabel = `Active (${acc}m)`; gpsColor = 'green'; }
     else if (acc <= 200) { gpsLabel = `Active (${acc}m)`; gpsColor = 'amber'; }
     else { gpsLabel = `Weak (${acc}m)`; gpsColor = 'red'; }
+  } else if (location) {
+    gpsLabel = 'Active'; gpsColor = 'green';
+  } else if (permState === 'denied') {
+    gpsLabel = 'GPS Blocked'; gpsColor = 'red';
   }
 
   // In-range — we don't know definitively until backend checks; we surface "Will verify on submit"

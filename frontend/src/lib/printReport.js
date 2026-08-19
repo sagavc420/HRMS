@@ -14,6 +14,10 @@ export const sortRows = (rows, sort, dateKey) => {
   const name = r => (r.employee_name || '').toLowerCase();
   const dept = r => (r.department || '').toLowerCase();
   switch (sort) {
+    case 'employee_list': {
+      const ord = r => (r.display_order == null ? 1e9 : Number(r.display_order));
+      return [...rows].sort((a, b) => ord(a) - ord(b) || dept(a).localeCompare(dept(b)) || name(a).localeCompare(name(b)));
+    }
     case 'name_asc': return [...rows].sort((a, b) => name(a).localeCompare(name(b)));
     case 'name_desc': return [...rows].sort((a, b) => name(b).localeCompare(name(a)));
     case 'department': return [...rows].sort((a, b) => dept(a).localeCompare(dept(b)) || name(a).localeCompare(name(b)));

@@ -24,7 +24,8 @@ export const CompOffRegister = ({ selectedEntity }) => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
-  const [sort, setSort] = useState('name_asc');
+  const [dept, setDept] = useState('all');
+  const [sort, setSort] = useState('employee_list');
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -38,10 +39,13 @@ export const CompOffRegister = ({ selectedEntity }) => {
 
   useEffect(() => { fetchRows(); }, [fetchRows]);
 
+  const departments = [...new Set(rows.map(r => r.department).filter(Boolean))].sort();
+
   const filtered = sortRows(rows.filter(r => {
     if (filter === 'with_balance' && !(r.balance > 0)) return false;
     if (filter === 'expiring_soon' && !(r.credits || []).some(c => c.status === 'expiring_soon')) return false;
     if (filter === 'expired' && !(r.credits || []).some(c => c.status === 'expired')) return false;
+    if (dept !== 'all' && (r.department || '') !== dept) return false;
     const s = search.toLowerCase();
     return !s || (r.employee_name || '').toLowerCase().includes(s) || (r.employee_id || '').toLowerCase().includes(s);
   }), sort);
@@ -49,6 +53,7 @@ export const CompOffRegister = ({ selectedEntity }) => {
   const handleExcel = async () => {
     try {
       const params = new URLSearchParams({ format: 'excel', sort });
+      if (dept !== 'all') params.append('department', dept);
       if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
       await downloadFile(`${API_URL}/api/comp-off/register?${params}`, 'comp_off_register.xlsx', getHeaders());
     } catch (e) { toast.error(e.message); }
@@ -71,9 +76,17 @@ export const CompOffRegister = ({ selectedEntity }) => {
             <SelectItem value="expired">Has expired</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={sort} onValueChange={setSort}>
-          <SelectTrigger className="w-full md:w-40" data-testid="co-register-sort"><SelectValue /></SelectTrigger>
+        <Select value={dept} onValueChange={setDept}>
+          <SelectTrigger className="w-full md:w-48" data-testid="co-register-dept-filter"><SelectValue placeholder="All departments" /></SelectTrigger>
           <SelectContent>
+            <SelectItem value="all">All departments</SelectItem>
+            {departments.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={sort} onValueChange={setSort}>
+          <SelectTrigger className="w-full md:w-48" data-testid="co-register-sort"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="employee_list">Employee list order</SelectItem>
             <SelectItem value="name_asc">Name (A–Z)</SelectItem>
             <SelectItem value="name_desc">Name (Z–A)</SelectItem>
             <SelectItem value="department">Department</SelectItem>

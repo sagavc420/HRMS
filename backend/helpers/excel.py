@@ -33,6 +33,12 @@ def apply_sort(rows: list, sort: str, name_key: str = "employee_name",
                dept_key: str = "department", date_key: str = None):
     if not sort or not rows:
         return rows
+    if sort == "employee_list":
+        # Same order as the Employees list: saved display_order, then department & name
+        return sorted(rows, key=lambda r: (
+            float(r.get("display_order") if r.get("display_order") is not None else 1e9),
+            (r.get(dept_key) or "").lower(),
+            (r.get(name_key) or "").lower()))
     if sort == "name_asc":
         return sorted(rows, key=lambda r: (r.get(name_key) or "").lower())
     if sort == "name_desc":

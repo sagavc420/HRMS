@@ -158,7 +158,8 @@ export default function Settings() {
       </div>
 
       <Tabs defaultValue="profile" className="space-y-6">
-        <TabsList>
+        <div className="w-full max-w-full overflow-x-auto -mx-3 px-3 md:mx-0 md:px-0">
+        <TabsList className="w-max">
           <TabsTrigger value="profile" data-testid="tab-profile">
             <User className="w-4 h-4 mr-2" />
             Profile
@@ -184,6 +185,7 @@ export default function Settings() {
             Audit Trail
           </TabsTrigger>
         </TabsList>
+        </div>
 
         {/* Profile Tab */}
         <TabsContent value="profile">

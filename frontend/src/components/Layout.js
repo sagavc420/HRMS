@@ -372,7 +372,7 @@ export default function Layout() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-h-screen">
+      <div className="flex-1 flex flex-col min-h-screen min-w-0">
         {/* Header */}
         <header className="sticky top-0 z-40 bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-3 md:px-4 lg:px-8 py-3 md:py-4">
           <div className="flex items-center justify-between">
@@ -461,7 +461,7 @@ export default function Layout() {
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-3 md:p-4 lg:p-8 overflow-auto pb-bottom-nav">
+        <main className="flex-1 min-w-0 max-w-full p-3 md:p-4 lg:p-8 overflow-x-hidden overflow-y-auto pb-bottom-nav">
           <Outlet context={{ selectedEntity, entities, setSelectedEntity }} />
         </main>
       </div>

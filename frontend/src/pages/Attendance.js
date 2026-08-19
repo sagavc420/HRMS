@@ -1571,7 +1571,7 @@ export default function Attendance() {
       </div>
 
       <Tabs defaultValue={defaultTab} className="w-full">
-        <div className="overflow-x-auto -mx-3 px-3 md:mx-0 md:px-0">
+        <div className="w-full max-w-full overflow-x-auto -mx-3 px-3 md:mx-0 md:px-0">
         <TabsList className="grid w-full min-w-[720px] md:min-w-0" style={{ gridTemplateColumns: `repeat(${tabCount}, 1fr)` }}>
           <TabsTrigger value="my-attendance" data-testid="tab-my-attendance" className="flex items-center gap-1.5">
             <MapPin className="w-4 h-4" />
