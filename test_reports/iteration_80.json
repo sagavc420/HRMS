@@ -1,0 +1,70 @@
+{
+  "summary": "Tested the comp-off ledger fix end-to-end (backend + UI). 13/13 pytest cases pass in /app/backend/tests/test_iter80_comp_off_ledger.py: register reconciliation (Total Credited = ledger Taken + Lapsed + Balance for every row), register vs /api/leaves/balance parity, department/sort filters, Excel export (Lapsed column present), POST /api/comp-off/resync (single + scope, 403 for employee), /api/comp-off/credits used_days/remaining_days/is_expired, employee-vs-HR balance parity, credit->apply->approve->consume (FIFO), delete approved comp-off releases the day, and the NON comp-off regression (Casual Leave deducts on approve, restores on delete, no deduction on reject). UI: Leave Policy -> Comp-Off Register reconciles per row, per-credit 'taken 1d / 1d left / Fully used / Lapsed <date> / expires <date>' all render, new Lapsed column present, dept filter + Employee-list-order sort + Excel button work. Injected real drift (consumed reset to 0 on 2 consumed credits) -> yellow co-register-drift-warning appeared with 'ledger 0' hint; clicking Recalculate rebuilt the ledger, warning disappeared and numbers reconciled (6 = 2+0+4). HR approval dialog for a pending Compensatory Off showed 'Compensatory Off 4 / 6' with NO INSUFFICIENT warning, approval succeeded and the register then showed that credit 'Fully used' with balance 3/6. Employee side (Leaves page CompOffValidity card) shows the same balance as HR (3) with Used/Expires per credit. ONE CRITICAL data-loss bug found: comp-off balances that exist in leave_balances but have no ledger credits are silently zeroed on the first read of the balance endpoints (22 employees currently at risk; 1 already wiped during testing).",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "GET /api/leaves/balance/{employee_id}, GET /api/me/leave-balance (helpers/comp_off.sync_balance)",
+        "issue": "DATA LOSS: when an employee has a Compensatory Off row in leave_balances but ZERO documents in comp_off_credits, sync_balance() overwrites the projection with total=0/used=0/balance=0. Reproduced: EMP87E47C64 had {total:10, balance:10}; a single GET /api/leaves/balance/EMP87E47C64 turned it into {total:0.0, balance:0.0, comp_off_synced_at:...} and the endpoint now returns no comp-off row at all. 22 employees currently hold 10 comp-off days each with no ledger credits (EMP0ED9E935, EMP25BD8A89, EMP88CCE5AF, EMPF25F4139, EMPE557F579, EMP93C2D01C, EMPE7DD3784, EMPD171BE99, EMP13B83F60, EMP8A408606, EMP3DCC71A9, EMP6B902AF3, EMP883540FF, EMP51C672C2, EMP6E55316A, EMPCE7EECB9, EMPA09EAC8A, EMP3A082235, EMP77AAF186, EMP932C2819, EMP955ABF72, EMPC6B2B36C) - every one of them loses its balance the moment HR opens the approval dialog / the employee opens the dashboard. Suggested fix: in sync_balance, if the ledger has no credits but the existing leave_balances doc has total>0, either bootstrap a credit (days=total-used, worked_on unknown, no expiry) or skip the projection write entirely instead of zeroing.",
+        "priority": "CRITICAL"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "GET /api/comp-off/register",
+        "issue": "Same root cause as above: employees whose comp-off lives only in leave_balances (no ledger credit) are rendered as 0 credited / 0 balance ('No worked-date on record') even though Leave Policy > All Balances shows 10 days, and in_sync stays true, so the drift warning does not flag them. Register should surface an 'unbacked balance' state instead of silently showing 0."
+      },
+      {
+        "endpoint": "GET /api/comp-off/register",
+        "issue": "Rows are emitted for employees with an all-zero comp-off balance doc and no credits/taken days (e.g. EMP8A408606, EMPA7AD269E-style rows) even though the code intends to skip them; they show 0/0/0/0 and add noise to the register."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Dashboard.js comp-off validity panel (data-testid=comp-off-validity-panel)",
+        "issue": "Not migrated to the new ledger fields. It ignores used_days/remaining_days, so a credit that was fully TAKEN is displayed as 'Expired' with strike-through (verified: worked 2026-07-12 credit shown 'Expired' on Dashboard while the Leaves page card correctly shows '1 taken / Used'), and consumed-but-live credits show no 'taken' marker. It also slices to 5 credits with no 'x more' hint. Dashboard and Leaves page therefore disagree - reuse the CompOffValidity component.",
+        "selector": "[data-testid=\"comp-off-validity-panel\"]",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "Leaves page (All Leave Requests filters)",
+        "issues": ["Date-range filters use native browser date inputs (mm/dd/yyyy) instead of the shadcn calendar used elsewhere"]
+      },
+      {
+        "screen": "Comp-Off Register",
+        "issues": ["Zero-value rows render the balance in text-slate-300 on white which is very low contrast"]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter80_comp_off_ledger.py",
+    "/app/backend/scripts/iter80_ui_seed.py",
+    "/app/test_reports/pytest/iter80.xml"
+  ],
+  "action_items": [
+    "CRITICAL: stop sync_balance() from zeroing a comp-off leave_balances row when the ledger has no credits (bootstrap a credit or skip the write); then restore the 10 comp-off days for EMP87E47C64 that were wiped during this test run and protect the 22 listed employees before they are read.",
+    "Update the Dashboard comp-off validity panel to use used_days/remaining_days/status (or reuse <CompOffValidity/>) so 'Used' vs 'Lapsed' matches the Leaves page.",
+    "Consider surfacing 'balance without worked-date/ledger credit' in the register (and in in_sync/drift detection) instead of showing 0.",
+    "Minor: suppress all-zero register rows as the code already intends."
+  ],
+  "critical_code_review_comments": [
+    "helpers/comp_off.py sync_balance(): the projection is written unconditionally from the ledger; with an empty ledger it writes zeros over an existing HR-assigned balance. Guard with 'if not credits and existing.total > 0: return' or seed a bootstrap credit.",
+    "routes/leaves.py comp_off_register(): the skip condition for empty rows is ineffective for employees whose balance doc exists with 0s and it hides unbacked balances; also the register never self-heals (only expire_due_credits), so drift is only visible, never auto-fixed - acceptable, but document that the Recalculate button is the only fix path.",
+    "routes/leaves.py is 1900 lines - split the comp-off endpoints into their own router module."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter80_comp_off_ledger.py (new)",
+    "/app/backend/scripts/iter80_ui_seed.py (new)"
+  ],
+  "success_rate": {"backend": "100% (13/13 pytest) for the comp-off ledger scope, but 1 critical data-loss defect found outside the assertions", "frontend": "90% (register + approval dialog + employee card pass; Dashboard validity panel stale)"},
+  "seed_data_creation": "Credited comp-off days to EMPE294D70E via PUT /api/employees/{id}/leave-balance and applied/approved TEST_iter80 comp-off + casual leaves; all TEST_iter80 leaves deleted and the extra credits (worked 2026-08-18/19) removed afterwards, then resynced - EMPE294D70E is back to credited 2 / taken 1 / lapsed 0 / balance 1, in_sync true. Injected drift (consumed=0) was healed via the Recalculate button.",
+  "should_call_test_agent_after_fix": true,
+  "should_main_agent_self_test": false,
+  "test_credentials": "sagar.chavan@sginstitute.in/admin123 (super admin); test_emp_bd_8d06f5@example.com/empNew78! (employee EMPE294D70E, entity_a1b1dc51 - remember to switch the sidebar entity selector to entity_a1b1dc51 to see this employee's leaves)",
+  "context_for_next_testing_agent": "Run pytest /app/backend/tests/test_iter80_comp_off_ledger.py for the comp-off ledger regression (self-contained, picks free leave dates automatically, cleans up). For UI: login as super admin, switch entity selector to entity-option-entity_a1b1dc51, Leave Policy -> tab-comp-off-register; drift can be injected by setting consumed=0 on a consumed comp_off_credits doc for EMPE294D70E, then verify co-register-drift-warning + co-register-resync-btn. HR approval dialog is reached from Leaves -> All Leave Requests -> approve-leave-{id} (comp-off requests sit at 'Pending HOD', they do not appear in the super admin's 'Pending My Approval' tab). After the data-loss fix, re-verify the 22 employees listed in backend_issues still show 10 comp-off days after calling /api/leaves/balance/{id}.",
+  "rca_of_the_issue": "The new design makes comp_off_credits the source of truth and leave_balances a pure projection. sync_balance() is called on every read of /api/leaves/balance/{id} and /api/me/leave-balance whenever a comp-off balance row exists, and it writes summarise(credits) verbatim. For employees whose comp-off days were assigned by a path that never created a ledger credit (legacy rows, policy application, imports/recalculate), the ledger is empty, so summarise returns zeros and the previously visible 10-day balance is permanently overwritten with 0 (confirmed on EMP87E47C64). rebuild_from_leaves() cannot recover it either because it also short-circuits on an empty credit list."
+}

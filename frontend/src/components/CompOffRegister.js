@@ -8,7 +8,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from './ui/select';
-import { Search, Clock3, Download } from 'lucide-react';
+import { Search, Clock3, Download, RefreshCw, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { downloadFile, sortRows } from '../lib/printReport';
@@ -26,6 +26,7 @@ export const CompOffRegister = ({ selectedEntity }) => {
   const [filter, setFilter] = useState('all');
   const [dept, setDept] = useState('all');
   const [sort, setSort] = useState('employee_list');
+  const [resyncing, setResyncing] = useState(false);
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -58,6 +59,23 @@ export const CompOffRegister = ({ selectedEntity }) => {
       await downloadFile(`${API_URL}/api/comp-off/register?${params}`, 'comp_off_register.xlsx', getHeaders());
     } catch (e) { toast.error(e.message); }
   };
+
+  const handleResync = async () => {
+    setResyncing(true);
+    try {
+      const res = await fetch(`${API_URL}/api/comp-off/resync`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify(selectedEntity ? { entity_id: selectedEntity.entity_id } : {}),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message);
+      fetchRows();
+    } catch (e) { toast.error(e.message); }
+    finally { setResyncing(false); }
+  };
+
+  const outOfSync = rows.filter(r => r.in_sync === false).length;
 
   return (
     <div className="space-y-4" data-testid="comp-off-register">
@@ -96,7 +114,21 @@ export const CompOffRegister = ({ selectedEntity }) => {
         <Button variant="outline" onClick={handleExcel} disabled={filtered.length === 0} data-testid="co-register-excel-btn">
           <Download className="w-4 h-4 mr-1.5" />Excel
         </Button>
+        <Button variant="outline" onClick={handleResync} disabled={resyncing} data-testid="co-register-resync-btn">
+          <RefreshCw className={`w-4 h-4 mr-1.5 ${resyncing ? 'animate-spin' : ''}`} />Recalculate
+        </Button>
       </div>
+
+      {outOfSync > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-sm"
+          data-testid="co-register-drift-warning">
+          <AlertTriangle className="w-4 h-4 text-amber-600" />
+          <span className="text-amber-800 dark:text-amber-200">
+            {outOfSync} staff member{outOfSync > 1 ? 's have' : ' has'} comp-off credits that do not match their taken
+            leaves. Tap <strong>Recalculate</strong> to rebuild the balances from the credit and leave records.
+          </span>
+        </div>
+      )}
 
       {loading ? (
         <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-12 bg-slate-100 rounded animate-pulse" />)}</div>
@@ -112,6 +144,7 @@ export const CompOffRegister = ({ selectedEntity }) => {
                     <TableHead>Worked Date → Expiry <p className="text-[9px] font-normal text-slate-400">each credit</p></TableHead>
                     <TableHead className="text-center">Total Credited</TableHead>
                     <TableHead className="text-center">Taken</TableHead>
+                    <TableHead className="text-center">Lapsed</TableHead>
                     <TableHead className="text-center">Remaining Balance</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -131,21 +164,47 @@ export const CompOffRegister = ({ selectedEntity }) => {
                           <span className="text-[11px] text-amber-600">No worked-date on record</span>
                         ) : (
                           <div className="space-y-1">
-                            {r.credits.map(c => (
+                            {r.credits.map(c => {
+                              const noExpiry = (c.expires_at || '').startsWith('9999');
+                              return (
                               <div key={c.credit_id}
-                                className={`flex items-center gap-2 text-[11px] px-2 py-1 rounded ${c.status === 'expired' ? 'bg-slate-100 text-slate-400 line-through' : c.status === 'expiring_soon' ? 'bg-red-50' : 'bg-amber-50'}`}
+                                className={`flex flex-wrap items-center gap-x-2 text-[11px] px-2 py-1 rounded ${
+                                  c.status === 'expired' ? 'bg-slate-100 text-slate-400'
+                                    : c.status === 'used' ? 'bg-blue-50 text-blue-700'
+                                    : c.status === 'expiring_soon' ? 'bg-red-50' : 'bg-amber-50'}`}
                                 data-testid={`co-credit-${c.credit_id}`}>
-                                <span>Worked <strong>{c.worked_on || c.credited_on}</strong> ({c.days}d)</span>
-                                <span className={`font-semibold ml-auto ${c.status === 'expired' ? '' : c.status === 'expiring_soon' ? 'text-red-600' : 'text-amber-700'}`}>
-                                  {c.status === 'expired' ? 'Expired ' + c.expires_at : `→ expires ${c.expires_at}${c.days_left != null && c.days_left <= 5 ? ` (${c.days_left}d left)` : ''}`}
+                                <span className={c.status === 'expired' ? 'line-through' : ''}>
+                                  {c.worked_on
+                                    ? <>Worked <strong>{c.worked_on}</strong> ({c.days}d)</>
+                                    : <>Carried balance ({c.days}d) — no worked date on record</>}
+                                </span>
+                                {c.used_days > 0 && (
+                                  <span className="text-blue-700">· taken {c.used_days}d</span>
+                                )}
+                                {c.remaining_days > 0 && c.status !== 'expired' && (
+                                  <span className="text-emerald-700">· {c.remaining_days}d left</span>
+                                )}
+                                <span className={`font-semibold ml-auto ${
+                                  c.status === 'expired' ? '' : c.status === 'used' ? 'text-blue-700'
+                                    : c.status === 'expiring_soon' ? 'text-red-600' : 'text-amber-700'}`}>
+                                  {c.status === 'used' ? 'Fully used'
+                                    : c.status === 'expired' ? `Lapsed ${c.expires_at}`
+                                    : noExpiry ? 'No expiry set'
+                                    : `→ expires ${c.expires_at}${c.days_left != null && c.days_left <= 5 ? ` (${c.days_left}d left)` : ''}`}
                                 </span>
                               </div>
-                            ))}
+                            );})}
                           </div>
                         )}
                       </TableCell>
                       <TableCell className="text-center align-top text-sm">{r.total_credited}</TableCell>
-                      <TableCell className="text-center align-top text-sm text-blue-700 font-medium">{r.taken_days}</TableCell>
+                      <TableCell className="text-center align-top text-sm text-blue-700 font-medium">
+                        {r.taken_days}
+                        {r.in_sync === false && (
+                          <p className="text-[9px] text-amber-600 font-normal">ledger {r.ledger_taken}</p>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-center align-top text-sm text-slate-400">{r.lapsed_days ?? 0}</TableCell>
                       <TableCell className="text-center align-top">
                         <span className="text-sm font-semibold text-emerald-700">{r.balance}</span>
                         <span className="text-[10px] text-slate-400"> / {r.total}</span>
@@ -154,7 +213,7 @@ export const CompOffRegister = ({ selectedEntity }) => {
                   ))}
                   {filtered.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={6} className="text-center py-10 text-slate-500 text-sm">
+                      <TableCell colSpan={7} className="text-center py-10 text-slate-500 text-sm">
                         <Clock3 className="w-6 h-6 mx-auto mb-2 text-slate-300" />
                         No comp-off records found
                       </TableCell>

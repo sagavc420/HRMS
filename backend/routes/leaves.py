@@ -16,6 +16,7 @@ from routes.notifications import push_notification
 from config import *
 from models import *
 from helpers.audit import log_audit
+from helpers import comp_off
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -506,10 +507,14 @@ async def bulk_update_leave_requests(request: Request, current_user: dict = Depe
         leaves = await db.leave_requests.find({"leave_id": {"$in": leave_ids}}, {"_id": 0}).to_list(1000)
         for lv in leaves:
             try:
-                await db.leave_balances.update_one(
-                    {"employee_id": lv["employee_id"], "leave_type": lv["leave_type"]},
-                    {"$inc": {"used": lv.get("days", 0), "balance": -lv.get("days", 0)}}
-                )
+                if comp_off.is_comp_off(lv.get("leave_type")):
+                    await comp_off.consume(lv["employee_id"], lv["leave_type"],
+                                           lv.get("days", 0), lv.get("leave_id"))
+                else:
+                    await db.leave_balances.update_one(
+                        {"employee_id": lv["employee_id"], "leave_type": lv["leave_type"]},
+                        {"$inc": {"used": lv.get("days", 0), "balance": -lv.get("days", 0)}}
+                    )
             except Exception:
                 pass
 
@@ -534,9 +539,30 @@ async def update_leave_request(leave_id: str, request: Request, current_user: di
     updates["updated_at"] = datetime.now(timezone.utc).isoformat()
     updates["last_edited_by"] = current_user.get("user_id")
 
+    before = await db.leave_requests.find_one({"leave_id": leave_id}, {"_id": 0})
     result = await db.leave_requests.update_one({"leave_id": leave_id}, {"$set": updates})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Leave record not found")
+
+    # Keep the comp-off ledger honest when HR edits a record's status or day count
+    if before and comp_off.is_comp_off(before.get("leave_type") or updates.get("leave_type")):
+        try:
+            was_approved = before.get("status") == "approved"
+            now_status = updates.get("status", before.get("status"))
+            old_days = float(before.get("paid_days") if before.get("paid_days") is not None else before.get("days") or 0)
+            new_days = float(updates.get("days", old_days) or 0)
+            emp_id, lt = before["employee_id"], (updates.get("leave_type") or before.get("leave_type"))
+            if was_approved and now_status != "approved":
+                await comp_off.release(emp_id, lt, old_days, leave_id)
+            elif not was_approved and now_status == "approved":
+                await comp_off.consume(emp_id, lt, new_days, leave_id)
+            elif was_approved and new_days != old_days:
+                if new_days > old_days:
+                    await comp_off.consume(emp_id, lt, new_days - old_days, leave_id)
+                else:
+                    await comp_off.release(emp_id, lt, old_days - new_days, leave_id)
+        except Exception as e:
+            logger.error(f"comp-off ledger update failed for {leave_id}: {e}")
 
     await log_audit(current_user, "leave_edit", "leave", leave_id,
                     f"Edited leave record {leave_id}: {', '.join(updates.keys())}")
@@ -796,10 +822,19 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
                     f" [Approved {paid_days} day(s) paid, {unpaid_days} day(s) without pay]").strip()
             # Deduct only the PAID days from the leave balance
             if paid_days > 0:
-                await db.leave_balances.update_one(
-                    {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
-                    {"$inc": {"used": paid_days, "balance": -paid_days}}
-                )
+                if comp_off.is_comp_off(leave["leave_type"]):
+                    # Comp-off is spent from the credit ledger (earliest expiry first)
+                    allocated = await comp_off.consume(
+                        leave["employee_id"], leave["leave_type"], paid_days, leave_id)
+                    if allocated < paid_days:
+                        logger.warning(
+                            f"Comp-off approval {leave_id}: only {allocated} of {paid_days} day(s) "
+                            f"had live credits for {leave['employee_id']}")
+                else:
+                    await db.leave_balances.update_one(
+                        {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
+                        {"$inc": {"used": paid_days, "balance": -paid_days}}
+                    )
     else:
         update_data = {
             "status": "rejected",
@@ -913,6 +948,15 @@ async def get_leave_balance(employee_id: str, current_user: dict = Depends(requi
     """Return the leave types HR has actually assigned (total > 0) or that were used —
     matches exactly what is set in Leave Policy > All Balances."""
     balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
+    # Comp-off balance is derived from the credit ledger — resync so the approval screen,
+    # the employee dashboard and the comp-off register can never disagree.
+    if any(comp_off.is_comp_off(b.get("leave_type")) for b in balances) or \
+            await db.comp_off_credits.count_documents({"employee_id": employee_id}) > 0:
+        try:
+            await comp_off.sync_balance(employee_id)
+            balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
+        except Exception as e:
+            logger.error(f"comp-off sync failed for {employee_id}: {e}")
     balances = [_normalize_balance(b) for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0]
     return balances
 
@@ -1140,9 +1184,14 @@ async def modify_employee_leave_balance(
             "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
             "employee_id": employee_id, "leave_type": leave_type,
             "days": new_total - old_total,
+            "consumed": 0.0,
             "worked_on": worked_on,
             "credited_on": _today.strftime("%Y-%m-%d"), "expires_at": _exp,
             "credited_by": current_user.get("name"), "reminded": False, "expired": False})
+        # The ledger is authoritative for comp-off — recompute instead of trusting arithmetic
+        synced = await comp_off.sync_balance(employee_id, leave_type)
+        new_total = round(synced["credited"] - synced["lapsed"], 2)
+        new_balance = synced["available"]
         await push_notification(
             title="🕐 Comp-Off Credited (valid 1 month)",
             message=f"{new_total - old_total} compensatory off day(s) credited for working on {worked_on}. Valid until {_exp} — apply before expiry or the balance lapses.",
@@ -1232,8 +1281,10 @@ async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get
                 "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
                 "employee_id": emp["employee_id"], "leave_type": leave_type,
                 "days": total - old_total,
+                "consumed": 0.0,
                 "credited_on": _today.strftime("%Y-%m-%d"), "expires_at": _exp,
                 "credited_by": current_user.get("name"), "reminded": False, "expired": False})
+            await comp_off.sync_balance(emp["employee_id"], leave_type)
             await push_notification(
                 title="🕐 Comp-Off Credited (valid 1 month)",
                 message=f"{total - old_total} compensatory off day(s) credited to you. Valid until {_exp} — apply before expiry or the balance lapses.",
@@ -1478,6 +1529,10 @@ async def _restore_balance_for_deleted_leave(leave: dict):
     days = float(leave.get("days") or 0)
     if days <= 0:
         return
+    if comp_off.is_comp_off(leave.get("leave_type")):
+        await comp_off.release(leave.get("employee_id"), leave.get("leave_type"), days,
+                               leave.get("leave_id"))
+        return
     bal = await db.leave_balances.find_one(
         {"employee_id": leave.get("employee_id"), "leave_type": leave.get("leave_type")}, {"_id": 0}
     )
@@ -1610,7 +1665,47 @@ async def get_comp_off_credits(employee_id: Optional[str] = None,
             return []
         q = {"employee_id": {"$in": list(emp_ids)}}
     credits = await db.comp_off_credits.find(q, {"_id": 0}).sort("credited_on", -1).to_list(50)
+    await comp_off.expire_due_credits()
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    for c in credits:
+        used = round(float(c.get("consumed") or 0), 2)
+        c["used_days"] = used
+        c["remaining_days"] = max(round(float(c.get("days") or 0) - used, 2), 0)
+        c["is_expired"] = bool(c.get("expired") or (c.get("expires_at") or "9999") < today)
     return credits
+
+
+@router.post("/comp-off/resync")
+async def resync_comp_off(body: dict = None, current_user: dict = Depends(get_current_user)):
+    """HR/Admin: rebuild the comp-off ledger for an employee (or everyone in scope) from the
+    credits + approved leave records, then resync the visible balance. Fixes historic rows
+    where the register and the HR approval screen disagreed."""
+    if current_user.get("role") not in ("hr", "admin", "super_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can recalculate comp-off")
+    body = body or {}
+    employee_id = body.get("employee_id")
+    if employee_id:
+        emp_ids = [employee_id]
+    else:
+        q: dict = {}
+        entity_id = body.get("entity_id") or (
+            current_user.get("entity_id") if current_user.get("role") != "super_admin" else None)
+        if entity_id:
+            from helpers.entity_tree import get_descendant_entity_ids
+            q["entity_id"] = {"$in": await get_descendant_entity_ids(entity_id)}
+        emps = await db.employees.find(q, {"_id": 0, "employee_id": 1}).to_list(5000)
+        emp_ids = [e["employee_id"] for e in emps]
+        with_credits = set(await db.comp_off_credits.distinct("employee_id", {"employee_id": {"$in": emp_ids}}))
+        emp_ids = [e for e in emp_ids if e in with_credits]
+    results = []
+    for eid in emp_ids:
+        try:
+            results.append(await comp_off.rebuild_from_leaves(eid))
+        except Exception as e:
+            logger.error(f"comp-off rebuild failed for {eid}: {e}")
+    await log_audit(current_user, "comp_off_resync", "leave", None,
+                    f"Recalculated comp-off ledger for {len(results)} employee(s)")
+    return {"message": f"Comp-off recalculated for {len(results)} employee(s)", "results": results}
 
 
 @router.get("/comp-off/register")
@@ -1635,6 +1730,7 @@ async def comp_off_register(entity_id: Optional[str] = None,
             "display_order": 1}).to_list(5000)
     emp_map = {e["employee_id"]: e for e in employees}
     emp_ids = list(emp_map.keys())
+    await comp_off.expire_due_credits()
     credits = await db.comp_off_credits.find(
         {"employee_id": {"$in": emp_ids}}, {"_id": 0}).sort("expires_at", 1).to_list(5000)
     balances = await db.leave_balances.find(
@@ -1660,11 +1756,21 @@ async def comp_off_register(entity_id: Optional[str] = None,
             days_left = (datetime.fromisoformat(exp) - datetime.fromisoformat(today)).days
         except ValueError:
             pass
-        status = ("expired" if (c.get("expired") or (days_left is not None and days_left < 0))
-                  else ("expiring_soon" if days_left is not None and days_left <= 3 else "active"))
+        used = round(float(c.get("consumed") or 0), 2)
+        left = round(float(c.get("days") or 0) - used, 2)
+        expired = bool(c.get("expired") or (days_left is not None and days_left < 0))
+        if expired:
+            status = "used" if left <= 0 else "expired"
+        elif left <= 0:
+            status = "used"
+        elif days_left is not None and days_left <= 3:
+            status = "expiring_soon"
+        else:
+            status = "active"
         per_emp.setdefault(eid, []).append({
             "credit_id": c.get("credit_id"), "worked_on": c.get("worked_on"),
             "credited_on": c.get("credited_on"), "days": c.get("days", 0),
+            "used_days": used, "remaining_days": max(left, 0),
             "expires_at": exp, "days_left": days_left, "status": status})
 
     rows = []
@@ -1675,21 +1781,27 @@ async def comp_off_register(entity_id: Optional[str] = None,
             continue
         emp_credits = per_emp.get(eid, [])
         bal = bal_map.get(eid, {})
-        total_credited = round(sum(float(c.get("days") or 0) for c in emp_credits), 1)
+        raw = [c for c in credits if c["employee_id"] == eid]
+        s = comp_off.summarise(raw, today)
+        total_credited = s["credited"]
         taken = round(taken_map.get(eid, 0), 1)
         if not emp_credits and not taken and not (bal.get("balance") or 0) and not (bal.get("total") or 0):
             continue
-        active_credited = round(sum(float(c.get("days") or 0) for c in emp_credits if c["status"] != "expired"), 1)
+        active_credited = round(sum(c["remaining_days"] for c in emp_credits if c["status"] in ("active", "expiring_soon")), 1)
         rows.append({
             "employee_id": eid,
             "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or eid,
             "department": e.get("department"),
+            "display_order": e.get("display_order"),
             "credits": emp_credits,
             "total_credited": total_credited,
             "active_credited": active_credited,
             "taken_days": taken,
-            "balance": bal.get("balance", 0),
-            "total": bal.get("total", 0),
+            "lapsed_days": s["lapsed"],
+            "ledger_taken": s["consumed"],
+            "in_sync": abs(s["consumed"] - comp_off.baseline_consumed(raw) - taken) < 0.01,
+            "balance": s["available"],
+            "total": round(total_credited - s["lapsed"], 2),
         })
     rows.sort(key=lambda r: (r["employee_name"] or "").lower())
     if department and department != "all":
@@ -1700,10 +1812,16 @@ async def comp_off_register(entity_id: Optional[str] = None,
         return rows_to_xlsx(
             "Comp-Off Register",
             ["#", "Staff Name", "Emp ID", "Department", "Available Balance",
-             "Worked Dates → Expiry", "Total Credited", "Taken", "Remaining / Total"],
+             "Worked Dates → Expiry", "Total Credited", "Taken", "Lapsed", "Remaining / Total"],
             [[i + 1, r["employee_name"], r["employee_id"], r["department"], r["balance"],
-              "; ".join(f"{c.get('worked_on') or c.get('credited_on')} ({c.get('days')}d) exp {c.get('expires_at')}{' EXPIRED' if c.get('status')=='expired' else ''}" for c in r["credits"]) or "No worked-date on record",
-              r["total_credited"], r["taken_days"], f"{r['balance']} / {r['total']}"] for i, r in enumerate(rows)],
+              "; ".join(
+                  f"{c.get('worked_on') or c.get('credited_on')} ({c.get('days')}d"
+                  + (f", taken {c.get('used_days')}d" if c.get('used_days') else "")
+                  + f") exp {c.get('expires_at')}"
+                  + (" LAPSED" if c.get('status') == 'expired' else " USED" if c.get('status') == 'used' else "")
+                  for c in r["credits"]) or "No worked-date on record",
+              r["total_credited"], r["taken_days"], r["lapsed_days"], f"{r['balance']} / {r['total']}"]
+             for i, r in enumerate(rows)],
             "comp_off_register.xlsx")
     return rows
 

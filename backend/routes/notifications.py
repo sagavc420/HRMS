@@ -154,24 +154,21 @@ async def run_comp_off_job():
     if await _job_already_ran("comp_off", today_str):
         return
     docs = []
-    # 1) Expire overdue credits
+    # 1) Expire overdue credits — only the UNCONSUMED part of a credit can lapse.
+    #    The balance is then recomputed from the ledger (never decremented blindly, which
+    #    used to steal days the employee had already taken).
+    from helpers import comp_off as comp_off_helper
     expired = await db.comp_off_credits.find(
         {"expired": {"$ne": True}, "expires_at": {"$lt": today_str}}, {"_id": 0}).to_list(1000)
     for c in expired:
-        days = float(c.get("days") or 0)
-        bal = await db.leave_balances.find_one(
-            {"employee_id": c["employee_id"], "leave_type": c["leave_type"]}, {"_id": 0})
-        if bal:
-            remove = min(days, max(float(bal.get("balance") or 0), 0))
-            if remove > 0:
-                await db.leave_balances.update_one(
-                    {"employee_id": c["employee_id"], "leave_type": c["leave_type"]},
-                    {"$inc": {"balance": -remove, "total": -remove}})
-                docs.append({"employee_id": c["employee_id"],
-                             "title": "⌛ Comp-Off Expired",
-                             "message": f"{remove} compensatory off day(s) credited on {c.get('credited_on')} expired on {c.get('expires_at')} and were removed from your balance.",
-                             "type": "comp_off", "sender_name": "SGI HRMS"})
+        lapsed = round(float(c.get("days") or 0) - float(c.get("consumed") or 0), 2)
         await db.comp_off_credits.update_one({"credit_id": c["credit_id"]}, {"$set": {"expired": True}})
+        await comp_off_helper.sync_balance(c["employee_id"], c.get("leave_type"))
+        if lapsed > 0:
+            docs.append({"employee_id": c["employee_id"],
+                         "title": "⌛ Comp-Off Expired",
+                         "message": f"{lapsed} compensatory off day(s) credited on {c.get('credited_on')} expired on {c.get('expires_at')} and were removed from your balance.",
+                         "type": "comp_off", "sender_name": "SGI HRMS"})
     # 2) Remind credits expiring within 3 days
     remind_until = (now + timedelta(days=3)).strftime("%Y-%m-%d")
     expiring = await db.comp_off_credits.find(

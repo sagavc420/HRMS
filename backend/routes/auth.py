@@ -217,6 +217,17 @@ async def get_my_leave_balance(current_user: dict = Depends(get_current_user)):
     balances = await db.leave_balances.find(
         {"employee_id": emp["employee_id"]}, {"_id": 0}
     ).to_list(50)
+    # Comp-off is derived from the credit ledger — resync so the employee sees the same
+    # number HR sees on the approval screen.
+    try:
+        from helpers import comp_off
+        if any(comp_off.is_comp_off(b.get("leave_type")) for b in balances) or \
+                await db.comp_off_credits.count_documents({"employee_id": emp["employee_id"]}) > 0:
+            await comp_off.sync_balance(emp["employee_id"])
+            balances = await db.leave_balances.find(
+                {"employee_id": emp["employee_id"]}, {"_id": 0}).to_list(50)
+    except Exception as e:
+        logger.error(f"comp-off sync failed for {emp['employee_id']}: {e}")
     # Only types with a real assigned quota or actual usage — hides un-assigned/zero rows.
     # Normalize used/balance so clients never compute NaN (older docs lacked 'used').
     out = []

@@ -429,16 +429,32 @@ export default function Dashboard() {
                   <div className="space-y-1">
                     {compOffCredits.slice(0, 5).map(c => {
                       const daysLeft = Math.ceil((new Date(c.expires_at) - Date.now()) / 86400000);
-                      const expired = c.expired || daysLeft < 0;
+                      const noExpiry = (c.expires_at || '').startsWith('9999');
+                      const expired = !noExpiry && (c.is_expired || c.expired || daysLeft < 0);
+                      const used = Number(c.used_days || 0);
+                      const left = c.remaining_days != null ? Number(c.remaining_days) : Number(c.days || 0);
+                      const fullyUsed = left <= 0;
                       return (
-                        <div key={c.credit_id} className={`flex items-center justify-between text-xs px-2 py-1 rounded ${expired ? 'bg-slate-100 text-slate-400 line-through' : daysLeft <= 3 ? 'bg-red-50' : 'bg-amber-50'}`} data-testid={`comp-off-credit-${c.credit_id}`}>
-                          <span>Worked on <strong>{c.worked_on || c.credited_on}</strong> · {c.days} day{c.days !== 1 ? 's' : ''}</span>
-                          <span className={`font-medium ${expired ? '' : daysLeft <= 3 ? 'text-red-600' : 'text-amber-700'}`}>
-                            {expired ? 'Expired' : `Expires ${c.expires_at}${daysLeft <= 3 ? ` (${daysLeft}d left!)` : ''}`}
+                        <div key={c.credit_id}
+                          className={`flex items-center justify-between text-xs px-2 py-1 rounded ${
+                            fullyUsed ? 'bg-blue-50 text-blue-700'
+                              : expired ? 'bg-slate-100 text-slate-400'
+                              : daysLeft <= 3 && !noExpiry ? 'bg-red-50' : 'bg-amber-50'}`}
+                          data-testid={`comp-off-credit-${c.credit_id}`}>
+                          <span className={expired && !fullyUsed ? 'line-through' : ''}>
+                            {c.worked_on ? <>Worked on <strong>{c.worked_on}</strong></> : <>Credited <strong>{c.credited_on}</strong></>} · {c.days} day{c.days !== 1 ? 's' : ''}
+                            {used > 0 && <span className="text-blue-700"> · {used} taken</span>}
+                            {!fullyUsed && !expired && used > 0 && <span className="text-emerald-700"> · {left} left</span>}
+                          </span>
+                          <span className={`font-medium ${fullyUsed ? 'text-blue-700' : expired ? '' : daysLeft <= 3 && !noExpiry ? 'text-red-600' : 'text-amber-700'}`}>
+                            {fullyUsed ? 'Used' : expired ? 'Lapsed' : noExpiry ? 'No expiry' : `Expires ${c.expires_at}${daysLeft <= 3 ? ` (${daysLeft}d left!)` : ''}`}
                           </span>
                         </div>
                       );
                     })}
+                    {compOffCredits.length > 5 && (
+                      <p className="text-[10px] text-slate-400 px-2">+ {compOffCredits.length - 5} more — see the Leaves page</p>
+                    )}
                   </div>
                 </div>
               ) : (() => {

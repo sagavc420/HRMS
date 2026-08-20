@@ -48,15 +48,26 @@ export const CompOffValidity = () => {
         ) : (
           <div className="space-y-1">
             {credits.slice(0, 6).map(c => {
+              const noExpiry = (c.expires_at || '').startsWith('9999');
               const daysLeft = Math.ceil((new Date(c.expires_at) - Date.now()) / 86400000);
-              const expired = c.expired || daysLeft < 0;
+              const expired = !noExpiry && (c.is_expired || c.expired || daysLeft < 0);
+              const used = Number(c.used_days || 0);
+              const left = c.remaining_days != null ? Number(c.remaining_days) : Number(c.days || 0);
+              const fullyUsed = left <= 0;
               return (
                 <div key={c.credit_id}
-                  className={`flex items-center justify-between text-xs px-2.5 py-1.5 rounded ${expired ? 'bg-slate-100 text-slate-400 line-through' : daysLeft <= 3 ? 'bg-red-50' : 'bg-amber-50'}`}
+                  className={`flex items-center justify-between text-xs px-2.5 py-1.5 rounded ${
+                    fullyUsed ? 'bg-blue-50 text-blue-700'
+                      : expired ? 'bg-slate-100 text-slate-400'
+                      : daysLeft <= 3 ? 'bg-red-50' : 'bg-amber-50'}`}
                   data-testid={`co-credit-${c.credit_id}`}>
-                  <span>Worked on <strong>{c.worked_on || c.credited_on}</strong> · {c.days} day{c.days !== 1 ? 's' : ''}</span>
-                  <span className={`font-semibold ${expired ? '' : daysLeft <= 3 ? 'text-red-600' : 'text-amber-700'}`}>
-                    {expired ? 'Expired' : `Expires ${c.expires_at}${daysLeft <= 5 ? ` — ${daysLeft} day(s) left!` : ''}`}
+                  <span className={expired && !fullyUsed ? 'line-through' : ''}>
+                    {c.worked_on ? <>Worked on <strong>{c.worked_on}</strong></> : <>Credited <strong>{c.credited_on}</strong></>} · {c.days} day{c.days !== 1 ? 's' : ''}
+                    {used > 0 && <span className="text-blue-700"> · {used} taken</span>}
+                    {!fullyUsed && !expired && used > 0 && <span className="text-emerald-700"> · {left} left</span>}
+                  </span>
+                  <span className={`font-semibold ${fullyUsed ? 'text-blue-700' : expired ? '' : daysLeft <= 3 ? 'text-red-600' : 'text-amber-700'}`}>
+                    {fullyUsed ? 'Used' : expired ? 'Lapsed' : noExpiry ? 'No expiry' : `Expires ${c.expires_at}${daysLeft <= 5 ? ` — ${daysLeft} day(s) left!` : ''}`}
                   </span>
                 </div>
               );
