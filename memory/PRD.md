@@ -870,3 +870,25 @@ Reported: only for **Compensatory Off**, the register's Total / Taken / Balance 
 ## 3rd Party Integrations
 - ReportLab (PDF), Resend (Email/OTP), face-api.js (TensorFlow.js, client-side), ESSL/ZKTeco (pyzk - legacy, no UI)
 
+
+### Iteration 81 (Aug 20, 2026) — Face-verification exemption (GPS-only attendance) + Danger-Zone confirmation
+**User request**: staff whose phones never detect a face (Pankaj Jadhav, Pratik Koli) were fully blocked from attendance. User's chosen fix: "no face verification compulsory".
+1. **HR manual face registration override finalised** (`Attendance` -> Face ID tab): search staff (`hr-face-staff-search`) -> pick (`hr-face-pick-{id}`) -> `FaceRegistrationPanel isHR` captures + auto-approves from the office device. Was code-complete but untested from the previous fork; now verified.
+2. **NEW — per-employee face exemption** (`backend/routes/face.py`):
+   - `PUT /api/face/exemption/{employee_id}` `{exempt, reason}` (HR roles, subtree-scoped via `_assert_face_target_in_scope`) sets `employees.face_exempt`, audit-logged.
+   - `GET /api/face/exemptions` — list of exempt staff (entity-scoped for institute/branch admin).
+   - `GET /api/face/my-exemption` — the logged-in employee's flag.
+   - `GET /api/face/status/{id}` now returns `face_exempt` + `face_exempt_reason`.
+   - `FaceVerifyRequest.descriptor` is now Optional. `face_geo_check_in` skips ALL face checks for exempt employees and delegates to the new shared helper `_finalize_geo_attendance(...)`. Records are written with `attendance_type='geo_only'`, `face_verified=false`, `face_exempt=true`. Non-exempt callers without a descriptor get **400 "Face data missing"** (security boundary preserved).
+3. **Frontend**: `FaceGeoCheckIn` fetches `/api/face/my-exemption` on mount; exempt users see `face-exempt-notice` and their check-in goes straight from GPS to submit — the camera step is never mounted. HR toggles the flag from the Face ID tab (`hr-face-exempt-btn`, list card `face-exemption-list`, `hr-face-unexempt-{id}`) behind an AlertDialog (`face-exempt-confirm-dialog`).
+4. **Bug fixes from testing (iter 81 report)**: falsy-zero distance (`if distance is not None`) so 0m is no longer dropped; `fetchStatus(silent)` keeps the "Attendance Marked!" success screen mounted after check-in; `window.confirm` replaced with AlertDialog (native confirm froze the renderer while face-api models were initialising); FaceGeoCheckIn warms up a GPS reading on mount so readiness chips are accurate.
+5. **NEW — Danger-Zone confirmation** (`frontend/src/components/ConfirmByTyping.js`): `/users` now requires typing the user's exact name before a **role change** or a **deactivation**. Test ids: `confirm-by-typing-dialog` / `-input` / `-submit` / `-cancel`.
+6. **Data fix**: `inst.admin@sginstitute.in` role had drifted to `admin` (bypassing subtree scope checks); restored to `branch_admin`.
+7. **Testing**: 31/31 pytest in `/app/backend/tests/test_iter81_face_exemption.py`; frontend flows verified via Playwright (HR exempt toggle, exempt employee GPS-only check-in with no camera step, danger-zone dialogs for both deactivate and role change).
+
+## Backlog (post Iter 81)
+- (P1) Backup-before-wipe: force an Excel download before "Clear All Leaves" / bulk delete
+- (P1) Refactor Leaves.js (~1500 lines), Employees.js (~2000), payroll.py (~2200)
+- (P1) Integrate with CBCS for subject and credit-hour tracking
+- (P2) Multi-angle (3 capture) face registration to relax match strictness
+- (P2) Salary budget forecasting; Policy Comparison view for HR

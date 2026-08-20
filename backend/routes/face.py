@@ -44,7 +44,8 @@ class FaceRegisterRequest(BaseModel):
 
 
 class FaceVerifyRequest(BaseModel):
-    descriptor: List[float]  # 128-dim face embedding from camera
+    # Optional: employees flagged face_exempt mark attendance with GPS only
+    descriptor: Optional[List[float]] = None  # 128-dim face embedding from camera
     latitude: float
     longitude: float
     accuracy: Optional[float] = None  # GPS accuracy radius in meters (iOS often 50-150m)
@@ -232,12 +233,77 @@ async def get_face_status(employee_id: str, current_user: dict = Depends(get_cur
             {"employee_id": employee_id, "status": "pending"},
             {"_id": 0, "registration_id": 1, "status": 1, "created_at": 1}
         )
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "face_exempt": 1, "face_exempt_reason": 1})
     return {
         "registered": bool(approved),
         "registration": approved,
         "pending": bool(pending),
-        "pending_request": pending
+        "pending_request": pending,
+        "face_exempt": bool((emp or {}).get("face_exempt")),
+        "face_exempt_reason": (emp or {}).get("face_exempt_reason"),
     }
+
+
+class FaceExemptionRequest(BaseModel):
+    exempt: bool
+    reason: Optional[str] = None
+
+
+@router.get("/face/my-exemption")
+async def get_my_face_exemption(current_user: dict = Depends(get_current_user)):
+    """Whether the logged-in employee may mark attendance with GPS only (no face)."""
+    employee = await db.employees.find_one({"user_id": current_user["user_id"]}, {"_id": 0, "face_exempt": 1})
+    if not employee:
+        employee = await find_employee_by_email(current_user.get("email"))
+    return {"face_exempt": bool((employee or {}).get("face_exempt"))}
+
+
+@router.put("/face/exemption/{employee_id}")
+async def set_face_exemption(employee_id: str, data: FaceExemptionRequest,
+                             current_user: dict = Depends(get_current_user)):
+    """HR flags an employee as exempt from face verification (GPS-only attendance).
+    Used for staff whose devices cannot run browser face detection."""
+    if current_user.get("role") not in HR_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Institute-Admin can change face exemption")
+    await _assert_face_target_in_scope(current_user, employee_id)
+
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "employee_id": 1})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    if data.exempt:
+        update = {"$set": {"face_exempt": True, "face_exempt_reason": data.reason or "",
+                           "face_exempt_by": current_user["user_id"],
+                           "face_exempt_at": datetime.now(IST).isoformat()}}
+    else:
+        update = {"$set": {"face_exempt": False},
+                  "$unset": {"face_exempt_reason": "", "face_exempt_by": "", "face_exempt_at": ""}}
+    await db.employees.update_one({"employee_id": employee_id}, update)
+    await log_audit(current_user, "face_exemption_change", "face", employee_id,
+                    f"face_exempt={data.exempt} reason={data.reason or '-'}")
+    return {"message": "Face verification exemption enabled — this employee can now mark attendance with GPS only."
+                       if data.exempt else
+                       "Face verification is now required again for this employee.",
+            "face_exempt": data.exempt}
+
+
+@router.get("/face/exemptions")
+async def list_face_exemptions(current_user: dict = Depends(get_current_user)):
+    """List every employee currently exempt from face verification."""
+    if current_user.get("role") not in HR_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Institute-Admin can view face exemptions")
+    q = {"face_exempt": True}
+    role = current_user.get("role")
+    if role in ("institute_admin", "branch_admin"):
+        caller_entity = current_user.get("entity_id")
+        if not caller_entity:
+            raise HTTPException(status_code=403, detail="Your account is not scoped to any institute/branch.")
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(caller_entity)}
+    rows = await db.employees.find(
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1,
+            "face_exempt_reason": 1, "face_exempt_at": 1}
+    ).to_list(2000)
+    return rows
 
 
 @router.delete("/face/registration/{employee_id}")
@@ -381,7 +447,24 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
                        f"Please move within {radius}m range, step outdoors for better GPS signal, and try again."
             )
 
-    # Step 2: Verify face — always use the most recently approved descriptor
+    # Step 2: Verify face — SKIPPED entirely for employees HR has flagged as
+    # face_exempt (their device cannot run browser face detection). Those staff
+    # mark attendance on GPS alone.
+    face_exempt = bool(employee.get("face_exempt"))
+    dist = None
+    similarity = None
+    if face_exempt:
+        await log_audit(current_user, "attendance_face_exempt", "attendance", emp_id,
+                        "Attendance marked without face verification (HR-approved exemption)")
+        return await _finalize_geo_attendance(
+            data, current_user, employee, emp_id, entity_id, geofence,
+            distance, inside, None, None, face_exempt=True,
+        )
+
+    if not data.descriptor:
+        raise HTTPException(status_code=400, detail="Face data missing. Please allow camera access and try again.")
+
+    # always use the most recently approved descriptor
     # (sort by created_at desc so re-registered faces take precedence over stale ones)
     reg_cursor = db.face_registrations.find(
         {"employee_id": emp_id, "status": "approved"}, {"_id": 0}
@@ -454,6 +537,15 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
             ),
         )
 
+    return await _finalize_geo_attendance(
+        data, current_user, employee, emp_id, entity_id, geofence,
+        distance, inside, dist, similarity, face_exempt=False,
+    )
+
+
+async def _finalize_geo_attendance(data, current_user, employee, emp_id, entity_id, geofence,
+                                   distance, inside, dist, similarity, face_exempt: bool):
+    """Shared timing-rules + record-write path for face-verified and GPS-only (exempt) check-ins."""
     # Step 3: Determine action and apply timing rules
     now = datetime.now(IST)
     today = now.strftime("%Y-%m-%d")
@@ -547,8 +639,8 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
             "check_out": now_time,
             "work_hours": work_hours,
             "status": "present" if not requires_approval else "pending_approval",
-            "checkout_face_verified": True,
-            "checkout_distance": round(distance, 1) if distance else None,
+            "checkout_face_verified": not face_exempt,
+            "checkout_distance": round(distance, 1) if distance is not None else None,
         }
         if half_day:
             update_data["half_day"] = half_day
@@ -572,8 +664,9 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
             parts.append("pending HR approval (outside checkout window)")
         message = " · ".join(parts)
 
-        return {"action": "check_out", "record": record, "distance": int(distance) if distance else None,
-                "inside_geofence": inside, "face_match": True, "requires_approval": requires_approval,
+        return {"action": "check_out", "record": record, "distance": int(distance) if distance is not None else None,
+                "inside_geofence": inside, "face_match": not face_exempt, "face_exempt": face_exempt,
+                "requires_approval": requires_approval,
                 "work_hours": work_hours, "minutes_early": minutes_early, "minutes_late": minutes_late,
                 "half_day": half_day, "message": message}
 
@@ -587,17 +680,18 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
         "check_in": now_time,
         "check_out": None,
         "status": "present" if not requires_approval else "pending_approval",
-        "attendance_type": "face_geo",
+        "attendance_type": "geo_only" if face_exempt else "face_geo",
         "late_mark": late,
         "half_day": half_day,
         "work_hours": 0,
         "latitude": data.latitude,
         "longitude": data.longitude,
-        "distance_from_campus": round(distance, 1) if distance else None,
+        "distance_from_campus": round(distance, 1) if distance is not None else None,
         "inside_geofence": inside,
-        "face_verified": True,
-        "face_distance": round(dist, 3),
-        "face_similarity": round(similarity, 3),
+        "face_verified": not face_exempt,
+        "face_exempt": face_exempt,
+        "face_distance": round(dist, 3) if dist is not None else None,
+        "face_similarity": round(similarity, 3) if similarity is not None else None,
         "requires_approval": requires_approval,
         "marked_by": current_user["user_id"],
         "created_at": datetime.now(IST).isoformat(),
@@ -619,9 +713,10 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
         parts.append("pending HR approval (outside check-in window)")
     message = " · ".join(parts)
 
-    return {"action": "check_in", "record": att_dict, "distance": int(distance) if distance else None,
+    return {"action": "check_in", "record": att_dict, "distance": int(distance) if distance is not None else None,
             "inside_geofence": inside, "late_mark": late, "half_day": half_day,
-            "face_match": True, "requires_approval": requires_approval,
+            "face_match": not face_exempt, "face_exempt": face_exempt,
+            "requires_approval": requires_approval,
             "minutes_late": minutes_late, "minutes_early": minutes_early, "message": message}
 
 

@@ -13,6 +13,27 @@ const h = () => {
   return t ? { 'Authorization': `Bearer ${t}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
 };
 
+// A stalled upload on weak mobile data used to leave the screen on "Verifying face..."
+// forever. Every face API call now fails loudly after 45s instead of hanging.
+async function postWithTimeout(url, body, ms = 45000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, {
+      method: 'POST', headers: h(), credentials: 'include',
+      body: JSON.stringify(body), signal: ctrl.signal,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw new Error('The server did not respond in time. Check your internet and try again.');
+    }
+    throw new Error('Network error — please check your internet connection and try again.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+
 const MODELS_URL = '/models';
 
 // ============ MODEL LOADER ============
@@ -124,6 +145,7 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const lastErrRef = useRef('');
   const sensitiveRef = useRef(false);
   const zoomOutRef = useRef(false);
+  const capturingRef = useRef(false);
   const autoTriggeredRef = useRef(false);
   const [canCapture, setCanCapture] = useState(false);
   const [modelError, setModelError] = useState('');
@@ -339,20 +361,35 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
     if (!videoRef.current || capturing) return;
     setCapturing(true);
     setStatus('Verifying face...');
+    // Watchdog: never leave the user staring at "Processing..." forever
+    const watchdog = setTimeout(() => {
+      if (capturingRef.current) {
+        setCapturing(false);
+        capturingRef.current = false;
+        setTooSlow(true);
+        setHint('That took too long on this device. Move to brighter light, hold the phone an arm\u2019s length away and tap the button again.');
+        toast.error('Face check timed out on this device. Please try again.');
+      }
+    }, 40000);
+    capturingRef.current = true;
     try {
       const v = videoRef.current;
       if (v.paused) { try { await v.play(); } catch {} }
-      // Progressive passes — a weak/low-light camera, a face held too close, or a broken GPU
-      // path usually succeeds on one of the later, more forgiving attempts. Never give up
-      // after one try.
-      const passes = [
-        { inputSize: 320, scoreThreshold: 0.4, zoom: false },
-        { inputSize: 416, scoreThreshold: 0.25, zoom: false },
-        { inputSize: 416, scoreThreshold: 0.25, zoom: true },
-        { inputSize: 512, scoreThreshold: 0.15, zoom: true },
-      ];
+      // Progressive passes. On a slow (CPU) backend the big 512px pass can take tens of
+      // seconds on a phone, so the pass list is trimmed and relies on the zoom-out trick
+      // instead of brute-force resolution.
+      const slow = activeBackend !== 'webgl';
+      const passes = slow
+        ? [{ inputSize: 320, scoreThreshold: 0.35, zoom: false },
+           { inputSize: 320, scoreThreshold: 0.2, zoom: true }]
+        : [{ inputSize: 320, scoreThreshold: 0.4, zoom: false },
+           { inputSize: 416, scoreThreshold: 0.25, zoom: false },
+           { inputSize: 416, scoreThreshold: 0.25, zoom: true },
+           { inputSize: 512, scoreThreshold: 0.15, zoom: true }];
       const runPasses = async () => {
-        for (const p of passes) {
+        for (let i = 0; i < passes.length; i++) {
+          const p = passes[i];
+          setStatus(`Verifying face... (check ${i + 1} of ${passes.length})`);
           const input = p.zoom ? zoomedOutFrame(v) : v;
           // eslint-disable-next-line no-await-in-loop
           const d = await faceapi
@@ -371,9 +408,11 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       }
 
       if (!detection) {
+        clearTimeout(watchdog);
         toast.error('Could not read your face. Move closer, turn on more light, then tap the button again.');
         sensitiveRef.current = true;
         setCapturing(false);
+        capturingRef.current = false;
         setAutoTriggered(false);
         autoTriggeredRef.current = false;
         faceStableCountRef.current = 0;
@@ -381,25 +420,33 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       }
       const descriptor = Array.from(detection.descriptor);
 
+      // Keep the snapshot small — a full-resolution phone JPEG can be a megabyte and the
+      // upload then stalls (or is rejected) on mobile data, which looked like "stuck on
+      // Verifying face".
       let snapshot = null;
       try {
+        const maxW = 420;
+        const scale = Math.min(1, maxW / (v.videoWidth || maxW));
         const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = videoRef.current.videoWidth;
-        tempCanvas.height = videoRef.current.videoHeight;
-        const ctx = tempCanvas.getContext('2d');
-        ctx.drawImage(videoRef.current, 0, 0);
-        snapshot = tempCanvas.toDataURL('image/jpeg', 0.5);
+        tempCanvas.width = Math.round((v.videoWidth || maxW) * scale);
+        tempCanvas.height = Math.round((v.videoHeight || maxW) * scale);
+        tempCanvas.getContext('2d').drawImage(v, 0, 0, tempCanvas.width, tempCanvas.height);
+        snapshot = tempCanvas.toDataURL('image/jpeg', 0.55);
       } catch {}
 
+      clearTimeout(watchdog);
+      setStatus('Submitting...');
       stopCamera();
       onCapture(descriptor, snapshot);
     } catch (e) {
+      clearTimeout(watchdog);
       lastErrRef.current = e?.message || 'unknown error';
       toast.error('Face capture failed: ' + lastErrRef.current + '. Please try again.');
       setAutoTriggered(false);
       autoTriggeredRef.current = false;
       faceStableCountRef.current = 0;
     }
+    capturingRef.current = false;
     setCapturing(false);
   };
 
@@ -586,7 +633,7 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
 }
 
 // ============ FACE REGISTRATION PANEL ============
-export function FaceRegistrationPanel({ employeeId, isHR = false }) {
+export function FaceRegistrationPanel({ employeeId, isHR = false, onRegistered }) {
   const [faceStatus, setFaceStatus] = useState(null);
   const [showCapture, setShowCapture] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -609,10 +656,8 @@ export function FaceRegistrationPanel({ employeeId, isHR = false }) {
     submittingRef.current = true;
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/face/register`, {
-        method: 'POST', headers: h(), credentials: 'include',
-        body: JSON.stringify({ employee_id: employeeId, descriptor, face_snapshot: snapshot }),
-      });
+      const res = await postWithTimeout(`${API_URL}/api/face/register`,
+        { employee_id: employeeId, descriptor, face_snapshot: snapshot });
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Face registration failed. Please try again.');
       toast.success(data.message || 'Face registration submitted. Please wait for HR approval.');
@@ -820,10 +865,38 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
   const [loading, setLoading] = useState(false);
   const [doneInfo, setDoneInfo] = useState(null); // {action, time, date, work_hours}
   const [faceMismatchCount, setFaceMismatchCount] = useState(0);
+  const [faceExempt, setFaceExempt] = useState(false);
   const submittingRef = useRef(false);
+  const exemptRef = useRef(false);
+
+  // HR can flag a staff member as exempt from face verification (their device
+  // cannot run browser face detection) — those users check in on GPS alone.
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/face/my-exemption`, { headers: h(), credentials: 'include' });
+        if (res.ok) {
+          const data = await res.json();
+          setFaceExempt(!!data.face_exempt);
+          exemptRef.current = !!data.face_exempt;
+        }
+      } catch {}
+    })();
+  }, []);
 
   const alreadyCheckedIn = !!(todayRecord?.check_in);
   const alreadyCheckedOut = !!(todayRecord?.check_out);
+
+  // Warm up a GPS reading on mount so the readiness chips show real status
+  // (In Range / accuracy) before the user taps Check In.
+  useEffect(() => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => setLocation((prev) => prev || { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+      () => {},
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  }, []);
 
   const requestLocation = (selectedAction) => {
     setGeoError(null);
@@ -842,10 +915,16 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
       settled = true;
       try { navigator.geolocation.clearWatch(watchId); } catch {}
       clearTimeout(timerId);
-      setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+      const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy };
+      setLocation(loc);
       setGeoStatus(`Location acquired (±${Math.round(pos.coords.accuracy)}m)`);
       setGeoError(null);
-      setStep('face');
+      if (exemptRef.current) {
+        setGeoStatus('Marking attendance with GPS only...');
+        submitAttendance(null, loc, selectedAction);
+      } else {
+        setStep('face');
+      }
     };
     const fail = (err) => {
       if (settled) return;
@@ -898,17 +977,19 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
     if (action) requestLocation(action);
   };
 
-  const handleFaceCapture = async (descriptor, _snapshot) => {
-    if (!location) return;
+  const handleFaceCapture = (descriptor, _snapshot) => submitAttendance(descriptor);
+
+  const submitAttendance = async (descriptor, locOverride, actionOverride) => {
+    const loc = locOverride || location;
+    const act = actionOverride || action;
+    if (!loc) return;
     // Hard guard against duplicate API submissions (rapid auto-trigger from face detection loop)
     if (submittingRef.current || loading) return;
     submittingRef.current = true;
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/attendance/face-geo-checkin`, {
-        method: 'POST', headers: h(), credentials: 'include',
-        body: JSON.stringify({ descriptor, latitude: location.lat, longitude: location.lng, accuracy: location.accuracy, action }),
-      });
+      const res = await postWithTimeout(`${API_URL}/api/attendance/face-geo-checkin`,
+        { descriptor: descriptor || null, latitude: loc.lat, longitude: loc.lng, accuracy: loc.accuracy, action: act });
       const data = await safeJson(res);
       if (!res.ok) {
         // Track face mismatch failures so we can offer a Re-register path after repeated failures
@@ -963,7 +1044,10 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
       setFaceMismatchCount(0);
       setStep('done');
       if (onSuccess) onSuccess(data);
-    } catch (e) { toast.error(e.message); }
+    } catch (e) {
+      toast.error(e.message);
+      if (exemptRef.current) setStep('select');
+    }
     finally {
       setLoading(false);
       submittingRef.current = false;
@@ -987,6 +1071,12 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
     return (
       <div className="space-y-3 py-4" data-testid="face-geo-step-select">
         <AttendanceReadiness location={location} />
+        {faceExempt && (
+          <div className="flex items-center justify-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg py-2 px-3" data-testid="face-exempt-notice">
+            <ShieldCheck className="w-4 h-4" />
+            Face verification is not required for you — attendance is marked with your GPS location.
+          </div>
+        )}
         <p className="text-center text-sm text-slate-600 font-medium mb-3">What would you like to do?</p>
         <div className="grid grid-cols-2 gap-3 max-w-sm mx-auto">
           <button

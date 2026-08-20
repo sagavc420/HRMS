@@ -27,6 +27,7 @@ import {
   CheckCircle, XCircle, Clock, Shield, UserPlus, Mail
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { ConfirmByTyping } from '../components/ConfirmByTyping';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 export default function UserManagement() {
@@ -42,6 +43,7 @@ export default function UserManagement() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
+  const [dangerAction, setDangerAction] = useState(null);
   const [isPermissionDialogOpen, setIsPermissionDialogOpen] = useState(false);
   const [selectedUserForPermissions, setSelectedUserForPermissions] = useState(null);
 
@@ -100,6 +102,27 @@ export default function UserManagement() {
   };
 
   const handleUpdateUser = async (userId, updateData) => {
+    // Danger zone: a role change or a deactivation must be confirmed by typing the name
+    const target = users.find(u => u.user_id === userId);
+    const roleChanged = target && updateData.role && updateData.role !== target.role;
+    const beingDeactivated = target && target.is_active !== false && updateData.is_active === false;
+    if (target && (roleChanged || beingDeactivated)) {
+      setDangerAction({
+        name: target.name || target.email,
+        title: roleChanged ? 'Confirm role change' : 'Confirm deactivation',
+        description: roleChanged
+          ? `You are changing ${target.name}'s role from "${target.role}" to "${updateData.role}". This changes what they can see and do across the whole system.`
+          : `${target.name} will lose access immediately and will not be able to log in.`,
+        actionLabel: roleChanged ? 'Change role' : 'Deactivate',
+        run: () => doUpdateUser(userId, updateData),
+      });
+      return;
+    }
+    doUpdateUser(userId, updateData);
+  };
+
+  const doUpdateUser = async (userId, updateData) => {
+    setDangerAction(null);
     try {
       const token = localStorage.getItem('hrms-token');
       const response = await fetch(`${API_URL}/api/users/${userId}`, {
@@ -128,9 +151,18 @@ export default function UserManagement() {
     }
   };
 
-  const handleDeleteUser = async (userId) => {
-    if (!confirm('Are you sure you want to deactivate this user?')) return;
-    
+  const handleDeleteUser = async (user) => {
+    setDangerAction({
+      name: user.name || user.email,
+      title: 'Deactivate user',
+      description: `${user.name || user.email} will lose access immediately and will not be able to log in. Their records are kept.`,
+      actionLabel: 'Deactivate',
+      run: () => doDeleteUser(user.user_id),
+    });
+  };
+
+  const doDeleteUser = async (userId) => {
+    setDangerAction(null);
     try {
       const token = localStorage.getItem('hrms-token');
       const response = await fetch(`${API_URL}/api/users/${userId}`, {
@@ -383,7 +415,7 @@ export default function UserManagement() {
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem 
                                     className="text-red-600"
-                                    onClick={() => handleDeleteUser(user.user_id)}
+                                    onClick={() => handleDeleteUser(user)}
                                   >
                                     <Trash2 className="w-4 h-4 mr-2" />
                                     Deactivate
@@ -471,6 +503,17 @@ export default function UserManagement() {
           </TabsContent>
         )}
       </Tabs>
+
+      {/* Danger-zone confirmation (type the name) */}
+      <ConfirmByTyping
+        open={!!dangerAction}
+        onOpenChange={(o) => { if (!o) setDangerAction(null); }}
+        title={dangerAction?.title || ''}
+        description={dangerAction?.description || ''}
+        confirmWord={dangerAction?.name || ''}
+        actionLabel={dangerAction?.actionLabel || 'Confirm'}
+        onConfirm={() => dangerAction?.run()}
+      />
 
       {/* Edit User Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={(open) => {

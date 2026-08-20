@@ -18,6 +18,10 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle
 } from '../components/ui/dialog';
 import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle
+} from '../components/ui/alert-dialog';
+import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import {
@@ -29,6 +33,7 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
+import { safeJson } from '../lib/safeJson';
 import { FaceGeoCheckIn, FaceRegistrationPanel } from '../components/FaceAttendance';
 import { ComprehensiveAttendanceReport } from '../components/ComprehensiveAttendanceReport';
 import { MonthlyAttendanceApproval } from '../components/MonthlyAttendanceApproval';
@@ -402,8 +407,10 @@ function MyAttendance() {
     fetchHistory();
   }, []);
 
-  const fetchStatus = async () => {
-    setFetching(true);
+  // silent=true → refresh data without unmounting the subtree (keeps the
+  // "Attendance Marked!" success screen visible after a check-in)
+  const fetchStatus = async (silent = false) => {
+    if (!silent) setFetching(true);
     try {
       const token = localStorage.getItem('hrms-token');
       const res = await fetch(`${API_URL}/api/attendance/my-status`, {
@@ -527,7 +534,7 @@ function MyAttendance() {
           {/* Face + Geo Check-in/out — buttons disable based on today's record */}
           <FaceGeoCheckIn
             todayRecord={todayRecord}
-            onSuccess={() => { fetchStatus(); fetchHistory(); }}
+            onSuccess={() => { fetchStatus(true); fetchHistory(); }}
           />
 
           {todayRecord?.late_mark && <Badge className="bg-orange-100 text-orange-700 w-full justify-center">Late Arrival</Badge>}
@@ -1331,8 +1338,60 @@ function AttendanceAnalytics({ entityId }) {
 function FaceRegistrationList({ entityId }) {
   const [registrations, setRegistrations] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [staffList, setStaffList] = useState([]);
+  const [hrSearch, setHrSearch] = useState('');
+  const [hrTarget, setHrTarget] = useState(null);
+  const [exemptions, setExemptions] = useState([]);
+  const [confirmExempt, setConfirmExempt] = useState(null); // { employeeId, name, exempt }
 
-  useEffect(() => { fetchRegs(); }, [entityId]);
+  useEffect(() => { fetchRegs(); fetchExemptions(); }, [entityId]);
+
+  const fetchExemptions = async () => {
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/face/exemptions`, {
+        headers: { Authorization: `Bearer ${token}` }, credentials: 'include'
+      });
+      if (res.ok) {
+        const data = await safeJson(res);
+        setExemptions(Array.isArray(data) ? data : []);
+      }
+    } catch {}
+  };
+
+  const applyExemption = async () => {
+    const { employeeId, exempt } = confirmExempt;
+    setConfirmExempt(null);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/face/exemption/${employeeId}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ exempt, reason: exempt ? 'Device cannot capture face' : null })
+      });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.detail || 'Update failed');
+      toast.success(data.message);
+      fetchExemptions();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const token = localStorage.getItem('hrms-token');
+        const url = entityId
+          ? `${API_URL}/api/employees?entity_id=${entityId}&include_descendants=true`
+          : `${API_URL}/api/employees`;
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, credentials: 'include' });
+        if (res.ok) {
+          const data = await safeJson(res);
+          setStaffList(Array.isArray(data) ? data : []);
+        }
+      } catch {}
+    })();
+  }, [entityId]);
 
   const fetchRegs = async () => {
     setLoading(true);
@@ -1425,6 +1484,132 @@ function FaceRegistrationList({ entityId }) {
 
   return (
     <div className="space-y-6" data-testid="face-registration-list">
+      <AlertDialog open={!!confirmExempt} onOpenChange={(o) => { if (!o) setConfirmExempt(null); }}>
+        <AlertDialogContent data-testid="face-exempt-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmExempt?.exempt
+                ? `Turn OFF face verification for ${confirmExempt?.name}?`
+                : `Require face verification again for ${confirmExempt?.name}?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmExempt?.exempt
+                ? 'They will be able to mark attendance with GPS location only — no face check. Use this only for staff whose phone cannot capture a face.'
+                : 'They will have to register and verify their face again before they can mark attendance.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="face-exempt-cancel">Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={applyExemption} data-testid="face-exempt-confirm">
+              {confirmExempt?.exempt ? 'Turn off face check' : 'Require face again'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* HR can capture a face ON BEHALF of a staff member whose own phone will not
+          cooperate. Registered this way it is auto-approved. */}
+      <Card className="border-blue-200">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm flex items-center gap-2 text-blue-700">
+            <Camera className="w-4 h-4" /> Register a staff member's face from this device
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-slate-500">
+            Use this when a staff member's own phone cannot capture their face. Sit them in front of
+            this device, pick their name and capture — it is approved instantly, no further steps.
+          </p>
+          <div className="flex flex-col md:flex-row gap-2">
+            <Input
+              placeholder="Search staff by name..."
+              value={hrSearch}
+              onChange={(e) => { setHrSearch(e.target.value); setHrTarget(null); }}
+              data-testid="hr-face-staff-search"
+            />
+            {hrTarget && (
+              <Button variant="outline" onClick={() => { setHrTarget(null); setHrSearch(''); }} data-testid="hr-face-clear">
+                <X className="w-4 h-4 mr-1" /> Clear
+              </Button>
+            )}
+          </div>
+          {!hrTarget && hrSearch.length >= 2 && (
+            <div className="max-h-40 overflow-y-auto rounded-md border border-slate-200 divide-y">
+              {staffList
+                .filter(e => `${e.first_name} ${e.last_name} ${e.employee_code || ''}`.toLowerCase().includes(hrSearch.toLowerCase()))
+                .slice(0, 8)
+                .map(e => (
+                  <button
+                    key={e.employee_id}
+                    type="button"
+                    onClick={() => setHrTarget(e)}
+                    className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50"
+                    data-testid={`hr-face-pick-${e.employee_id}`}
+                  >
+                    {e.first_name} {e.last_name}
+                    <span className="text-xs text-slate-400"> · {e.department || '—'}</span>
+                  </button>
+                ))}
+            </div>
+          )}
+          {hrTarget && (
+            <div className="pt-1">
+              <p className="text-sm font-medium mb-2" data-testid="hr-face-target">
+                Capturing for: {hrTarget.first_name} {hrTarget.last_name}
+              </p>
+              <FaceRegistrationPanel key={hrTarget.employee_id} employeeId={hrTarget.employee_id} isHR />
+              <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200">
+                <p className="text-xs text-amber-800 flex-1">
+                  Still not working on their phone? Turn off face verification for this person — they can then
+                  mark attendance with GPS location only.
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-amber-400 text-amber-800 hover:bg-amber-100"
+                  onClick={() => setConfirmExempt({ employeeId: hrTarget.employee_id, name: `${hrTarget.first_name} ${hrTarget.last_name}`, exempt: true })}
+                  data-testid="hr-face-exempt-btn"
+                >
+                  <Shield className="w-3 h-3 mr-1" /> Face not required
+                </Button>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Employees currently exempt from face verification */}
+      {exemptions.length > 0 && (
+        <Card className="border-amber-200" data-testid="face-exemption-list">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm flex items-center gap-2 text-amber-700">
+              <Shield className="w-4 h-4" /> GPS-only staff (face verification off) — {exemptions.length}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {exemptions.map(e => (
+              <div key={e.employee_id} className="flex items-center justify-between text-sm border-b last:border-0 pb-2 last:pb-0">
+                <div>
+                  <p className="font-medium">{e.first_name} {e.last_name}</p>
+                  <p className="text-xs text-slate-400">
+                    {e.department || '—'}{e.face_exempt_reason ? ` · ${e.face_exempt_reason}` : ''}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-slate-600"
+                  onClick={() => setConfirmExempt({ employeeId: e.employee_id, name: `${e.first_name} ${e.last_name}`, exempt: false })}
+                  data-testid={`hr-face-unexempt-${e.employee_id}`}
+                >
+                  <X className="w-3 h-3 mr-1" /> Require face again
+                </Button>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Summary */}
       <div className="grid grid-cols-3 gap-3">
         <Card className="stat-card">

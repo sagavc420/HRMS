@@ -60,3 +60,9 @@
 
 ## IMPORTANT — staff password rotated (2026-08-17, Iter 78)
 - `test_emp_bd_8d06f5@example.com` password is now `empNew78!` (was `emp123`) — rotated by the testing agent while dismissing the forced password-change modal.
+
+## Iter 81 (2026-08-20) notes
+- `inst.admin@sginstitute.in / admin123` — role was found as `admin` in the DB and has been
+  RESTORED to `branch_admin` (entity_a1b1dc51) so face-exemption / employee scope checks are testable.
+- Employee `test_emp_bd_8d06f5@example.com / empNew78!` (employee_id `EMPE294D70E`) is used for the
+  face-exemption tests. Left NOT exempt after testing.
