@@ -481,6 +481,40 @@ export default function Employees() {
     toast.success(`Exported ${list.length} employees to CSV`);
   };
 
+  const [exportingFull, setExportingFull] = useState(false);
+
+  // Complete employee master — every stored field, straight from the server (HR/Admin only)
+  const handleFullExport = async () => {
+    setExportingFull(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const params = new URLSearchParams({ status: 'all', include_descendants: 'true' });
+      if (selectedEntity?.entity_id) params.append('entity_id', selectedEntity.entity_id);
+      if (categoryFilter !== 'all') params.append('category', categoryFilter);
+      const res = await fetch(`${API_URL}/api/employees/full-export?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` }, credentials: 'include'
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Download failed');
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `employee_master_full_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+      toast.success('Complete employee data downloaded');
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setExportingFull(false);
+    }
+  };
+
   const openResetSingle = (emp) => {
     setResetResult(null);
     setResetTargets([{ employee_id: emp.employee_id, name: `${emp.first_name || ''} ${emp.last_name || ''}`.trim(), email: emp.email }]);
@@ -824,6 +858,18 @@ export default function Employees() {
               <Download className="w-4 h-4 mr-2" />
               Export CSV
             </Button>
+            {['super_admin', 'admin', 'hr'].includes(user?.role) && (
+              <Button
+                variant="outline"
+                className="border-emerald-700 text-emerald-800 hover:bg-emerald-50"
+                onClick={handleFullExport}
+                disabled={exportingFull}
+                data-testid="export-full-btn"
+              >
+                {exportingFull ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Download className="w-4 h-4 mr-2" />}
+                Download All Data
+              </Button>
+            )}
             <Button
               variant="outline"
               className="border-blue-500 text-blue-700 hover:bg-blue-50"

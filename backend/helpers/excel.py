@@ -1,6 +1,7 @@
 import io
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 from fastapi.responses import StreamingResponse
 
 
@@ -18,9 +19,10 @@ def rows_to_xlsx(title: str, headers: list, rows: list, filename: str) -> Stream
     for r in rows:
         ws.append(["" if v is None else v for v in r])
     for i, hd in enumerate(headers):
-        col = chr(65 + i) if i < 26 else "A" + chr(65 + i - 26)
-        width = max(len(str(hd)) + 4, *(len(str(r[i])) + 2 for r in rows[:200] if i < len(r)), 10) if rows else len(str(hd)) + 4
-        ws.column_dimensions[col].width = min(width, 45)
+        col = get_column_letter(i + 1)
+        candidates = [len(str(hd)) + 4, 10]
+        candidates += [len(str(r[i])) + 2 for r in rows[:200] if i < len(r)]
+        ws.column_dimensions[col].width = min(max(candidates), 45)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)

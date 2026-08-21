@@ -282,6 +282,141 @@ async def get_employees(
     return employees
 
 
+# Fields that must never leave the server, and huge/binary blobs nobody wants in a sheet
+_EXPORT_SKIP_FIELDS = {
+    "_id", "password", "password_hash", "photo", "photo_base64", "photo_data",
+    "face_descriptor", "descriptor", "face_snapshot", "documents_base64",
+    "profile_picture", "profile_photo",
+}
+
+# Preferred column order — anything else found on the documents is appended after these
+_EXPORT_FIELD_ORDER = [
+    "employee_id", "first_name", "middle_name", "last_name", "email", "personal_email",
+    "phone", "alternate_phone", "emergency_contact_name", "emergency_contact_phone",
+    "date_of_birth", "gender", "blood_group", "marital_status", "nationality", "religion",
+    "caste_category", "aadhaar_number", "pan_number", "passport_number",
+    "address", "permanent_address", "city", "state", "pincode",
+    "entity_id", "entity_name", "department", "designation", "category", "staff_type",
+    "wing", "appointment_type", "employment_status", "date_of_joining", "date_of_confirmation",
+    "probation_end_date", "date_of_leaving", "exit_reason", "reports_to", "display_order",
+    "experience_years", "previous_experience", "highest_qualification", "specialization",
+    "salary_type", "consolidated_salary", "pay", "agp", "gross_basic", "basic_salary",
+    "da", "hra", "ta", "cla", "allowance", "special_allowance", "medical_allowance",
+    "conveyance_allowance", "other_allowances", "gross_salary", "ctc",
+    "pf_number", "pf_deduction", "esi_number", "esi_deduction", "professional_tax",
+    "tds", "lic_deduction", "bus_charges", "staff_quarters", "electricity",
+    "local_mart_deduction", "advance", "other_deductions",
+    "bank_name", "bank_branch", "bank_account_number", "bank_ifsc", "uan_number",
+    "leave_policy_id", "leave_policy_name", "late_check_in_after", "morning_half_day_after",
+    "face_registered", "face_exempt", "face_exempt_reason", "face_match_tolerance",
+    "biometric_id", "is_active", "created_at", "updated_at",
+    "user_account_exists", "user_role", "user_is_active", "user_last_login",
+    "user_must_change_password", "user_custom_permissions",
+]
+
+
+def _flatten_export_value(value):
+    """Turn nested qualification/employment/document lists into readable cell text."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return " | ".join(f"{k}: {v}" for k, v in value.items() if v not in (None, "", []))
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            if isinstance(item, dict):
+                parts.append("; ".join(f"{k}={v}" for k, v in item.items() if v not in (None, "", [])))
+            else:
+                parts.append(str(item))
+        return " || ".join(p for p in parts if p)
+    return str(value)
+
+
+@router.get("/employees/full-export")
+async def full_export_employees(
+    entity_id: Optional[str] = None,
+    department: Optional[str] = None,
+    category: Optional[str] = None,
+    appointment_type: Optional[str] = None,
+    status: str = "active",  # active | inactive | all
+    include_descendants: bool = True,
+    current_user: dict = Depends(get_current_user),
+):
+    """Complete employee master download — every stored field, one row per employee.
+    HR / Admin / Super Admin only."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Super Admin can download the full employee master")
+
+    query: Dict[str, Any] = {}
+    if entity_id:
+        if include_descendants:
+            query["entity_id"] = {"$in": await get_descendant_entity_ids(entity_id)}
+        else:
+            query["entity_id"] = entity_id
+    if department:
+        query["department"] = department
+    if category:
+        query["category"] = category
+    if appointment_type:
+        query["appointment_type"] = appointment_type
+    if status == "active":
+        query["is_active"] = True
+    elif status == "inactive":
+        query["is_active"] = False
+
+    employees = await db.employees.find(query, {"_id": 0}).to_list(10000)
+    if not employees:
+        raise HTTPException(status_code=404, detail="No employees found for the selected filters")
+
+    entities = {e["entity_id"]: e.get("name") for e in
+                await db.entities.find({}, {"_id": 0, "entity_id": 1, "name": 1}).to_list(2000)}
+    policies = {p["policy_id"]: p.get("name") for p in
+                await db.leave_policies.find({}, {"_id": 0, "policy_id": 1, "name": 1}).to_list(500)}
+    users = await db.users.find(
+        {}, {"_id": 0, "user_id": 1, "email": 1, "role": 1, "is_active": 1,
+             "last_login": 1, "must_change_password": 1, "custom_permissions": 1}
+    ).to_list(10000)
+    users_by_id = {u.get("user_id"): u for u in users}
+    users_by_email = {(u.get("email") or "").lower(): u for u in users}
+
+    rows: List[Dict[str, Any]] = []
+    for emp in employees:
+        row = {k: v for k, v in emp.items() if k not in _EXPORT_SKIP_FIELDS}
+        row["entity_name"] = entities.get(emp.get("entity_id"), "")
+        row["leave_policy_name"] = policies.get(emp.get("leave_policy_id"), "")
+        user = users_by_id.get(emp.get("user_id")) or users_by_email.get((emp.get("email") or "").lower())
+        row["user_account_exists"] = "Yes" if user else "No"
+        row["user_role"] = (user or {}).get("role", "")
+        row["user_is_active"] = (user or {}).get("is_active", "")
+        row["user_last_login"] = (user or {}).get("last_login", "")
+        row["user_must_change_password"] = (user or {}).get("must_change_password", "")
+        row["user_custom_permissions"] = len((user or {}).get("custom_permissions") or [])
+        rows.append(row)
+
+    rows.sort(key=lambda r: (
+        r.get("display_order") if isinstance(r.get("display_order"), (int, float)) else 999999,
+        (r.get("department") or "").lower(),
+        (r.get("first_name") or "").lower(),
+    ))
+
+    present = set().union(*(set(r.keys()) for r in rows))
+    ordered = [f for f in _EXPORT_FIELD_ORDER if f in present]
+    extras = sorted(f for f in present if f not in _EXPORT_FIELD_ORDER)
+    fields = ordered + extras
+    headers = [f.replace("_", " ").title() for f in fields]
+    data = [[_flatten_export_value(r.get(f)) for f in fields] for r in rows]
+
+    await log_audit(current_user, "employee_full_export", "employees", None,
+                    f"Downloaded full employee master ({len(rows)} employees, {len(fields)} fields)")
+
+    from helpers.excel import rows_to_xlsx
+    return rows_to_xlsx(
+        "Employee Master", headers, data,
+        f"employee_master_full_{datetime.now().strftime('%Y-%m-%d')}.xlsx",
+    )
+
+
+
 @router.put("/employees/reorder")
 async def reorder_employees(body: dict, current_user: dict = Depends(require_permission("employees.edit"))):
     """Save a custom display sequence. Body: {"orders": [{"employee_id": "...", "display_order": 1}, ...]}
