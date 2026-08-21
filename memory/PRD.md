@@ -898,3 +898,17 @@ Reported: only for **Compensatory Off**, the register's Total / Taken / Balance 
 - **Frontend**: "Download All Data" button on `/employees` (`data-testid="export-full-btn"`, HR/Admin/Super-Admin only) — honours the selected institute and the category filter, includes inactive staff.
 - **Bug fix** `helpers/excel.py` — `rows_to_xlsx` built column letters with `chr(65+i)` and crashed ("'A[' is not a valid column name") beyond 52 columns; now uses `openpyxl.utils.get_column_letter`. This also hardens every other Excel export in the app.
 - **Testing**: verified via curl + a real browser download — 116 employees × 85 columns as super admin, 116 × 84 as HR, 403 for HOD and employee roles.
+
+### Aug 21, 2026 — SaaS conversion blueprint written (NO code changes)
+- User wants a multi-tenant SaaS version of this HRMS as a **separate app**, keeping this production
+  app and its sensitive data untouched. Chosen isolation model: **separate database per tenant**.
+- Platform route (confirmed with support): "Save to GitHub" from this app → create a NEW Emergent app →
+  pull from that GitHub repo. New app gets its own DB, preview and deployment; 50 credits/month for the
+  second deployment; secrets must be re-entered; can use a different custom domain.
+- Deliverable added: **`/app/memory/SAAS_PLAN.md`** — full blueprint for the new app's agent
+  (control-plane DB, `TenantDB` contextvar proxy so the 38 `from database import db` files need no
+  changes, tenant resolution + tenant-bound JWT, provisioning/seeding/teardown, platform console,
+  plans/limits/billing, onboarding wizard, de-SGI-ification checklist, cross-tenant test suite,
+  7-phase plan, SGI migration path).
+- **No application code was modified for this request** (explicit user instruction: "do not make any
+  modification in this system, create new one").
