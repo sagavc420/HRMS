@@ -111,7 +111,7 @@ async def _policy_quota(employee_id: str, leave_type: str) -> Optional[float]:
 
 
 async def adjust_leave_balance(employee_id: str, leave_type: str, delta_days: float,
-                               reason: str = "") -> dict:
+                               reason: str = "", leave_id: Optional[str] = None) -> dict:
     """Move `delta_days` of a leave type for an employee.
     delta > 0 consumes (used +, balance -), delta < 0 restores.
     Comp-off is delegated to the credit ledger. Creates the balance row when it is
@@ -122,9 +122,9 @@ async def adjust_leave_balance(employee_id: str, leave_type: str, delta_days: fl
 
     if comp_off.is_comp_off(leave_type):
         if delta > 0:
-            allocated = await comp_off.consume(employee_id, leave_type, delta, reason)
+            allocated = await comp_off.consume(employee_id, leave_type, delta, leave_id or reason)
             return {"applied": float(allocated or 0), "comp_off": True}
-        await comp_off.release(employee_id, leave_type, -delta, reason)
+        await comp_off.release(employee_id, leave_type, -delta, leave_id or reason)
         return {"applied": delta, "comp_off": True}
 
     doc = await _find_balance_doc(employee_id, leave_type)
@@ -613,10 +613,11 @@ async def bulk_update_leave_requests(request: Request, current_user: dict = Depe
             days = leave_paid_days({**lv, **{k: v for k, v in updates.items() if k in ("days", "total_days")}})
             try:
                 if new_status == "approved" and not was_approved:
-                    await adjust_leave_balance(lv["employee_id"], lt, days, f"bulk approve {lv['leave_id']}")
+                    await adjust_leave_balance(lv["employee_id"], lt, days, f"bulk approve {lv['leave_id']}", leave_id=lv["leave_id"])
                 elif new_status != "approved" and was_approved:
                     await adjust_leave_balance(lv["employee_id"], lv.get("leave_type"),
-                                               -leave_paid_days(lv), f"bulk {new_status} {lv['leave_id']}")
+                                               -leave_paid_days(lv), f"bulk {new_status} {lv['leave_id']}",
+                                               leave_id=lv["leave_id"])
             except Exception as e:
                 logger.error(f"bulk balance adjust failed for {lv.get('leave_id')}: {e}")
 
@@ -658,16 +659,16 @@ async def update_leave_request(leave_id: str, request: Request, current_user: di
             old_lt = before.get("leave_type")
             new_lt = updates.get("leave_type") or old_lt
             if was_approved and now_status != "approved":
-                await adjust_leave_balance(emp_id, old_lt, -old_days, f"edit unapprove {leave_id}")
+                await adjust_leave_balance(emp_id, old_lt, -old_days, f"edit unapprove {leave_id}", leave_id=leave_id)
             elif not was_approved and now_status == "approved":
-                await adjust_leave_balance(emp_id, new_lt, new_days, f"edit approve {leave_id}")
+                await adjust_leave_balance(emp_id, new_lt, new_days, f"edit approve {leave_id}", leave_id=leave_id)
             elif was_approved and now_status == "approved":
                 if new_lt != old_lt:
                     # Type changed on an approved record: move the days across
-                    await adjust_leave_balance(emp_id, old_lt, -old_days, f"edit retype {leave_id}")
-                    await adjust_leave_balance(emp_id, new_lt, new_days, f"edit retype {leave_id}")
+                    await adjust_leave_balance(emp_id, old_lt, -old_days, f"edit retype {leave_id}", leave_id=leave_id)
+                    await adjust_leave_balance(emp_id, new_lt, new_days, f"edit retype {leave_id}", leave_id=leave_id)
                 elif new_days != old_days:
-                    await adjust_leave_balance(emp_id, new_lt, new_days - old_days, f"edit days {leave_id}")
+                    await adjust_leave_balance(emp_id, new_lt, new_days - old_days, f"edit days {leave_id}", leave_id=leave_id)
         except Exception as e:
             logger.error(f"leave balance update failed for {leave_id}: {e}")
 
@@ -832,6 +833,19 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
     user_role = current_user.get("role")
     current_level = leave.get("current_approval_level", "L1")
     entity_id = leave.get("entity_id")
+
+    # Special provision (grant a lapsed comp-off as it is) — validate up front,
+    # before any state change, and independently of the approval level.
+    if action.special_provision:
+        if not comp_off.is_comp_off(leave.get("leave_type")):
+            raise HTTPException(status_code=400,
+                                detail="The special provision applies to compensatory off only")
+        if user_role not in ("hr", "super_admin"):
+            raise HTTPException(status_code=403,
+                                detail="Only HR or Super Admin can approve an expired comp-off under the special provision")
+        if action.action != "approve":
+            raise HTTPException(status_code=400,
+                                detail="The special provision can only be used while approving")
     
     # Get the approval hierarchy for this entity
     hierarchy_config, hierarchy = await get_entity_approval_hierarchy(entity_id)
@@ -929,8 +943,38 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
                     f" [Approved {paid_days} day(s) paid, {unpaid_days} day(s) without pay]").strip()
             # Deduct only the PAID days from the leave balance
             if paid_days > 0:
-                await adjust_leave_balance(leave["employee_id"], leave["leave_type"], paid_days,
-                                           f"approval {leave_id}")
+                special = bool(action.special_provision)
+                if special:
+                    allocated = await comp_off.consume(leave["employee_id"], leave["leave_type"],
+                                                       paid_days, leave_id, allow_expired=True)
+                    update_data["special_provision"] = True
+                    update_data["special_provision_by"] = current_user.get("name")
+                    update_data["special_provision_at"] = datetime.now(timezone.utc).isoformat()
+                    update_data["special_provision_remark"] = action.special_remark or ""
+                    approval_entry["comment"] = ((approval_entry.get("comment") or "") +
+                        f" [SPECIAL PROVISION: expired comp-off granted as it is"
+                        f"{' — ' + action.special_remark if action.special_remark else ''}]").strip()
+                    await log_audit(current_user, "special_provision", "leave", leave_id,
+                                    f"Expired comp-off approved as-is for {leave['employee_id']}: "
+                                    f"{allocated} day(s). Remark: {action.special_remark or '-'}")
+                    await push_notification(
+                        title="✅ Comp-Off approved under special provision",
+                        message=f"Your {paid_days} comp-off day(s) from {leave.get('start_date')} were approved "
+                                f"as it is by {current_user.get('name')}, even though the 1-month validity had passed.",
+                        ntype="comp_off", employee_id=leave["employee_id"],
+                        sender_name=current_user.get("name") or "HR")
+                else:
+                    available = comp_off.summarise(
+                        await comp_off.credits_of(leave["employee_id"]))["available"] \
+                        if comp_off.is_comp_off(leave["leave_type"]) else None
+                    if available is not None and available + 0.001 < paid_days:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Only {available} live comp-off day(s) available against {paid_days} requested. "
+                                   f"Approve fewer days, or use the special provision if the validity has lapsed "
+                                   f"(HR / Super Admin).")
+                    await adjust_leave_balance(leave["employee_id"], leave["leave_type"], paid_days,
+                                               f"approval {leave_id}", leave_id=leave_id)
     else:
         update_data = {
             "status": "rejected",
@@ -1275,7 +1319,7 @@ async def modify_employee_leave_balance(
         except ValueError:
             _base = _today
             worked_on = _today.strftime("%Y-%m-%d")
-        _exp = (_base + timedelta(days=30)).strftime("%Y-%m-%d")
+        _exp = comp_off.expiry_from(worked_on)
         await db.comp_off_credits.insert_one({
             "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
             "employee_id": employee_id, "leave_type": leave_type,
@@ -1372,7 +1416,7 @@ async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get
         )
         if "compensatory" in leave_type.lower() and total > old_total:
             _today = datetime.now(timezone.utc)
-            _exp = (_today + timedelta(days=30)).strftime("%Y-%m-%d")
+            _exp = comp_off.expiry_from(_today.strftime("%Y-%m-%d"))
             await db.comp_off_credits.insert_one({
                 "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
                 "employee_id": emp["employee_id"], "leave_type": leave_type,
@@ -1808,7 +1852,7 @@ async def _restore_balance_for_deleted_leave(leave: dict):
     if days <= 0:
         return
     await adjust_leave_balance(leave.get("employee_id"), leave.get("leave_type"), -days,
-                               f"deleted {leave.get('leave_id')}")
+                               f"deleted {leave.get('leave_id')}", leave_id=leave.get("leave_id"))
 
 
 @router.post("/leaves/bulk-delete")
@@ -1939,6 +1983,23 @@ async def get_comp_off_credits(employee_id: Optional[str] = None,
         c["remaining_days"] = max(round(float(c.get("days") or 0) - used, 2), 0)
         c["is_expired"] = bool(c.get("expired") or (c.get("expires_at") or "9999") < today)
     return credits
+
+
+@router.post("/comp-off/redate-expiries")
+async def redate_comp_off_expiries(body: dict = None, current_user: dict = Depends(get_current_user)):
+    """HR/Super Admin: re-derive every comp-off credit's validity with the current rule —
+    worked date to the SAME DATE NEXT MONTH (inclusive) — and revive credits that only
+    lapsed because of the older 30-day window."""
+    if current_user.get("role") not in ("hr", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Super Admin can re-date comp-off validity")
+    body = body or {}
+    result = await comp_off.redate_expiries(body.get("employee_id"))
+    await log_audit(current_user, "comp_off_redate", "leave", body.get("employee_id"),
+                    f"Re-dated {result['credits_updated']} comp-off credit(s) to the "
+                    f"same-date-next-month rule; {result['revived']} revived")
+    return {**result,
+            "message": f"Updated validity on {result['credits_updated']} comp-off credit(s)"
+                       + (f" — {result['revived']} credit(s) are live again" if result["revived"] else "")}
 
 
 @router.post("/comp-off/resync")

@@ -1,0 +1,49 @@
+{
+  "summary": "Iter 83 — independently re-verified the new comp-off validity rule (same date next month), the /api/comp-off/redate-expiries migration and the HR/Super-Admin 'special provision' approval of lapsed comp-off. Wrote 24 pytest cases (/app/backend/tests/test_iter83_comp_off_special_provision.py) against the public preview URL with self-seeded employees (TEST_I83_* — all cleaned up): 24/24 pass. Verified expiry_from() for all boundary dates incl. 31-Jan->28/29-Feb and Dec->Jan, that a credit expiring TODAY is still consumable, the grant endpoint storing the new expiry, redate revival + genuinely-lapsed marking + balance resync + audit log, redate 403 for HOD/branch_admin/employee, special-provision consumption of an EXPIRED credit with credit.special_provision, consumption entry flag, leave flags (special_provision/_by/_at/_remark), '[SPECIAL PROVISION: ...]' in approval_history, special_provision audit log and employee notification, the auto-booked shortfall credit (cok_*, expired, consumed==days) when no credit exists at all, 400 for special provision on Casual Leave, normal approval NOT touching expired credits, earliest-expiry-first allocation, release on delete, resync, register in_sync, /comp-off/credits shape (no _id) and the year=all balance audit (only the pre-existing 'quota not set' row). Frontend verified end-to-end as HR (hr.multi, institute switched to Junior College): amber comp-off-expired-panel with correct live/requested/expired days + worked/expired dates, HR-only checkbox, remark reveal, toast block without a remark ('Please add a short remark for the special provision'), successful approval -> row Approved and DB flags/credit consumption confirmed, no panel when live days are sufficient, and the Comp-Off Register 'Fix Validity Dates' button (co-register-redate-btn) re-dating and refreshing the register.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "PUT /api/leaves/{id}/action (approve, comp-off, insufficient LIVE credits, no special_provision)", "issue": "The approval succeeds and the leave becomes 'approved' even when comp_off.consume() could allocate 0 (or fewer) days. Result: leave_requests shows 1 day taken while the ledger consumed 0 -> GET /api/comp-off/register reports in_sync=false and GET /api/leaves/balances/audit?year=all reports a 'used mismatch' for that employee FOREVER (reproduced with seeded TEST_I83_NORMEXP: register out_of_sync + 1 new audit mismatch). Suggest blocking with 400 ('insufficient live comp-off — use the special provision') or booking the shortfall like the special path does."},
+      {"endpoint": "PUT /api/leaves/{id}/action (special_provision by HOD at L1)", "issue": "The role/leave-type guard lives INSIDE the final-approval branch (`if next_status == 'approved' and paid_days > 0`). A HOD approving at L1 with special_provision:true gets 200, the flag is silently ignored (no 403 as the spec states) and the leave is forwarded to HR. No expired credit is consumed and no special_provision flags are stamped, so it is not exploitable, but the validation should run up-front before any approval processing. Note branch_admin never reaches it either (branch_admin is not in any hierarchy level -> generic 403)."},
+      {"endpoint": "helpers/comp_off.consume via adjust_leave_balance", "issue": "The normal path calls consume(..., leave_id=f'approval {leave_id}') — the reason string is passed in the leave_id slot, so consumption entries on normal approvals store leave_id='approval lv_xxx' instead of the leave_id (the special-provision path passes the real leave_id). Breaks traceability / any future per-leave release matching."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Leaves.js openApprove()", "issue": "A HOD (non-canEdit role) never sees the approve dialog at all — openApprove() calls handleApprovalAction() directly, so the leave is approved instantly ('Leave approved at L1 level'). The spec's expectation 'for a HOD the panel appears with the Only HR or Super Admin note and no checkbox' does NOT hold: the HOD gets no lapsed-validity warning whatsoever before forwarding an expired comp-off. The amber panel's non-HR branch is effectively dead code.", "selector": "[data-testid=\"approve-leave-{leave_id}\"]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Approve Leave dialog (comp-off with only expired credits)", "issues": ["'Employee Leave Balances' panel says 'No leave balances found for this employee.' while the amber panel below correctly reports 2 expired days — confusing; show the comp-off row with 0 balance instead.", "Amber panel text is dense (single paragraph); live vs requested vs expired would read better as labelled figures."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter83_comp_off_special_provision.py",
+    "/app/backend/scripts/seed_iter83_fe.py",
+    "/app/test_reports/pytest/iter83_results.xml"
+  ],
+  "action_items": [
+    "Decide the behaviour for a NORMAL comp-off approval with insufficient live credits — currently it approves the leave with 0 ledger allocation and permanently breaks register in_sync / the balance audit.",
+    "Move the special_provision role + leave-type validation to the top of PUT /leaves/{id}/action so a HOD/branch_admin gets the documented 403 instead of a silent no-op.",
+    "Pass the real leave_id (not the reason string) into comp_off.consume() from adjust_leave_balance.",
+    "Give non-HR approvers (HOD) a lapsed-validity warning before approving comp-off, or drop the dead non-HR branch of the amber panel.",
+    "Minor UI: show the comp-off balance row (0) in the approve dialog instead of 'No leave balances found'."
+  ],
+  "critical_code_review_comments": [
+    "routes/leaves.py ~930: business validation (special_provision role / comp-off-only) is nested inside the paid_days>0 + final-approval branch — validation should precede state changes and be level-independent.",
+    "helpers/comp_off.consume(): when allow_expired=False and the shortfall remains, it only logs; callers cannot tell that the approval was under-allocated (returns allocated but routes/leaves.py ignores the return value).",
+    "routes/leaves.py is 2210 lines — split the comp-off endpoints into their own router module.",
+    "helpers/comp_off.redate_expiries() loads up to 20k credits and issues one update per credit; fine now, but bulk_write would be safer as the ledger grows."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter83_comp_off_special_provision.py",
+    "/app/backend/scripts/seed_iter83_fe.py"
+  ],
+  "success_rate": {"backend": "100% (24/24 pytest cases; 3 minor defects reported that the suite documents)", "frontend": "90% (all HR approve-dialog + Fix Validity Dates flows pass; HOD panel expectation not met)"},
+  "seed_data_creation": "All seeded employees/credits/leaves used the TEST_I83* prefix and were deleted afterwards (verified 0 leftovers). /app/backend/scripts/seed_iter83_fe.py [clean] recreates/removes the two FE fixtures (TEST_I83FE_EXP with a 2-day expired credit + pending_l2 comp-off leave, TEST_I83FE_OK with a live credit). Reference employee EMPE294D70E left as required: 5 credits, 1 consumed, balance 4 (its expiry dates were re-dated by the global 'Fix Validity Dates' click — worked 2026-07-12 -> 2026-08-12, 2026-07-30 -> 2026-08-30, 2026-08-18 -> 2026-09-18, which is the intended new rule).",
+  "should_call_test_agent_after_fix": true,
+  "should_main_agent_self_test": false,
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in/admin123; HR hr.multi@sginstitute.in/hr123 (default institute selection is the Trust entity — MUST switch to entity_a1b1dc51 in the UI); HOD hod.cs@sginstitute.in/hod123; Employee test_emp_bd_8d06f5@example.com/empNew78!. UI login note: page.fill() on the login inputs gets wiped by a re-render — use press_sequentially with a delay.",
+  "context_for_next_testing_agent": "Re-run /app/backend/tests/test_iter83_comp_off_special_provision.py (self-seeds + self-cleans, needs pymongo + the preview URL). It intentionally tolerates one known drift: TEST_I83_NORMEXP shows up as out-of-sync in /comp-off/register and as an audit mismatch because a normal approval with only expired credits allocates 0 days — if the main agent fixes that, tighten test_register_in_sync and test_balance_audit_no_new_mismatch to allow zero offenders. Login responses use 'access_token'. PUT /api/employees/{id}/leave-balance takes QUERY params (leave_type, add_days, comp_off_date), not JSON. Approve-dialog testids: comp-off-expired-panel, special-provision-checkbox, special-provision-remark, confirm-approve-btn, approve-leave-{leave_id}; register button co-register-redate-btn lives under the Comp-Off Register tab of /leave-policy.",
+  "rca_of_the_issue": "1) Insufficient-credit drift: adjust_leave_balance -> comp_off.consume() returns the allocated days but routes/leaves.py discards it, so the leave is stamped approved regardless; sync_balance then recomputes the projection from the ledger (used=0) while approved_comp_off_days() sees 1 day taken — the register/audit reconciliation compares those two and reports a permanent mismatch. 2) HOD special_provision no-op: the guard is inside `if next_status == 'approved'`, and with the default hierarchy (L1=hod, L2=hr/admin, L3=principal) a HOD approval is never final, so the branch is unreachable for HOD/branch_admin. 3) Frontend HOD gap: openApprove() only opens the dialog when canEdit is true, otherwise it approves immediately."
+}

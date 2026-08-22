@@ -15,6 +15,7 @@ was already taken.
 """
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
+import calendar
 import logging
 import uuid
 
@@ -28,6 +29,21 @@ COMP_REGEX = {"$regex": "compensatory|comp[- ]?off", "$options": "i"}
 def is_comp_off(leave_type: Optional[str]) -> bool:
     lt = (leave_type or "").lower()
     return "compensatory" in lt or "comp off" in lt or "comp-off" in lt
+
+
+def expiry_from(worked_on: Optional[str]) -> str:
+    """Validity runs from the worked date to the SAME DATE NEXT MONTH (inclusive).
+    e.g. worked 15-Jan -> valid till 15-Feb. If the next month is shorter, the last
+    day of that month is used (31-Jan -> 28/29-Feb)."""
+    if not worked_on:
+        return "9999-12-31"
+    try:
+        base = datetime.strptime(str(worked_on)[:10], "%Y-%m-%d")
+    except ValueError:
+        return "9999-12-31"
+    y, m = (base.year + 1, 1) if base.month == 12 else (base.year, base.month + 1)
+    last_day = calendar.monthrange(y, m)[1]
+    return f"{y:04d}-{m:02d}-{min(base.day, last_day):02d}"
 
 
 def _today() -> str:
@@ -82,8 +98,12 @@ def baseline_consumed(credits: List[dict]) -> float:
     return round(sum(float(c.get("baseline_consumed") or 0) for c in credits), 2)
 
 
-async def consume(employee_id: str, leave_type: str, days: float, leave_id: Optional[str] = None) -> float:
+async def consume(employee_id: str, leave_type: str, days: float, leave_id: Optional[str] = None,
+                  allow_expired: bool = False) -> float:
     """Spend `days` from the employee's live credits, earliest expiry first.
+    With `allow_expired` (HR/Super-Admin special provision) any shortfall is taken
+    from credits that have already lapsed, so a request that was filed in time can
+    still be granted after the validity window closed.
     Returns how many days could actually be allocated."""
     remaining = round(float(days or 0), 2)
     if remaining <= 0:
@@ -91,22 +111,79 @@ async def consume(employee_id: str, leave_type: str, days: float, leave_id: Opti
     await expire_due_credits(employee_id)
     today = _today()
     allocated = 0.0
-    for c in await credits_of(employee_id):
-        if remaining <= 0:
-            break
-        if _is_expired(c, today):
-            continue
-        take = min(_remaining(c), remaining)
-        if take <= 0:
-            continue
-        await db.comp_off_credits.update_one(
-            {"credit_id": c["credit_id"]},
-            {"$inc": {"consumed": take},
-             "$push": {"consumptions": {"leave_id": leave_id, "days": take, "on": today}}})
-        remaining = round(remaining - take, 2)
-        allocated = round(allocated + take, 2)
+
+    async def _spend(credits, expired_pass: bool):
+        nonlocal remaining, allocated
+        for c in credits:
+            if remaining <= 0:
+                break
+            if _is_expired(c, today) is not expired_pass:
+                continue
+            take = min(_remaining(c), remaining)
+            if take <= 0:
+                continue
+            update: Dict[str, Any] = {
+                "$inc": {"consumed": take},
+                "$push": {"consumptions": {"leave_id": leave_id, "days": take, "on": today,
+                                           **({"special_provision": True} if expired_pass else {})}},
+            }
+            if expired_pass:
+                update["$set"] = {"special_provision": True}
+            await db.comp_off_credits.update_one({"credit_id": c["credit_id"]}, update)
+            remaining = round(remaining - take, 2)
+            allocated = round(allocated + take, 2)
+
+    credits = await credits_of(employee_id)
+    await _spend(credits, expired_pass=False)
+    if remaining > 0 and allow_expired:
+        await _spend(await credits_of(employee_id), expired_pass=True)
+        if remaining > 0:
+            # No credit on record at all (or fully consumed) — HR is granting it anyway,
+            # so book a special-provision credit for the shortfall to keep the ledger square.
+            await db.comp_off_credits.insert_one({
+                "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
+                "employee_id": employee_id, "leave_type": leave_type,
+                "days": remaining, "consumed": remaining,
+                "consumptions": [{"leave_id": leave_id, "days": remaining, "on": today,
+                                  "special_provision": True}],
+                "worked_on": None, "credited_on": today, "expires_at": today,
+                "credited_by": "HR special provision (expired comp-off approved as-is)",
+                "special_provision": True, "reminded": False, "expired": True,
+            })
+            logger.info(f"comp-off special provision for {employee_id}: booked {remaining} day(s) "
+                        f"with no live credit (leave {leave_id})")
+            allocated = round(allocated + remaining, 2)
+            remaining = 0.0
     await sync_balance(employee_id, leave_type, _healed=True)
     return allocated
+
+
+async def redate_expiries(employee_id: Optional[str] = None) -> Dict[str, Any]:
+    """One-time migration: re-derive every credit's expiry with the current rule
+    (worked date -> same date next month) and revive credits that only lapsed because
+    of the older 30-day window."""
+    q: Dict[str, Any] = {"worked_on": {"$nin": [None, ""]}}
+    if employee_id:
+        q["employee_id"] = employee_id
+    today = _today()
+    changed = revived = 0
+    touched = set()
+    for c in await db.comp_off_credits.find(q, {"_id": 0}).to_list(20000):
+        new_exp = expiry_from(c.get("worked_on"))
+        if new_exp == "9999-12-31" or new_exp == c.get("expires_at"):
+            continue
+        set_doc: Dict[str, Any] = {"expires_at": new_exp, "expiry_rule": "next_month_same_date"}
+        if new_exp >= today and c.get("expired"):
+            set_doc["expired"] = False
+            revived += 1
+        elif new_exp < today and not c.get("expired"):
+            set_doc["expired"] = True
+        await db.comp_off_credits.update_one({"credit_id": c["credit_id"]}, {"$set": set_doc})
+        changed += 1
+        touched.add(c["employee_id"])
+    for emp in touched:
+        await sync_balance(emp, _healed=True)
+    return {"credits_updated": changed, "revived": revived, "employees_resynced": len(touched)}
 
 
 async def release(employee_id: str, leave_type: str, days: float, leave_id: Optional[str] = None) -> float:

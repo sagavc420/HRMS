@@ -156,18 +156,31 @@ export default function Leaves() {
   const [approveMode, setApproveMode] = useState('full');
   const [paidDaysInput, setPaidDaysInput] = useState('');
   const [approveBalances, setApproveBalances] = useState(null);
+  const [specialProvision, setSpecialProvision] = useState(false);
+  const [specialRemark, setSpecialRemark] = useState('');
+  const [compOffCredits, setCompOffCredits] = useState(null);
   const [signoffs, setSignoffs] = useState([]);
 
   const openApprove = (leave) => {
-    // HR / final approvers must confirm eligibility & can split paid / without-pay days
-    if (canEdit) {
+    const isComp = /compensatory|comp[- ]?off/i.test(leave.leave_type || '');
+    // HR / final approvers confirm eligibility & can split paid / without-pay days.
+    // Comp-off always opens the dialog so even a HOD sees a lapsed-validity warning.
+    if (canEdit || isComp) {
       setApproveDialog(leave);
       setApproveMode('full');
       setPaidDaysInput('');
       setApproveBalances(null);
+      setSpecialProvision(false);
+      setSpecialRemark('');
+      setCompOffCredits(null);
       fetch(`${API_URL}/api/leaves/balance/${leave.employee_id}`, { headers: getHeaders(), credentials: 'include' })
         .then(res => safeJson(res).then(d => { if (res.ok && Array.isArray(d)) setApproveBalances(d); }))
         .catch(() => {});
+      if (isComp) {
+        fetch(`${API_URL}/api/comp-off/credits?employee_id=${leave.employee_id}`, { headers: getHeaders(), credentials: 'include' })
+          .then(res => safeJson(res).then(d => { if (res.ok && Array.isArray(d)) setCompOffCredits(d); }))
+          .catch(() => {});
+      }
     } else {
       handleApprovalAction(leave.leave_id, 'approve');
     }
@@ -180,7 +193,12 @@ export default function Leaves() {
       paid = parseFloat(paidDaysInput);
       if (isNaN(paid) || paid < 0 || paid > total) { toast.error(`Enter paid days between 0 and ${total}`); return; }
     }
-    await handleApprovalAction(approveDialog.leave_id, 'approve', paid);
+    if (specialProvision && !specialRemark.trim()) {
+      toast.error('Please add a short remark for the special provision');
+      return;
+    }
+    await handleApprovalAction(approveDialog.leave_id, 'approve', paid,
+      specialProvision ? { special_provision: true, special_remark: specialRemark.trim() } : null);
     setApproveDialog(null);
   };
 
@@ -343,7 +361,7 @@ export default function Leaves() {
     }
   };
 
-  const handleApprovalAction = async (leaveId, action, paidDays = null) => {
+  const handleApprovalAction = async (leaveId, action, paidDays = null, extra = null) => {
     try {
       const token = localStorage.getItem('hrms-token');
       const response = await fetch(`${API_URL}/api/leaves/${leaveId}/action`, {
@@ -352,7 +370,7 @@ export default function Leaves() {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ action, comment: action === 'reject' ? 'Rejected by approver' : null, paid_days: paidDays }),
+        body: JSON.stringify({ action, comment: action === 'reject' ? 'Rejected by approver' : null, paid_days: paidDays, ...(extra || {}) }),
         credentials: 'include'
       });
       
@@ -1478,11 +1496,12 @@ export default function Leaves() {
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">Employee Leave Balances</p>
             {approveBalances === null ? (
               <p className="text-xs text-slate-400">Loading balances…</p>
-            ) : approveBalances.length === 0 ? (
-              <p className="text-xs text-slate-400">No leave balances found for this employee.</p>
             ) : (
               <div className="flex flex-wrap gap-2">
-                {approveBalances.map((b) => {
+                {(approveBalances.some(b => b.leave_type === approveDialog?.leave_type)
+                  ? approveBalances
+                  : [...approveBalances, { leave_type: approveDialog?.leave_type, balance: 0, total: 0 }]
+                ).map((b) => {
                   const isApplied = b.leave_type === approveDialog?.leave_type;
                   const insufficient = isApplied && Number(b.balance || 0) < Number(approveDialog?.days || 0);
                   return (
@@ -1499,6 +1518,55 @@ export default function Leaves() {
               </div>
             )}
           </div>
+          {/* Comp-off special provision: applied in time but the 1-month validity lapsed */}
+          {(() => {
+            const isComp = /compensatory|comp[- ]?off/i.test(approveDialog?.leave_type || '');
+            if (!isComp || !Array.isArray(compOffCredits)) return null;
+            const expiredDays = compOffCredits
+              .filter(c => c.is_expired)
+              .reduce((s, c) => s + Number(c.remaining_days || 0), 0);
+            const liveDays = compOffCredits
+              .filter(c => !c.is_expired)
+              .reduce((s, c) => s + Number(c.remaining_days || 0), 0);
+            const needed = Number(approveDialog?.days || 0);
+            if (liveDays >= needed) return null;
+            const canSpecial = ['hr', 'super_admin'].includes(user?.role);
+            return (
+              <div className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-2" data-testid="comp-off-expired-panel">
+                <p className="text-xs text-amber-900">
+                  <b>Validity lapsed.</b> {liveDays} live day(s) against {needed} requested
+                  {expiredDays > 0 && <> · <b>{expiredDays} day(s) expired</b> (1-month validity from the worked date)</>}.
+                  {compOffCredits.filter(c => c.is_expired).slice(0, 3).map(c => (
+                    <span key={c.credit_id} className="block text-[11px] text-amber-700">
+                      Worked {c.worked_on || '—'} · expired {c.expires_at} · {c.remaining_days} day(s) unused
+                    </span>
+                  ))}
+                </p>
+                {canSpecial ? (
+                  <>
+                    <label className="flex items-start gap-2 text-sm cursor-pointer">
+                      <input type="checkbox" className="mt-1" checked={specialProvision}
+                        onChange={(e) => setSpecialProvision(e.target.checked)}
+                        data-testid="special-provision-checkbox" />
+                      <span>
+                        <b>Approve anyway under special provision</b> — grant the comp-off as it is even though
+                        the validity has passed. Recorded in the leave record and the audit log.
+                      </span>
+                    </label>
+                    {specialProvision && (
+                      <Input value={specialRemark} onChange={(e) => setSpecialRemark(e.target.value)}
+                        placeholder="Reason (e.g. applied in time, approval delayed)"
+                        data-testid="special-provision-remark" />
+                    )}
+                  </>
+                ) : (
+                  <p className="text-[11px] text-amber-700">
+                    Only HR or Super Admin can grant an expired comp-off under the special provision.
+                  </p>
+                )}
+              </div>
+            );
+          })()}
           <div className="space-y-3 mt-2">
             <label className="flex items-center gap-2 text-sm cursor-pointer p-2 rounded border hover:bg-slate-50">
               <input type="radio" name="approve-mode" checked={approveMode === 'full'} onChange={() => setApproveMode('full')} data-testid="approve-mode-full" />

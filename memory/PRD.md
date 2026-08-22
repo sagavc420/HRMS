@@ -974,3 +974,37 @@ null at Program level; now falls back to the Program path.
 
 **Testing**: `/app/backend/tests/test_iter82_leave_balance_audit.py` — 30/30 pass; full UI flow verified
 (detect → confirm → fix → re-check clean). Testing agent iteration 82 report: `/app/test_reports/iteration_82.json`.
+
+### Aug 22, 2026 — Comp-off: new validity rule (same date next month) + HR special provision for lapsed comp-off
+User request: staff apply for comp-off in time but approval happens after the credit lapses, so it cannot be
+counted; add (a) a special provision for HR/Super Admin to approve such a request as it is, and (b) extend the
+validity to "actual worked date → same date next month".
+
+1. **Validity rule** (`helpers/comp_off.py::expiry_from`) — expiry = worked date, same date next month,
+   INCLUSIVE (15 Jan → 15 Feb; 31 Jan → 28/29 Feb; 20 Dec → 20 Jan). Used by both credit-creation paths in
+   `routes/leaves.py` (HR grant + attendance-driven auto credit).
+2. **One-time migration** `POST /api/comp-off/redate-expiries` (HR/Super Admin, audit-logged) — re-derives
+   every credit's `expires_at` from `worked_on`, stamps `expiry_rule='next_month_same_date'`, **revives**
+   credits that lapsed only under the old 30-day window, re-expires the genuinely lapsed and resyncs balances.
+   UI: "Fix Validity Dates" button in the Comp-Off Register (`co-register-redate-btn`).
+3. **Special provision** — `PUT /api/leaves/{id}/action` accepts `special_provision` + `special_remark`
+   (new fields on `LeaveApprovalAction`). Validated **up front**: comp-off only (400 otherwise), HR/Super Admin
+   only (403 otherwise), approve action only. `comp_off.consume(..., allow_expired=True)` spends live credits
+   first, then EXPIRED ones (marking the credit and the consumption entry `special_provision: True`), and books
+   a special-provision credit for any shortfall so the ledger always balances. The leave record stores
+   `special_provision`/`_by`/`_at`/`_remark`, the approval history carries "[SPECIAL PROVISION: …]", an
+   audit entry `special_provision` is written and the employee is notified.
+4. **Drift guard** — a NORMAL comp-off approval with insufficient LIVE credits is now **blocked with 400**
+   ("Only X live comp-off day(s) available…use the special provision") instead of approving with a 0-day
+   allocation, which used to leave the register permanently out of sync.
+5. `adjust_leave_balance()` now takes `leave_id` and passes the real leave id (not the reason string) into the
+   comp-off ledger, so consumption entries stay traceable.
+6. **UI** (`pages/Leaves.js`): the approve dialog shows an amber "Validity lapsed" panel
+   (`comp-off-expired-panel`) with live vs requested vs expired days and the worked/expired date of each
+   credit; HR/Super Admin get `special-provision-checkbox` + a **mandatory** `special-provision-remark`;
+   comp-off requests now open the dialog even for a HOD so they see the lapsed warning before forwarding; the
+   balance panel shows a 0/0 chip for the applied leave type instead of "No leave balances found".
+
+**Testing**: `/app/backend/tests/test_iter83_comp_off_special_provision.py` 24/24 pass (updated for the two
+intentional behaviour changes), iter 81+82 suites still 61/61, comp-off register fully in sync, and the
+approve-dialog flows verified in the browser. Testing agent report: `/app/test_reports/iteration_83.json`.

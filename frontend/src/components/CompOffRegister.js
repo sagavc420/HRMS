@@ -8,7 +8,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from './ui/select';
-import { Search, Clock3, Download, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Search, Clock3, Download, RefreshCw, AlertTriangle, CalendarClock } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { downloadFile, sortRows } from '../lib/printReport';
@@ -27,6 +27,7 @@ export const CompOffRegister = ({ selectedEntity }) => {
   const [dept, setDept] = useState('all');
   const [sort, setSort] = useState('employee_list');
   const [resyncing, setResyncing] = useState(false);
+  const [redating, setRedating] = useState(false);
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -75,6 +76,24 @@ export const CompOffRegister = ({ selectedEntity }) => {
     finally { setResyncing(false); }
   };
 
+  const handleRedate = async () => {
+    if (!window.confirm(
+      'Re-date comp-off validity?\n\nEvery credit will be valid from its worked date to the SAME DATE NEXT MONTH ' +
+      '(e.g. worked 15 Jan → valid till 15 Feb). Credits that lapsed only because of the older 30-day rule become live again.'
+    )) return;
+    setRedating(true);
+    try {
+      const res = await fetch(`${API_URL}/api/comp-off/redate-expiries`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include', body: JSON.stringify({}),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message);
+      fetchRows();
+    } catch (e) { toast.error(e.message); }
+    finally { setRedating(false); }
+  };
+
   const outOfSync = rows.filter(r => r.in_sync === false).length;
 
   return (
@@ -116,6 +135,10 @@ export const CompOffRegister = ({ selectedEntity }) => {
         </Button>
         <Button variant="outline" onClick={handleResync} disabled={resyncing} data-testid="co-register-resync-btn">
           <RefreshCw className={`w-4 h-4 mr-1.5 ${resyncing ? 'animate-spin' : ''}`} />Recalculate
+        </Button>
+        <Button variant="outline" className="border-emerald-600 text-emerald-700 hover:bg-emerald-50"
+          onClick={handleRedate} disabled={redating} data-testid="co-register-redate-btn">
+          <CalendarClock className={`w-4 h-4 mr-1.5 ${redating ? 'animate-spin' : ''}`} />Fix Validity Dates
         </Button>
       </div>
 

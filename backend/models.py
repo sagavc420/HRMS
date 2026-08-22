@@ -479,6 +479,9 @@ class LeaveApprovalAction(BaseModel):
     action: str
     comment: Optional[str] = None
     paid_days: Optional[float] = None  # HR partial approval: paid days; rest = without pay (LOP)
+    # HR / Super Admin only: grant an expired comp-off request as it is
+    special_provision: bool = False
+    special_remark: Optional[str] = None
 
 
 # ==================== PAYROLL MODELS ====================
