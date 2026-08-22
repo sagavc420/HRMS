@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { RecalculateBalancesDialog } from '../components/RecalculateBalances';
+import { BalanceAuditDialog } from '../components/BalanceAudit';
 import { CompOffRegister } from '../components/CompOffRegister';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
@@ -817,6 +818,7 @@ function AllBalancesTab({ selectedEntity }) {
           </Button>
         )}
         <RecalculateBalancesDialog selectedEntity={selectedEntity} onDone={fetchRows} />
+        <BalanceAuditDialog selectedEntity={selectedEntity} onDone={fetchRows} />
         <Button variant="outline" className="border-red-600 text-red-700 hover:bg-red-50" onClick={() => { setDelAll(true); setDelDialog(true); }} data-testid="bal-delete-all-btn">
           <Trash2 className="w-4 h-4 mr-1.5" />Reset All
         </Button>

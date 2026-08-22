@@ -55,6 +55,100 @@ async def _hod_department_names(current_user: dict) -> list:
     return list(names)
 
 
+# ==================== LEAVE BALANCE LEDGER HELPERS ====================
+# Single source of truth for moving days in/out of db.leave_balances so that an
+# approval, an HR edit, a bulk update and a delete can never drift apart.
+
+def leave_paid_days(leave: dict) -> float:
+    """Days that actually consume balance: paid_days when a partial approval was
+    recorded, else days, else total_days, else derived from the date range."""
+    for key in ("paid_days", "days", "total_days"):
+        v = leave.get(key)
+        if v not in (None, ""):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+    try:
+        s = datetime.strptime((leave.get("start_date") or "")[:10], "%Y-%m-%d")
+        e = datetime.strptime((leave.get("end_date") or "")[:10], "%Y-%m-%d")
+        return float((e - s).days + 1)
+    except Exception:
+        return 0.0
+
+
+def norm_type(t: str) -> str:
+    """Normalised leave-type key: case and whitespace insensitive."""
+    return re.sub(r"\s+", " ", (t or "")).strip().lower()
+
+
+async def _find_balance_doc(employee_id: str, leave_type: str) -> Optional[dict]:
+    """Exact match first, then a case/space-insensitive match so a label like
+    'casual leave' vs 'Casual Leave' still hits the same row."""
+    doc = await db.leave_balances.find_one({"employee_id": employee_id, "leave_type": leave_type}, {"_id": 0})
+    if doc:
+        return doc
+    wanted = re.sub(r"\s+", " ", (leave_type or "")).strip().lower()
+    if not wanted:
+        return None
+    for d in await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(100):
+        if re.sub(r"\s+", " ", (d.get("leave_type") or "")).strip().lower() == wanted:
+            return d
+    return None
+
+
+async def _policy_quota(employee_id: str, leave_type: str) -> Optional[float]:
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "leave_policy_id": 1})
+    pid = (emp or {}).get("leave_policy_id")
+    if not pid:
+        return None
+    pol = await db.leave_policies.find_one({"policy_id": pid}, {"_id": 0, "leave_quotas": 1})
+    q = (pol or {}).get("leave_quotas", {}).get(leave_type)
+    try:
+        return float(q) if q is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def adjust_leave_balance(employee_id: str, leave_type: str, delta_days: float,
+                               reason: str = "") -> dict:
+    """Move `delta_days` of a leave type for an employee.
+    delta > 0 consumes (used +, balance -), delta < 0 restores.
+    Comp-off is delegated to the credit ledger. Creates the balance row when it is
+    missing so an approval can never be silently lost."""
+    delta = round(float(delta_days or 0), 2)
+    if not employee_id or not leave_type or delta == 0:
+        return {"applied": 0.0, "skipped": True}
+
+    if comp_off.is_comp_off(leave_type):
+        if delta > 0:
+            allocated = await comp_off.consume(employee_id, leave_type, delta, reason)
+            return {"applied": float(allocated or 0), "comp_off": True}
+        await comp_off.release(employee_id, leave_type, -delta, reason)
+        return {"applied": delta, "comp_off": True}
+
+    doc = await _find_balance_doc(employee_id, leave_type)
+    key_type = (doc or {}).get("leave_type") or leave_type
+    used = round(max(float((doc or {}).get("used") or 0) + delta, 0), 2)
+    if doc and doc.get("total") is not None:
+        total = float(doc.get("total") or 0)
+    else:
+        quota = await _policy_quota(employee_id, leave_type)
+        total = float(quota) if quota is not None else used
+    set_doc = {"total": total, "used": used, "balance": round(max(total - used, 0), 2),
+               "updated_at": datetime.now(timezone.utc).isoformat()}
+    if not doc:
+        set_doc["auto_created"] = True
+        set_doc["auto_created_reason"] = reason or "created on leave approval"
+        logger.warning(f"leave_balances row missing for {employee_id}/{leave_type} — created (total={total})")
+    await db.leave_balances.update_one(
+        {"employee_id": employee_id, "leave_type": key_type},
+        {"$set": set_doc, "$setOnInsert": {"employee_id": employee_id, "leave_type": key_type}},
+        upsert=True)
+    return {"applied": delta, "total": total, "used": used, "balance": set_doc["balance"]}
+
+
+
 @router.get("/approval-hierarchies")
 async def get_approval_hierarchies(
     entity_id: Optional[str] = None,
@@ -501,22 +595,30 @@ async def bulk_update_leave_requests(request: Request, current_user: dict = Depe
     updates["updated_at"] = datetime.now(timezone.utc).isoformat()
     updates["last_edited_by"] = current_user.get("user_id")
 
+    before_map = {}
+    if "status" in updates:
+        for lv in await db.leave_requests.find({"leave_id": {"$in": leave_ids}}, {"_id": 0}).to_list(20000):
+            before_map[lv["leave_id"]] = lv
+
     result = await db.leave_requests.update_many({"leave_id": {"$in": leave_ids}}, {"$set": updates})
 
-    if updates.get("status") == "approved":
-        leaves = await db.leave_requests.find({"leave_id": {"$in": leave_ids}}, {"_id": 0}).to_list(1000)
-        for lv in leaves:
+    # Keep balances honest: only newly-approved records consume days, and records
+    # moving OUT of approved give their days back. Prevents double deduction when
+    # HR re-applies "approved" to rows that were already approved.
+    new_status = updates.get("status")
+    if new_status:
+        for lv in before_map.values():
+            was_approved = lv.get("status") == "approved"
+            lt = updates.get("leave_type") or lv.get("leave_type")
+            days = leave_paid_days({**lv, **{k: v for k, v in updates.items() if k in ("days", "total_days")}})
             try:
-                if comp_off.is_comp_off(lv.get("leave_type")):
-                    await comp_off.consume(lv["employee_id"], lv["leave_type"],
-                                           lv.get("days", 0), lv.get("leave_id"))
-                else:
-                    await db.leave_balances.update_one(
-                        {"employee_id": lv["employee_id"], "leave_type": lv["leave_type"]},
-                        {"$inc": {"used": lv.get("days", 0), "balance": -lv.get("days", 0)}}
-                    )
-            except Exception:
-                pass
+                if new_status == "approved" and not was_approved:
+                    await adjust_leave_balance(lv["employee_id"], lt, days, f"bulk approve {lv['leave_id']}")
+                elif new_status != "approved" and was_approved:
+                    await adjust_leave_balance(lv["employee_id"], lv.get("leave_type"),
+                                               -leave_paid_days(lv), f"bulk {new_status} {lv['leave_id']}")
+            except Exception as e:
+                logger.error(f"bulk balance adjust failed for {lv.get('leave_id')}: {e}")
 
     await log_audit(current_user, "leave_bulk_edit", "leave", None,
                     f"Bulk-updated {result.modified_count}/{len(leave_ids)} leave records: {list(updates.keys())}")
@@ -544,25 +646,30 @@ async def update_leave_request(leave_id: str, request: Request, current_user: di
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Leave record not found")
 
-    # Keep the comp-off ledger honest when HR edits a record's status or day count
-    if before and comp_off.is_comp_off(before.get("leave_type") or updates.get("leave_type")):
+    # Keep the balance ledger honest when HR edits a record's status or day count
+    # (applies to every leave type — comp-off goes through its credit ledger).
+    if before:
         try:
             was_approved = before.get("status") == "approved"
             now_status = updates.get("status", before.get("status"))
-            old_days = float(before.get("paid_days") if before.get("paid_days") is not None else before.get("days") or 0)
-            new_days = float(updates.get("days", old_days) or 0)
-            emp_id, lt = before["employee_id"], (updates.get("leave_type") or before.get("leave_type"))
+            old_days = leave_paid_days(before)
+            new_days = leave_paid_days({**before, **updates})
+            emp_id = before["employee_id"]
+            old_lt = before.get("leave_type")
+            new_lt = updates.get("leave_type") or old_lt
             if was_approved and now_status != "approved":
-                await comp_off.release(emp_id, lt, old_days, leave_id)
+                await adjust_leave_balance(emp_id, old_lt, -old_days, f"edit unapprove {leave_id}")
             elif not was_approved and now_status == "approved":
-                await comp_off.consume(emp_id, lt, new_days, leave_id)
-            elif was_approved and new_days != old_days:
-                if new_days > old_days:
-                    await comp_off.consume(emp_id, lt, new_days - old_days, leave_id)
-                else:
-                    await comp_off.release(emp_id, lt, old_days - new_days, leave_id)
+                await adjust_leave_balance(emp_id, new_lt, new_days, f"edit approve {leave_id}")
+            elif was_approved and now_status == "approved":
+                if new_lt != old_lt:
+                    # Type changed on an approved record: move the days across
+                    await adjust_leave_balance(emp_id, old_lt, -old_days, f"edit retype {leave_id}")
+                    await adjust_leave_balance(emp_id, new_lt, new_days, f"edit retype {leave_id}")
+                elif new_days != old_days:
+                    await adjust_leave_balance(emp_id, new_lt, new_days - old_days, f"edit days {leave_id}")
         except Exception as e:
-            logger.error(f"comp-off ledger update failed for {leave_id}: {e}")
+            logger.error(f"leave balance update failed for {leave_id}: {e}")
 
     await log_audit(current_user, "leave_edit", "leave", leave_id,
                     f"Edited leave record {leave_id}: {', '.join(updates.keys())}")
@@ -808,7 +915,7 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
 
         if next_status == "approved":
             update_data["approved_by"] = current_user.get("user_id")
-            total_days = float(leave.get("days") or 0)
+            total_days = leave_paid_days(leave)
             # Partial approval: HR can pay only some days; the rest become without-pay (LOP)
             paid_days = total_days
             if action.paid_days is not None:
@@ -822,19 +929,8 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
                     f" [Approved {paid_days} day(s) paid, {unpaid_days} day(s) without pay]").strip()
             # Deduct only the PAID days from the leave balance
             if paid_days > 0:
-                if comp_off.is_comp_off(leave["leave_type"]):
-                    # Comp-off is spent from the credit ledger (earliest expiry first)
-                    allocated = await comp_off.consume(
-                        leave["employee_id"], leave["leave_type"], paid_days, leave_id)
-                    if allocated < paid_days:
-                        logger.warning(
-                            f"Comp-off approval {leave_id}: only {allocated} of {paid_days} day(s) "
-                            f"had live credits for {leave['employee_id']}")
-                else:
-                    await db.leave_balances.update_one(
-                        {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
-                        {"$inc": {"used": paid_days, "balance": -paid_days}}
-                    )
+                await adjust_leave_balance(leave["employee_id"], leave["leave_type"], paid_days,
+                                           f"approval {leave_id}")
     else:
         update_data = {
             "status": "rejected",
@@ -1482,6 +1578,188 @@ async def recalculate_leave_balances(body: dict, current_user: dict = Depends(ge
                         "changed": sum(1 for r in rows if r.get("changed"))}}
 
 
+@router.get("/leaves/balances/audit")
+async def audit_leave_balances(entity_id: Optional[str] = None, year: Optional[str] = None,
+                               employee_id: Optional[str] = None,
+                               current_user: dict = Depends(get_current_user)):
+    """Cross-check EVERY employee × leave type: is `used` really equal to the sum of
+    approved (paid) days in the leave records, and is `balance` = total − used?
+    Returns only the mismatched rows. Comp-off rows are flagged, not auto-fixable
+    here (use the Comp-Off resync tool)."""
+    if current_user.get("role") not in ("hr", "admin", "super_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can audit leave balances")
+
+    yr = (year or str(datetime.now(timezone.utc).year)).strip()
+    q: dict = {}
+    scope_entity = entity_id
+    if current_user.get("role") != "super_admin" and current_user.get("entity_id"):
+        scope_entity = scope_entity or current_user["entity_id"]
+    if scope_entity:
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(scope_entity)}
+    if employee_id:
+        q["employee_id"] = employee_id
+
+    employees = await db.employees.find(
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+            "department": 1, "is_active": 1}).to_list(10000)
+    emp_map = {e["employee_id"]: e for e in employees}
+    emp_ids = list(emp_map.keys())
+    if not emp_ids:
+        return {"rows": [], "summary": {"employees": 0, "mismatches": 0, "year": yr}}
+
+    lv_query: dict = {"employee_id": {"$in": emp_ids}, "status": "approved"}
+    if yr.lower() != "all":
+        lv_query["start_date"] = {"$regex": f"^{yr}"}
+    approved = await db.leave_requests.find(
+        lv_query, {"_id": 0, "employee_id": 1, "leave_type": 1, "days": 1,
+                   "total_days": 1, "paid_days": 1, "start_date": 1, "end_date": 1}).to_list(50000)
+
+    def norm(t):
+        return norm_type(t)
+
+    actual: dict = {}
+    for lv in approved:
+        key = (lv["employee_id"], norm(lv.get("leave_type")))
+        actual[key] = round(actual.get(key, 0) + leave_paid_days(lv), 2)
+
+    balances = await db.leave_balances.find(
+        {"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(50000)
+
+    rows = []
+    seen = set()
+    for b in balances:
+        key = (b["employee_id"], norm(b.get("leave_type")))
+        seen.add(key)
+        recorded_used = round(float(b.get("used") or 0), 2)
+        total = round(float(b.get("total") or 0), 2)
+        recorded_balance = round(float(b.get("balance") or 0), 2)
+        real_used = actual.get(key, 0.0)
+        expected_balance = round(max(total - real_used, 0), 2)
+        is_comp = comp_off.is_comp_off(b.get("leave_type"))
+        auto_unset = (bool(b.get("auto_created")) and total == recorded_used) or \
+                     (total < real_used)
+        if recorded_used == real_used and recorded_balance == expected_balance and not auto_unset:
+            continue
+        e = emp_map[b["employee_id"]]
+        rows.append({
+            "employee_id": b["employee_id"],
+            "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+            "department": e.get("department"), "is_active": e.get("is_active", True),
+            "leave_type": b.get("leave_type"), "total": total,
+            "recorded_used": recorded_used, "actual_used": real_used,
+            "recorded_balance": recorded_balance, "expected_balance": expected_balance,
+            "used_diff": round(real_used - recorded_used, 2),
+            "comp_off": is_comp,
+            "issue": ("used mismatch" if recorded_used != real_used
+                      else "yearly quota not set — assign a leave policy" if auto_unset
+                      else "balance mismatch"),
+        })
+
+    # Approved leaves with NO balance row at all — the silent-deduction case
+    for (emp, lt_norm), used in actual.items():
+        if (emp, lt_norm) in seen or used <= 0:
+            continue
+        e = emp_map.get(emp)
+        if not e:
+            continue
+        label = next((lv.get("leave_type") for lv in approved
+                      if lv["employee_id"] == emp and norm(lv.get("leave_type")) == lt_norm), lt_norm)
+        rows.append({
+            "employee_id": emp,
+            "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+            "department": e.get("department"), "is_active": e.get("is_active", True),
+            "leave_type": label, "total": 0.0,
+            "recorded_used": 0.0, "actual_used": used,
+            "recorded_balance": 0.0, "expected_balance": 0.0,
+            "used_diff": used, "comp_off": comp_off.is_comp_off(label),
+            "issue": "no balance record — approved leave was never deducted",
+        })
+
+    rows.sort(key=lambda r: (-abs(r["used_diff"]), r["employee_name"]))
+
+    # Root cause of most mismatches: staff with no leave policy, so no balance rows
+    # ever existed and approved leave had nothing to deduct from.
+    with_rows = {b["employee_id"] for b in balances}
+    policy_docs = await db.employees.find(
+        {**q, "employee_id": {"$in": emp_ids}},
+        {"_id": 0, "employee_id": 1, "leave_policy_id": 1}).to_list(10000)
+    unconfigured = []
+    for e in policy_docs:
+        if e.get("leave_policy_id") and e["employee_id"] in with_rows:
+            continue
+        m = emp_map[e["employee_id"]]
+        if m.get("is_active") is False:
+            continue
+        unconfigured.append({
+            "employee_id": e["employee_id"],
+            "employee_name": f"{m.get('first_name','')} {m.get('last_name','')}".strip(),
+            "department": m.get("department"),
+            "has_policy": bool(e.get("leave_policy_id")),
+            "has_balance_rows": e["employee_id"] in with_rows,
+            "approved_days": round(sum(v for (emp, _t), v in actual.items() if emp == e["employee_id"]), 2),
+        })
+    unconfigured.sort(key=lambda r: (-r["approved_days"], r["employee_name"]))
+
+    return {"rows": rows, "unconfigured": unconfigured, "summary": {
+        "employees": len(emp_ids), "mismatches": len(rows), "year": yr,
+        "approved_records": len(approved),
+        "missing_records": sum(1 for r in rows if r["issue"].startswith("no balance")),
+        "unconfigured": len(unconfigured),
+    }}
+
+
+@router.post("/leaves/balances/audit/fix")
+async def fix_leave_balance_mismatches(body: dict, current_user: dict = Depends(get_current_user)):
+    """Write the audited values: used = approved paid days, balance = total − used.
+    Body: { entity_id?, year?, employee_ids?: [], leave_types?: [] }.
+    Comp-off rows are skipped (their ledger is the source of truth)."""
+    if current_user.get("role") not in ("hr", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can fix leave balances")
+
+    audit = await audit_leave_balances(entity_id=body.get("entity_id"), year=body.get("year"),
+                                      current_user=current_user)
+    only_emps = set(body.get("employee_ids") or [])
+    only_types = {norm_type(t) for t in (body.get("leave_types") or [])}
+
+    fixed, skipped, skipped_quota = 0, 0, 0
+    for r in audit["rows"]:
+        if only_emps and r["employee_id"] not in only_emps:
+            continue
+        if only_types and norm_type(r["leave_type"]) not in only_types:
+            continue
+        if r["comp_off"]:
+            skipped += 1
+            continue
+        if r["issue"].startswith("yearly quota not set"):
+            # Nothing to reconcile — HR must assign a leave policy to give them a quota
+            skipped_quota += 1
+            continue
+        used = r["actual_used"]
+        total = r["total"]
+        if r["issue"].startswith("no balance"):
+            quota = await _policy_quota(r["employee_id"], r["leave_type"])
+            total = float(quota) if quota is not None else used
+        await db.leave_balances.update_one(
+            {"employee_id": r["employee_id"], "leave_type": r["leave_type"]},
+            {"$set": {"total": total, "used": used, "balance": round(max(total - used, 0), 2),
+                      "updated_at": datetime.now(timezone.utc).isoformat(),
+                      "last_reconciled_by": current_user.get("user_id")},
+             "$setOnInsert": {"employee_id": r["employee_id"], "leave_type": r["leave_type"]}},
+            upsert=True)
+        fixed += 1
+
+    await log_audit(current_user, "reconcile", "leave_balance", "audit",
+                    f"Reconciled {fixed} leave balance row(s) from approved leave records "
+                    f"(year {audit['summary']['year']}); {skipped} comp-off row(s) skipped")
+    return {"fixed": fixed, "skipped_comp_off": skipped, "skipped_no_quota": skipped_quota,
+            "remaining": max(audit["summary"]["mismatches"] - fixed - skipped - skipped_quota, 0),
+            "message": f"Corrected {fixed} balance row(s) from the approved leave records"
+                       + (f"; {skipped} comp-off row(s) need the Comp-Off resync tool" if skipped else "")
+                       + (f"; {skipped_quota} row(s) have no yearly quota — assign a leave policy"
+                          if skipped_quota else "")}
+
+
 @router.post("/leaves/balances/bulk-delete")
 async def bulk_delete_leave_balances(body: dict, current_user: dict = Depends(get_current_user)):
     """Delete leave-balance records for the selected employees, or ALL in scope.
@@ -1526,23 +1804,11 @@ async def _restore_balance_for_deleted_leave(leave: dict):
     """If an approved leave is deleted, give the days back to the employee's balance."""
     if leave.get("status") != "approved":
         return
-    days = float(leave.get("days") or 0)
+    days = leave_paid_days(leave)
     if days <= 0:
         return
-    if comp_off.is_comp_off(leave.get("leave_type")):
-        await comp_off.release(leave.get("employee_id"), leave.get("leave_type"), days,
-                               leave.get("leave_id"))
-        return
-    bal = await db.leave_balances.find_one(
-        {"employee_id": leave.get("employee_id"), "leave_type": leave.get("leave_type")}, {"_id": 0}
-    )
-    if bal:
-        new_used = max((bal.get("used", 0) or 0) - days, 0)
-        total = bal.get("total", 0) or 0
-        await db.leave_balances.update_one(
-            {"employee_id": leave["employee_id"], "leave_type": leave["leave_type"]},
-            {"$set": {"used": new_used, "balance": max(total - new_used, 0)}}
-        )
+    await adjust_leave_balance(leave.get("employee_id"), leave.get("leave_type"), -days,
+                               f"deleted {leave.get('leave_id')}")
 
 
 @router.post("/leaves/bulk-delete")

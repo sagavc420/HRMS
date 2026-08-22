@@ -935,3 +935,42 @@ Reported: only for **Compensatory Off**, the register's Total / Taken / Balance 
   `EMPE294D70E` so the new form can be opened without setup.
 - **Testing**: browser-verified — dialog measures 1920×1080, all Add buttons present and functional
   (guardian rows, narrative entries, strengths), values persist after save + reopen, per-entry delete works.
+
+### Aug 22, 2026 — Leave "taken vs balance" mismatch: root-caused and fixed + Balance Health Check tool
+User report (PRODUCTION): Pranali Nikam / Vandana Shaha show taken ≠ balance; "when a leave is approved it
+must deduct automatically — check for everyone". Those staff do not exist in preview, so the fix was made by
+auditing every code path that writes `leave_balances` and by adding a reconciliation tool for all staff.
+
+**Root causes found (all fixed in `routes/leaves.py`)**
+1. Approval wrote the balance with a bare `update_one` (no upsert) → if the employee had **no balance row**
+   for that leave type (i.e. **no leave policy assigned** — 50 such staff exist in preview, likely the real
+   production cause), the deduction was **silently lost**.
+2. Approval read the day count as `leave["days"]` — records that store the count only in `total_days`
+   (bulk/imported leaves) approved with **0 days deducted**. (Found by testing agent iter 82, fixed.)
+3. `PUT /leaves/{leave_id}` (HR edit) only adjusted the **comp-off** ledger — for every normal leave type an
+   HR edit (approve/un-approve, day change, type change) never touched the balance.
+4. `PUT /leaves/bulk-update` re-deducted days for records that were **already approved** (double counting)
+   and never restored days when moving out of approved.
+5. Delete/bulk-delete restore used `days`, ignoring `paid_days` → over-restored partially approved leaves.
+6. Exact-string leave-type matching → 'casual leave' vs 'Casual Leave' missed the row.
+
+**New single source of truth**: `leave_paid_days()`, `norm_type()`, `_find_balance_doc()`, `_policy_quota()`,
+`adjust_leave_balance()` — upserts, case/space-insensitive type match, comp-off delegated to
+`helpers/comp_off.py`, flags rows it had to auto-create. All four mutation paths now go through it.
+
+**New HR tool — Leave Balance Health Check** (`GET /api/leaves/balances/audit`,
+`POST /api/leaves/balances/audit/fix`, UI `components/BalanceAudit.js`, button "Check Mismatches" in
+Leave Policy → All Balances): compares every employee × leave type against the sum of approved paid days,
+lists the mismatches with recorded vs actual, one-click "Fix All" behind a scope-confirming dialog, skips
+comp-off (resync tool) and quota-less rows, audit-logged. Also lists **staff with no leave policy** — the
+root cause list HR needs to act on.
+
+**Frontend fix**: `Dashboard.js` leave widget computed `total - used`, showing e.g. "-1.5 of 0" for staff with
+no policy — the exact "mismatch" the user saw. Now renders the server's clamped `balance`.
+
+**Also fixed**: `plugins/visual-edits/babel-metadata-plugin.js` line ~937 crashed preview compilation
+("Cannot read properties of null (reading 'traverse')") because `ImportDeclaration.parentPath.parentPath` is
+null at Program level; now falls back to the Program path.
+
+**Testing**: `/app/backend/tests/test_iter82_leave_balance_audit.py` — 30/30 pass; full UI flow verified
+(detect → confirm → fix → re-check clean). Testing agent iteration 82 report: `/app/test_reports/iteration_82.json`.

@@ -412,13 +412,18 @@ export default function Dashboard() {
             <CardContent>
               <div className="grid grid-cols-3 md:grid-cols-4 gap-2">
                 {leaveBalances.map(lb => {
-                  const remaining = lb.total - lb.used;
-                  const pct = lb.total > 0 ? (remaining / lb.total) * 100 : 0;
+                  // always trust the server-clamped balance — total-used can go negative
+                  // for staff with no policy (total 0) and looked like a data mismatch
+                  const total = Number(lb.total) || 0;
+                  const remaining = lb.balance !== undefined && lb.balance !== null
+                    ? Number(lb.balance) || 0
+                    : Math.max(total - (Number(lb.used) || 0), 0);
+                  const pct = total > 0 ? (remaining / total) * 100 : 0;
                   return (
                     <div key={lb.leave_type} className="p-2 rounded-lg border bg-white text-center" data-testid={`balance-${lb.leave_type}`}>
                       <p className="text-[10px] font-medium text-slate-500 uppercase truncate">{lb.leave_type.replace(/_/g, ' ')}</p>
                       <p className={`text-xl font-bold mt-0.5 ${pct > 50 ? 'text-emerald-600' : pct > 20 ? 'text-amber-600' : 'text-red-600'}`}>{remaining}</p>
-                      <p className="text-[10px] text-slate-400">of {lb.total}</p>
+                      <p className="text-[10px] text-slate-400">of {total}</p>
                     </div>
                   );
                 })}

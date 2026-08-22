@@ -1,0 +1,66 @@
+{
+  "summary": "Iter 82 — independently re-verified the leave-balance ledger rework and the new balance audit/fix endpoints. Wrote 30 pytest cases (/app/backend/tests/test_iter82_leave_balance_audit.py) against the public preview URL with my own seeded employees (TESTQA_A_*, TESTQA_B_*, TESTQA_FE_AUDIT — all removed afterwards): 29 passed, 1 failed. Verified approval deduction, case-insensitive leave-type matching (no duplicate row), partial approval (paid_days only), auto-creation of a missing balance row with policy quota, comp-off going only through the credit ledger, all 4 PUT /leaves/{id} balance transitions, bulk-update idempotency (no double deduction) + restore + pending-approve, DELETE and bulk-delete restore using paid_days, audit numeric correctness with corrupted `used` (recorded 9 vs actual 4.5, expected_balance 5.5), audit 'no balance record' detection, unconfigured list consistency, fix correctness + idempotency + comp-off skip, and permission boundaries (employee/hod 403 on both, branch_admin 200 on audit / 403 on fix, unauth 403). Frontend: full 'Check Mismatches' dialog flow verified end to end on the Leave Policy → All Balances tab (seeded a real 5-day mismatch; run → summary chips 91 employees / 5 approved records / 1 mismatch / 50 without policy, mismatch row showed recorded 8, actual 3, should-be 7, unconfigured table rendered, Fix All (1) → re-run → 0 mismatches + green 'All balances match'). DB confirmed used=3, balance=7 after the fix. Regression: employee Leaves page, comp-off validity panel and recalculate/balances-all endpoints all still work.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "PUT /api/leaves/{leave_id}/action",
+        "issue": "Approval still reads the day count as `float(leave.get('days') or 0)` (routes/leaves.py ~line 915) instead of the new leave_paid_days() helper. A leave record that stores its day count ONLY in `total_days` (no `days` field) is approved with paid_days=0, so NOTHING is deducted and no balance row is created — the exact silent-deduction class of bug this iteration was meant to close. Reproduced: EMP with policy, leave {total_days: 3, no days} approved -> leave_balances row absent, used=0. Fix: total_days = leave_paid_days(leave) in the approval path (and keep paid_days clamping relative to that).",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "GET /api/leaves/balances/audit",
+        "issue": "The `auto_unset` heuristic (`auto_created and total == recorded_used`) misses the real preview case EMPE294D70E: an auto_created Casual Leave row with total=0 and used=1.5 is reported as NO mismatch (used matches, balance clamped to 0 matches) even though the employee has 1.5 approved days against a zero quota. It only surfaces in the `unconfigured` list. Suggest also flagging any auto_created/zero-quota row with actual_used > total as 'yearly quota not set'."
+      },
+      {
+        "endpoint": "POST /api/leaves/balances/audit/fix (from the UI)",
+        "issue": "BalanceAudit.js sends entity_id: selectedEntity?.entity_id || null. For a super_admin with no entity selected this reconciles EVERY employee in the database in one click with no confirmation step, while the button label only says 'Fix All (n)'. Consider a confirm dialog / explicit scope label."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Dashboard.js leave-balance widget (line ~415)",
+        "issue": "Computes `remaining = lb.total - lb.used` instead of using the server-clamped `balance`, so an employee with no leave policy renders a NEGATIVE balance: EMPE294D70E shows 'CASUAL LEAVE -1.5 of 0' while the API row is total=0, used=1.5, balance=0. This is exactly the user-visible 'taken and balance don't match' symptom that started this ticket; the same pattern should be checked in Leaves.js / EmployeeDetail.js.",
+        "selector": "[data-testid='balance-Casual Leave']",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "Leave Balance Health Check dialog",
+        "issues": ["Cosmetic only: the mismatch table and the 47-50 row 'no leave policy' table both scroll inside a 92vh dialog, so on a 1080p screen the Fix All button scrolls out of view once the unconfigured list is long. No contrast/spacing problems found; testids all present and working."]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter82_leave_balance_audit.py",
+    "/app/backend/tests/seed_iter82_fe.py",
+    "/app/test_reports/pytest/iter82_results.xml"
+  ],
+  "action_items": [
+    "Use leave_paid_days(leave) in the approval path of PUT /api/leaves/{leave_id}/action so total_days-only records deduct correctly (currently deducts 0).",
+    "Dashboard (and any other balance widget) must render the API `balance` field, not total-used, to stop negative balances like '-1.5 of 0'.",
+    "Optionally widen the audit's zero-quota detection so auto_created rows with actual_used > total are listed as mismatches, not only in the unconfigured list."
+  ],
+  "critical_code_review_comments": [
+    "routes/leaves.py is 2153 lines — the balance-ledger helpers + audit/fix endpoints should move to helpers/leave_balance.py to keep it under the 700-line guideline.",
+    "adjust_leave_balance() clamps used at >= 0 and balance at >= 0. That hides over-restores (e.g. a double delete) instead of surfacing them; the audit is the only way to detect the drift.",
+    "fix_leave_balance_mismatches() calls audit_leave_balances() with the caller's role, so a branch_admin-scoped audit is impossible for HR of a parent entity only via entity_id — acceptable, but the fix ignores body['leave_types'] casing beyond lower() while the audit normalises whitespace too; use the same norm() helper in both.",
+    "bulk_update_leave_requests() loads up to 20000 leave docs and then adjusts balances sequentially inside a Python loop — fine for preview volumes but will be slow for a full-year bulk approve."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter82_leave_balance_audit.py",
+    "/app/backend/tests/seed_iter82_fe.py"
+  ],
+  "success_rate": {"backend": "97% (29/30 pytest cases)", "frontend": "100% of the audit-dialog flow; 1 pre-existing dashboard display bug found"},
+  "seed_data_creation": "Created and then fully deleted: employees TESTQA_A_*/TESTQA_B_* (entity_a1b1dc51, policy pol_bcc8111a34), employee TESTQA_FE_AUDIT with a deliberate 5-day mismatch for the UI test, their leave_balances / leave_requests (lv_qa_*) and one comp_off_credit. Verified zero leftovers. No existing leave or balance collections were wiped.",
+  "should_call_test_agent_after_fix": true,
+  "should_main_agent_self_test": false,
+  "test_credentials": "Used /app/memory/test_credentials.md as-is: sagar.chavan@sginstitute.in/admin123 (super_admin, login returns 'access_token'), hr.multi@sginstitute.in/hr123, hod.cse@sginstitute.in/hod123, test_emp_bd_8d06f5@example.com/empNew78!, inst.admin@sginstitute.in/admin123 (branch_admin). All valid, no changes made.",
+  "context_for_next_testing_agent": "Re-run /app/backend/tests/test_iter82_leave_balance_audit.py — it self-seeds and self-cleans two employees in entity_a1b1dc51 using policy pol_bcc8111a34. The only failing case is test_total_days_only_record_deducts_correct_days (real bug in the approval path). Use /app/backend/tests/seed_iter82_fe.py (and `... clean`) to recreate a deterministic mismatch for the frontend Check Mismatches dialog; without it the preview has 0 mismatches so audit-fix-all never renders. Note login responses use 'access_token', and the comp-off ledger field is 'consumed' (not days_used); comp-off DOES get a mirror leave_balances row but only via helpers/comp_off.sync (marked comp_off_synced_at, never auto_created).",
+  "rca_of_the_issue": "leave_paid_days()/adjust_leave_balance() correctly centralise every balance mutation, but the approval endpoint never adopted the helper for reading the day count — it still uses leave['days']. Any record whose day count lives only in total_days (imported/bulk-created leaves) therefore approves with paid_days=0 and the deduction is silently lost, reproducing the original production complaint. Separately, the user-visible 'taken vs balance mismatch' for staff with no leave policy is a frontend computation (total - used) rather than a data problem: the API returns a clamped balance of 0 while the dashboard renders -1.5."
+}
