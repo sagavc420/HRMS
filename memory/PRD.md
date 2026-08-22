@@ -912,3 +912,26 @@ Reported: only for **Compensatory Off**, the register's Total / Taken / Balance 
   7-phase plan, SGI migration path).
 - **No application code was modified for this request** (explicit user instruction: "do not make any
   modification in this system, create new one").
+
+### Aug 22, 2026 — Staff Appraisal form: full-window + repeatable entries everywhere
+- **Full-window form** (`components/appraisal/StaffAppraisalForm.js`): the dialog was `max-w-5xl`; it is now
+  a true full-screen sheet (`w-screen h-[100dvh]`, rounded-none) with a **sticky header** and a **sticky
+  footer** (Close / Save Draft / Submit always visible) and only the body scrolling. Faculty details grid
+  widened to 3 columns to use the space.
+- **"Add multiple" everywhere**:
+  - **Performance as Faculty Guardian** was a single set of 8 fields → now a multi-row table (one row per
+    batch/class). Legacy object data auto-converts to a single row (`asRows`).
+  - **All 20 narrative blocks** (`TEXT_BLOCKS`) were a single textarea each → new `MultiText` component
+    with numbered entries + "Add another entry" + per-entry delete. Legacy string auto-converts (`asList`).
+  - **Strengths / Weaknesses** were hard-capped at 3 inputs → new `MultiLine` component, unlimited
+    entries with add/delete.
+  - Existing tables (theory/lab courses, books, papers, feedback, admissions, revenue) already had Add Row.
+- **Print report** (`printAppraisal.js`) updated for the new shapes: `block()` renders arrays as a numbered
+  list; faculty guardian renders as a table when it is an array (falls back to the old key/value layout for
+  legacy records). Strengths/weaknesses use the same array-aware block.
+- Data shape change is stored inside the free-form `part_a` dict — no backend change needed; verified
+  save → reload round-trip keeps arrays intact.
+- **Test data left in preview**: appraisal cycle "Test Cycle UI" (A.Y. 2025-26) assigned to employee
+  `EMPE294D70E` so the new form can be opened without setup.
+- **Testing**: browser-verified — dialog measures 1920×1080, all Add buttons present and functional
+  (guardian rows, narrative entries, strengths), values persist after save + reopen, per-entry delete works.

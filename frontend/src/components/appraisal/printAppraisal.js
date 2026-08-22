@@ -15,8 +15,12 @@ const grid = (cols, rows) => {
   return `<table><thead><tr><th>Sr.</th>${cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
 };
 
-const block = (label, value) =>
-  `<div class="blk"><div class="blabel">${esc(label)}</div><div class="bval">${esc(value) || '—'}</div></div>`;
+const block = (label, value) => {
+  const v = Array.isArray(value)
+    ? value.filter(x => x != null && String(x).trim() !== '').map((x, i) => `${i + 1}. ${x}`).join('\n')
+    : value;
+  return `<div class="blk"><div class="blabel">${esc(label)}</div><div class="bval">${esc(v) || '—'}</div></div>`;
+};
 
 /** Opens a print window with the consolidated appraisal report (staff form + Part II + Director). */
 export function printAppraisalReport(data) {
@@ -83,7 +87,9 @@ export function printAppraisalReport(data) {
   ${block('Contribution to the Laboratory Development', a.lab_development)}
 
   <h3>Performance as Faculty Guardian</h3>
-  ${kv(GUARDIAN_FIELDS.map(f => [f.label, (a.faculty_guardian || {})[f.key]]))}
+  ${Array.isArray(a.faculty_guardian)
+      ? grid(GUARDIAN_FIELDS, a.faculty_guardian)
+      : kv(GUARDIAN_FIELDS.map(f => [f.label, (a.faculty_guardian || {})[f.key]]))}
 
   <h3>Publications — Books</h3>
   ${grid(BOOK_COLS, a.books)}
@@ -96,9 +102,9 @@ export function printAppraisalReport(data) {
 
   ${TEXT_BLOCKS.slice(4).map(t => block(t.label, a[t.key])).join('')}
 
-  <h3>Your Strengths and Weaknesses (Max 3 each)</h3>
-  ${block('Strengths', (a.strengths || []).filter(Boolean).join('\n'))}
-  ${block('Weaknesses', (a.weaknesses || []).filter(Boolean).join('\n'))}
+  <h3>Your Strengths and Weaknesses</h3>
+  ${block('Strengths', a.strengths)}
+  ${block('Weaknesses', a.weaknesses)}
 
   <div class="sign"><div>Signature of Faculty</div><div>Date : ${esc((form.submitted_at || '').slice(0, 10))}</div><div>&nbsp;</div></div>
 

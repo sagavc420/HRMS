@@ -18,18 +18,26 @@ const h = () => {
   return t ? { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
 };
 
+// Legacy forms stored a single object / single string — normalise both to lists
+const asRows = (v, cols) => {
+  if (Array.isArray(v)) return v.length ? v : [emptyRow(cols)];
+  if (v && typeof v === 'object') return [v];
+  return [emptyRow(cols)];
+};
+const asList = (v) => {
+  if (Array.isArray(v)) return v.length ? v : [''];
+  return v ? [v] : [''];
+};
+
 const SectionTitle = ({ children }) => (
-  <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-800 dark:text-slate-100 border-l-4 border-[#DC2626] pl-2 mt-6 mb-3">
+  <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-800 dark:text-slate-100 border-l-4 border-[#DC2626] pl-2 mt-8 mb-3">
     {children}
   </h3>
 );
 
 function RowTable({ cols, rows, onChange, testid, readOnly }) {
   const list = rows && rows.length ? rows : [emptyRow(cols)];
-  const set = (i, key, val) => {
-    const next = list.map((r, idx) => (idx === i ? { ...r, [key]: val } : r));
-    onChange(next);
-  };
+  const set = (i, key, val) => onChange(list.map((r, idx) => (idx === i ? { ...r, [key]: val } : r)));
   return (
     <div className="space-y-2" data-testid={testid}>
       <div className="overflow-x-auto rounded-md border border-slate-200 dark:border-slate-700">
@@ -80,6 +88,75 @@ function RowTable({ cols, rows, onChange, testid, readOnly }) {
   );
 }
 
+// Narrative block that accepts as many separate entries as the faculty needs
+function MultiText({ label, hint, value, onChange, readOnly, testid, rows = 3, placeholder }) {
+  const list = asList(value);
+  const set = (i, v) => onChange(list.map((x, idx) => (idx === i ? v : x)));
+  return (
+    <div className="space-y-2 mb-5" data-testid={testid}>
+      <Label className="text-xs uppercase font-semibold">{label}</Label>
+      {hint && <p className="text-xs text-slate-400">{hint}</p>}
+      {list.map((v, i) => (
+        <div key={i} className="flex gap-2 items-start">
+          <span className="text-xs text-slate-400 pt-2 w-5 text-right shrink-0">{i + 1}.</span>
+          <Textarea
+            rows={rows}
+            value={v || ''}
+            disabled={readOnly}
+            placeholder={placeholder}
+            onChange={e => set(i, e.target.value)}
+            data-testid={`${testid}-${i}`}
+          />
+          {!readOnly && list.length > 1 && (
+            <Button type="button" variant="ghost" size="sm" className="h-8 w-8 p-0 text-red-500 shrink-0"
+              onClick={() => onChange(list.filter((_, idx) => idx !== i))}
+              data-testid={`${testid}-del-${i}`}>
+              <Trash2 className="w-3.5 h-3.5" />
+            </Button>
+          )}
+        </div>
+      ))}
+      {!readOnly && (
+        <Button type="button" variant="outline" size="sm" className="ml-7"
+          onClick={() => onChange([...list, ''])} data-testid={`${testid}-add`}>
+          <Plus className="w-3.5 h-3.5 mr-1" /> Add another entry
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// Repeatable single-line list (strengths / weaknesses)
+function MultiLine({ label, value, onChange, readOnly, testid }) {
+  const list = asList(value);
+  const set = (i, v) => onChange(list.map((x, idx) => (idx === i ? v : x)));
+  return (
+    <div className="space-y-2" data-testid={testid}>
+      <Label className="text-xs uppercase font-semibold">{label}</Label>
+      {list.map((v, i) => (
+        <div key={i} className="flex gap-2 items-center">
+          <span className="text-xs text-slate-400 w-5 text-right shrink-0">{i + 1}.</span>
+          <Input value={v || ''} disabled={readOnly} placeholder={`${label} ${i + 1}`}
+            onChange={e => set(i, e.target.value)} data-testid={`${testid}-${i}`} />
+          {!readOnly && list.length > 1 && (
+            <Button type="button" variant="ghost" size="sm" className="h-8 w-8 p-0 text-red-500 shrink-0"
+              onClick={() => onChange(list.filter((_, idx) => idx !== i))}
+              data-testid={`${testid}-del-${i}`}>
+              <Trash2 className="w-3.5 h-3.5" />
+            </Button>
+          )}
+        </div>
+      ))}
+      {!readOnly && (
+        <Button type="button" variant="outline" size="sm" className="ml-7"
+          onClick={() => onChange([...list, ''])} data-testid={`${testid}-add`}>
+          <Plus className="w-3.5 h-3.5 mr-1" /> Add {label.toLowerCase()}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export default function StaffAppraisalForm({ form, open, onClose, onDone, readOnly = false }) {
   const [partA, setPartA] = useState(form?.part_a || {});
   const [partB, setPartB] = useState(form?.part_b || {});
@@ -94,12 +171,6 @@ export default function StaffAppraisalForm({ form, open, onClose, onDone, readOn
   if (!form) return null;
 
   const a = (k, v) => setPartA(p => ({ ...p, [k]: v }));
-  const g = (k, v) => setPartA(p => ({ ...p, faculty_guardian: { ...(p.faculty_guardian || {}), [k]: v } }));
-  const sw = (field, i, v) => setPartA(p => {
-    const arr = [...((p[field] || ['', '', ''])), '', '', ''].slice(0, 3);
-    arr[i] = v;
-    return { ...p, [field]: arr };
-  });
 
   const admissions = partB.admissions && partB.admissions.length
     ? partB.admissions
@@ -124,127 +195,119 @@ export default function StaffAppraisalForm({ form, open, onClose, onDone, readOn
 
   return (
     <Dialog open={open} onOpenChange={v => !v && onClose()}>
-      <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto" data-testid="staff-appraisal-form">
-        <DialogHeader>
+      <DialogContent
+        className="flex flex-col gap-0 p-0 w-full max-w-none h-[100dvh] max-h-[100dvh] rounded-none border-0
+                   sm:max-w-none sm:w-screen sm:h-[100dvh] sm:max-h-[100dvh] sm:top-0 sm:left-0
+                   sm:translate-x-0 sm:translate-y-0 sm:rounded-none sm:p-0"
+        data-testid="staff-appraisal-form"
+      >
+        <DialogHeader className="shrink-0 border-b border-slate-200 dark:border-slate-700 px-5 py-4 pr-14 text-left space-y-1">
           <DialogTitle>Performance Appraisal for Faculty — A.Y. {form.academic_year}</DialogTitle>
           <DialogDescription>
-            Part I (A) &amp; Part I (B) — to be filled by faculty. {readOnly ? 'View only.' : 'Save as draft any time; submit when complete.'}
+            Part I (A) &amp; Part I (B) — to be filled by faculty.{' '}
+            {readOnly ? 'View only.' : 'Every section accepts as many entries as you need — use “Add Row” / “Add another entry”. Save as draft any time.'}
           </DialogDescription>
         </DialogHeader>
 
-        {form.status === 'returned' && form.return_note && (
-          <div className="flex gap-2 rounded-md bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-800 p-3 text-sm" data-testid="return-note">
-            <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
-            <div><b>Returned for correction:</b> {form.return_note}</div>
-          </div>
-        )}
+        <div className="flex-1 overflow-y-auto px-5 py-4" data-testid="staff-appraisal-body">
+          <div className="mx-auto max-w-6xl">
+            {form.status === 'returned' && form.return_note && (
+              <div className="flex gap-2 rounded-md bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-800 p-3 text-sm" data-testid="return-note">
+                <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                <div><b>Returned for correction:</b> {form.return_note}</div>
+              </div>
+            )}
 
-        <SectionTitle>Part I (A) — Faculty Details</SectionTitle>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {PROFILE_FIELDS.map(f => (
-            <div key={f.key} className="space-y-1">
-              <Label className="text-xs">{f.label}</Label>
-              <Input type={f.type || 'text'} value={partA[f.key] || ''} disabled={readOnly}
-                onChange={e => a(f.key, e.target.value)} data-testid={`pa-${f.key}`} />
-            </div>
-          ))}
-        </div>
-
-        <SectionTitle>Academic Performance — Theory Courses</SectionTitle>
-        <RowTable cols={COURSE_COLS} rows={partA.theory_courses} readOnly={readOnly}
-          onChange={v => a('theory_courses', v)} testid="theory-courses" />
-
-        <SectionTitle>Academic Performance — Laboratory Courses</SectionTitle>
-        <RowTable cols={COURSE_COLS} rows={partA.lab_courses} readOnly={readOnly}
-          onChange={v => a('lab_courses', v)} testid="lab-courses" />
-
-        {TEXT_BLOCKS.slice(0, 4).map(t => (
-          <div key={t.key} className="space-y-1 mt-4">
-            <Label className="text-xs uppercase font-semibold">{t.label}</Label>
-            {t.hint && <p className="text-xs text-slate-400">{t.hint}</p>}
-            <Textarea rows={3} value={partA[t.key] || ''} disabled={readOnly}
-              onChange={e => a(t.key, e.target.value)} data-testid={`pa-${t.key}`} />
-          </div>
-        ))}
-
-        <SectionTitle>Performance as Faculty Guardian</SectionTitle>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {GUARDIAN_FIELDS.map(f => (
-            <div key={f.key} className="space-y-1">
-              <Label className="text-xs">{f.label}</Label>
-              <Input value={(partA.faculty_guardian || {})[f.key] || ''} disabled={readOnly}
-                onChange={e => g(f.key, e.target.value)} data-testid={`fg-${f.key}`} />
-            </div>
-          ))}
-        </div>
-
-        <SectionTitle>Publications — Books</SectionTitle>
-        <RowTable cols={BOOK_COLS} rows={partA.books} readOnly={readOnly} onChange={v => a('books', v)} testid="books" />
-
-        <SectionTitle>Publications — Research Papers</SectionTitle>
-        <RowTable cols={PAPER_COLS} rows={partA.papers} readOnly={readOnly} onChange={v => a('papers', v)} testid="papers" />
-        <div className="space-y-1 mt-2">
-          <Label className="text-xs">Google Scholar Profile Link</Label>
-          <Input value={partA.google_scholar_link || ''} disabled={readOnly}
-            onChange={e => a('google_scholar_link', e.target.value)} data-testid="pa-google_scholar_link" />
-        </div>
-
-        <SectionTitle>Student Feedback</SectionTitle>
-        <RowTable cols={FEEDBACK_COLS} rows={partA.student_feedback} readOnly={readOnly}
-          onChange={v => a('student_feedback', v)} testid="student-feedback" />
-
-        <SectionTitle>Contributions &amp; Professional Development</SectionTitle>
-        {TEXT_BLOCKS.slice(4).map(t => (
-          <div key={t.key} className="space-y-1 mb-4">
-            <Label className="text-xs uppercase font-semibold">{t.label}</Label>
-            {t.hint && <p className="text-xs text-slate-400">{t.hint}</p>}
-            <Textarea rows={3} value={partA[t.key] || ''} disabled={readOnly}
-              onChange={e => a(t.key, e.target.value)} data-testid={`pa-${t.key}`} />
-          </div>
-        ))}
-
-        <SectionTitle>Your Strengths and Weaknesses (Max 3 each)</SectionTitle>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[['strengths', 'Strength'], ['weaknesses', 'Weakness']].map(([field, label]) => (
-            <div key={field} className="space-y-2">
-              {[0, 1, 2].map(i => (
-                <Input key={i} placeholder={`${label} ${i + 1}`} disabled={readOnly}
-                  value={(partA[field] || [])[i] || ''} onChange={e => sw(field, i, e.target.value)}
-                  data-testid={`pa-${field}-${i}`} />
+            <SectionTitle>Part I (A) — Faculty Details</SectionTitle>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {PROFILE_FIELDS.map(f => (
+                <div key={f.key} className="space-y-1">
+                  <Label className="text-xs">{f.label}</Label>
+                  <Input type={f.type || 'text'} value={partA[f.key] || ''} disabled={readOnly}
+                    onChange={e => a(f.key, e.target.value)} data-testid={`pa-${f.key}`} />
+                </div>
               ))}
             </div>
-          ))}
+
+            <SectionTitle>Academic Performance — Theory Courses</SectionTitle>
+            <RowTable cols={COURSE_COLS} rows={partA.theory_courses} readOnly={readOnly}
+              onChange={v => a('theory_courses', v)} testid="theory-courses" />
+
+            <SectionTitle>Academic Performance — Laboratory Courses</SectionTitle>
+            <RowTable cols={COURSE_COLS} rows={partA.lab_courses} readOnly={readOnly}
+              onChange={v => a('lab_courses', v)} testid="lab-courses" />
+
+            <SectionTitle>Qualification, Shortfall &amp; Development</SectionTitle>
+            {TEXT_BLOCKS.slice(0, 4).map(t => (
+              <MultiText key={t.key} label={t.label} hint={t.hint} readOnly={readOnly}
+                value={partA[t.key]} onChange={v => a(t.key, v)} testid={`pa-${t.key}`} />
+            ))}
+
+            <SectionTitle>Performance as Faculty Guardian</SectionTitle>
+            <p className="text-xs text-slate-400 mb-2">Add one row per batch / class you guard.</p>
+            <RowTable cols={GUARDIAN_FIELDS} rows={asRows(partA.faculty_guardian, GUARDIAN_FIELDS)}
+              readOnly={readOnly} onChange={v => a('faculty_guardian', v)} testid="faculty-guardian" />
+
+            <SectionTitle>Publications — Books</SectionTitle>
+            <RowTable cols={BOOK_COLS} rows={partA.books} readOnly={readOnly} onChange={v => a('books', v)} testid="books" />
+
+            <SectionTitle>Publications — Research Papers</SectionTitle>
+            <RowTable cols={PAPER_COLS} rows={partA.papers} readOnly={readOnly} onChange={v => a('papers', v)} testid="papers" />
+            <div className="space-y-1 mt-3">
+              <Label className="text-xs">Google Scholar Profile Link</Label>
+              <Input value={partA.google_scholar_link || ''} disabled={readOnly}
+                onChange={e => a('google_scholar_link', e.target.value)} data-testid="pa-google_scholar_link" />
+            </div>
+
+            <SectionTitle>Student Feedback</SectionTitle>
+            <RowTable cols={FEEDBACK_COLS} rows={partA.student_feedback} readOnly={readOnly}
+              onChange={v => a('student_feedback', v)} testid="student-feedback" />
+
+            <SectionTitle>Contributions &amp; Professional Development</SectionTitle>
+            {TEXT_BLOCKS.slice(4).map(t => (
+              <MultiText key={t.key} label={t.label} hint={t.hint} readOnly={readOnly}
+                value={partA[t.key]} onChange={v => a(t.key, v)} testid={`pa-${t.key}`} />
+            ))}
+
+            <SectionTitle>Your Strengths and Weaknesses</SectionTitle>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <MultiLine label="Strength" value={partA.strengths} readOnly={readOnly}
+                onChange={v => a('strengths', v)} testid="pa-strengths" />
+              <MultiLine label="Weakness" value={partA.weaknesses} readOnly={readOnly}
+                onChange={v => a('weaknesses', v)} testid="pa-weaknesses" />
+            </div>
+
+            <SectionTitle>Part I (B) — Records of Admission &amp; Revenue</SectionTitle>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Name of Head of Department</Label>
+                <Input value={partB.hod_name || ''} disabled={readOnly}
+                  onChange={e => setPartB(p => ({ ...p, hod_name: e.target.value }))} data-testid="pb-hod_name" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Admission Year</Label>
+                <Input value={partB.admission_year || '2025-26'} disabled={readOnly}
+                  onChange={e => setPartB(p => ({ ...p, admission_year: e.target.value }))} data-testid="pb-admission_year" />
+              </div>
+            </div>
+            <div className="mt-4">
+              <Label className="text-xs uppercase font-semibold">Records of Admission</Label>
+              <RowTable
+                cols={[{ key: 'description', label: 'Description' }, { key: 'provisional', label: 'Provisional Admission Count' }, { key: 'actual', label: 'Actual Admitted Student Count' }]}
+                rows={admissions} readOnly={readOnly}
+                onChange={v => setPartB(p => ({ ...p, admissions: v }))} testid="admissions" />
+            </div>
+            <div className="mt-4 pb-4">
+              <Label className="text-xs uppercase font-semibold">Revenue Generated for Department / Institute</Label>
+              <RowTable
+                cols={[{ key: 'sem', label: 'Sem' }, { key: 'description', label: 'Description' }, { key: 'odd', label: 'Revenue Odd Sem (Rs.)' }, { key: 'even', label: 'Revenue Even Sem (Rs.)' }]}
+                rows={partB.revenue} readOnly={readOnly}
+                onChange={v => setPartB(p => ({ ...p, revenue: v }))} testid="revenue" />
+            </div>
+          </div>
         </div>
 
-        <SectionTitle>Part I (B) — Records of Admission &amp; Revenue</SectionTitle>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <Label className="text-xs">Name of Head of Department</Label>
-            <Input value={partB.hod_name || ''} disabled={readOnly}
-              onChange={e => setPartB(p => ({ ...p, hod_name: e.target.value }))} data-testid="pb-hod_name" />
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs">Admission Year</Label>
-            <Input value={partB.admission_year || '2025-26'} disabled={readOnly}
-              onChange={e => setPartB(p => ({ ...p, admission_year: e.target.value }))} data-testid="pb-admission_year" />
-          </div>
-        </div>
-        <div className="mt-3">
-          <Label className="text-xs uppercase font-semibold">Records of Admission</Label>
-          <RowTable
-            cols={[{ key: 'description', label: 'Description' }, { key: 'provisional', label: 'Provisional Admission Count' }, { key: 'actual', label: 'Actual Admitted Student Count' }]}
-            rows={admissions} readOnly={readOnly}
-            onChange={v => setPartB(p => ({ ...p, admissions: v }))} testid="admissions" />
-        </div>
-        <div className="mt-3">
-          <Label className="text-xs uppercase font-semibold">Revenue Generated for Department / Institute</Label>
-          <RowTable
-            cols={[{ key: 'sem', label: 'Sem' }, { key: 'description', label: 'Description' }, { key: 'odd', label: 'Revenue Odd Sem (Rs.)' }, { key: 'even', label: 'Revenue Even Sem (Rs.)' }]}
-            rows={partB.revenue} readOnly={readOnly}
-            onChange={v => setPartB(p => ({ ...p, revenue: v }))} testid="revenue" />
-        </div>
-
-        <div className="flex justify-end gap-2 pt-6 border-t border-slate-200 dark:border-slate-700 mt-6">
+        <div className="shrink-0 flex justify-end gap-2 border-t border-slate-200 dark:border-slate-700 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-background">
           <Button variant="outline" onClick={onClose} data-testid="fa-form-close">Close</Button>
           {!readOnly && (
             <>
