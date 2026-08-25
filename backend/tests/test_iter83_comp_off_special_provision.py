@@ -14,7 +14,7 @@ Covers:
 import os
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, date
 
 import pytest
 import requests
@@ -191,8 +191,15 @@ class TestRedate:
 
     def test_redate_revives_and_resyncs(self, hr):
         emp = seed_employee("REDATE")
-        # lapsed only because of the old +30d rule -> new expiry == today (inclusive) => revived
-        c_rev = seed_credit(emp, "2026-07-22", "2026-08-21", days=1, expired=True)
+        # Worked on the same day-of-month LAST month: the old +30d rule lapsed it
+        # yesterday, the new same-date-next-month rule makes it valid till TODAY.
+        y, m = (TODAY.year - 1, 12) if TODAY.month == 1 else (TODAY.year, TODAY.month - 1)
+        import calendar as _cal
+        worked_rev = date(y, m, min(TODAY.day, _cal.monthrange(y, m)[1]))
+        old_exp = worked_rev + timedelta(days=30)
+        if old_exp >= TODAY:
+            pytest.skip("calendar edge month: the old 30-day rule has not lapsed yet")
+        c_rev = seed_credit(emp, worked_rev.isoformat(), old_exp.isoformat(), days=1, expired=True)
         # genuinely lapsed
         c_old = seed_credit(emp, "2026-05-20", "2026-06-19", days=1, expired=True)
         # live credit whose date shifts by a day
@@ -208,7 +215,7 @@ class TestRedate:
         assert "message" in body
 
         rev, old, live = cred(c_rev), cred(c_old), cred(c_live)
-        assert rev["expires_at"] == "2026-08-22", rev
+        assert rev["expires_at"] == TODAY.isoformat(), rev
         assert rev["expiry_rule"] == "next_month_same_date"
         assert rev["expired"] is False, "credit lapsed only under the old rule was not revived"
         assert old["expires_at"] == expiry_from("2026-05-20")

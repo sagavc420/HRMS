@@ -29,7 +29,7 @@ import {
   CheckCircle, XCircle, AlertCircle, Navigation, Shield,
   Fingerprint, MapPinOff, Wifi, Timer, Users, LocateFixed,
   BarChart3, TrendingUp, Award, AlertTriangle, ChevronLeft, ChevronRight,
-  Plus, Trash2, Edit, Loader2, RefreshCw, Upload, Check, Download, ArrowRight, ArrowLeft, Camera, ShieldCheck, X, ClipboardCheck
+  Plus, Trash2, Edit, Loader2, RefreshCw, Upload, Check, Download, ArrowRight, ArrowLeft, Camera, ShieldCheck, X, ClipboardCheck, Activity, Layers
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
@@ -1461,6 +1461,41 @@ function FaceRegistrationList({ entityId }) {
     } catch (e) { toast.error(e.message); }
   };
 
+  const [diagnostics, setDiagnostics] = useState(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+
+  const fetchDiagnostics = async () => {
+    setDiagLoading(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/face/diagnostics`, {
+        headers: { Authorization: `Bearer ${token}` }, credentials: 'include'
+      });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      setDiagnostics(d);
+    } catch (e) { toast.error(e.message); }
+    finally { setDiagLoading(false); }
+  };
+
+  const handleMergeAttendanceDuplicates = async () => {
+    if (!window.confirm(
+      'Fix duplicate attendance rows?\n\nWhen a check-in timed out and the staff member tried again, ' +
+      'two rows were saved for the same day. This merges them into one (earliest check-in, latest check-out).'
+    )) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/attendance/duplicates/merge`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include', body: JSON.stringify({})
+      });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message);
+    } catch (e) { toast.error(e.message); }
+  };
+
   const handleCleanupDuplicates = async () => {
     if (!window.confirm('Run cleanup? This removes stale duplicate approved face records (keeps the latest one per employee). Useful when employees report face mismatch errors after re-registering.')) return;
     try {
@@ -1671,6 +1706,50 @@ function FaceRegistrationList({ entityId }) {
           </CardContent>
         </Card>
       )}
+
+      {/* Face verification health — duplicates are what make verification hang for individual staff */}
+      <Card className="border-sky-200" data-testid="face-diagnostics-card">
+        <CardHeader className="pb-2 flex flex-row items-center justify-between">
+          <CardTitle className="text-sm flex items-center gap-2">
+            <Activity className="w-4 h-4 text-sky-600" /> Face verification health
+            <span className="text-[10px] font-normal text-slate-400">(all institutes)</span>
+          </CardTitle>
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" className="text-xs h-7" onClick={fetchDiagnostics}
+              data-testid="face-diagnostics-btn">
+              <RefreshCw className={`w-3 h-3 mr-1 ${diagLoading ? 'animate-spin' : ''}`} /> Check
+            </Button>
+            <Button size="sm" variant="outline" className="text-xs h-7 border-amber-400 text-amber-700"
+              onClick={handleMergeAttendanceDuplicates} data-testid="attendance-dedupe-btn"
+              title="Merges duplicate attendance rows created when a slow check-in was retried">
+              <Layers className="w-3 h-3 mr-1" /> Fix duplicate attendance
+            </Button>
+          </div>
+        </CardHeader>
+        {diagnostics && (
+          <CardContent className="space-y-2 text-xs">
+            <div className="flex flex-wrap gap-2">
+              <Badge variant="outline">{diagnostics.approved} registered faces</Badge>
+              <Badge variant="outline">{diagnostics.pending} pending</Badge>
+              <Badge className={diagnostics.duplicate_employee_count ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}>
+                {diagnostics.duplicate_employee_count} staff with duplicate records
+              </Badge>
+            </div>
+            <p className="text-slate-600">{diagnostics.advice}</p>
+            {(diagnostics.employees_with_duplicates || []).length > 0 && (
+              <div className="space-y-1">
+                {diagnostics.employees_with_duplicates.map(d => (
+                  <div key={d.employee_id} className="flex justify-between border-b last:border-0 pb-1"
+                    data-testid={`face-dup-${d.employee_id}`}>
+                    <span>{d.employee_name}</span>
+                    <span className="text-red-600 font-medium">{d.copies} copies</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        )}
+      </Card>
 
       {/* Approved List */}
       <Card>

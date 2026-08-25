@@ -1123,3 +1123,95 @@ async def revert_attendance_decision(attendance_id: str,
     await log_audit(current_user, "revert", "attendance", attendance_id,
                     f"Reverted HR decision on {rec.get('employee_id')} {rec.get('date')} — back to pending")
     return {"message": "Decision reverted — record is back in Pending for re-deciding"}
+
+
+@router.get("/attendance/duplicates")
+async def find_duplicate_attendance(from_date: Optional[str] = None, to_date: Optional[str] = None,
+                                    employee_id: Optional[str] = None,
+                                    current_user: dict = Depends(get_current_user)):
+    """List days where an employee has MORE THAN ONE attendance row.
+    Duplicates were created when a slow/timed-out check-in was retried."""
+    if current_user.get("role") not in ("hr", "admin", "super_admin", "institute_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can view duplicate attendance")
+
+    match: dict = {}
+    if employee_id:
+        match["employee_id"] = employee_id
+    if from_date or to_date:
+        match["date"] = {}
+        if from_date:
+            match["date"]["$gte"] = from_date
+        if to_date:
+            match["date"]["$lte"] = to_date
+    if current_user.get("role") in ("institute_admin", "branch_admin") and current_user.get("entity_id"):
+        match["entity_id"] = {"$in": await get_descendant_entity_ids(current_user["entity_id"])}
+
+    pipeline = [
+        {"$match": match} if match else {"$match": {}},
+        {"$group": {"_id": {"employee_id": "$employee_id", "date": "$date"},
+                    "count": {"$sum": 1},
+                    "rows": {"$push": {"attendance_id": "$attendance_id", "check_in": "$check_in",
+                                       "check_out": "$check_out", "work_hours": "$work_hours",
+                                       "attendance_type": "$attendance_type",
+                                       "created_at": "$created_at"}}}},
+        {"$match": {"count": {"$gt": 1}}},
+        {"$sort": {"_id.date": -1}},
+        {"$limit": 2000},
+    ]
+    groups = await db.attendance.aggregate(pipeline).to_list(2000)
+    emp_ids = list({g["_id"]["employee_id"] for g in groups})
+    names = {e["employee_id"]: f"{e.get('first_name','')} {e.get('last_name','')}".strip()
+             for e in await db.employees.find({"employee_id": {"$in": emp_ids}},
+                                              {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1}).to_list(5000)}
+    rows = [{"employee_id": g["_id"]["employee_id"],
+             "employee_name": names.get(g["_id"]["employee_id"], g["_id"]["employee_id"]),
+             "date": g["_id"]["date"], "count": g["count"],
+             "rows": sorted(g["rows"], key=lambda r: r.get("created_at") or "")} for g in groups]
+    return {"groups": rows, "total_days": len(rows),
+            "extra_rows": sum(r["count"] - 1 for r in rows)}
+
+
+@router.post("/attendance/duplicates/merge")
+async def merge_duplicate_attendance(body: dict = None, current_user: dict = Depends(get_current_user)):
+    """Merge duplicate rows for the same employee+date into one: earliest check-in,
+    latest check-out, work hours recomputed. Body: {employee_id?, from_date?, to_date?}."""
+    if current_user.get("role") not in ("hr", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can merge duplicate attendance")
+    body = body or {}
+    found = await find_duplicate_attendance(from_date=body.get("from_date"), to_date=body.get("to_date"),
+                                            employee_id=body.get("employee_id"), current_user=current_user)
+    merged = removed = 0
+    for grp in found["groups"]:
+        rows = grp["rows"]
+        keep = rows[0]
+        check_ins = sorted([r["check_in"] for r in rows if r.get("check_in")])
+        check_outs = sorted([r["check_out"] for r in rows if r.get("check_out")])
+        update = {"check_in": check_ins[0] if check_ins else None,
+                  "check_out": check_outs[-1] if check_outs else None,
+                  "merged_from": [r["attendance_id"] for r in rows[1:]],
+                  "merged_at": datetime.now(timezone.utc).isoformat()}
+        if update["check_in"] and update["check_out"]:
+            try:
+                ci = datetime.strptime(update["check_in"], "%H:%M:%S")
+                co = datetime.strptime(update["check_out"], "%H:%M:%S")
+                update["work_hours"] = round((co - ci).seconds / 3600, 2)
+            except Exception:
+                pass
+        await db.attendance.update_one({"attendance_id": keep["attendance_id"]}, {"$set": update})
+        r = await db.attendance.delete_many(
+            {"attendance_id": {"$in": [x["attendance_id"] for x in rows[1:]]}})
+        merged += 1
+        removed += r.deleted_count
+    await log_audit(current_user, "attendance_dedupe", "attendance", body.get("employee_id"),
+                    f"Merged duplicates on {merged} day(s), removed {removed} extra row(s)")
+    # With the data clean, enforce one-row-per-day at the database level
+    index_created = False
+    try:
+        await db.attendance.create_index([("employee_id", 1), ("date", 1)],
+                                         unique=True, name="uniq_employee_date", background=True)
+        index_created = True
+    except Exception as e:
+        logger.warning(f"Unique attendance index still not possible: {e}")
+    return {"days_merged": merged, "rows_removed": removed, "duplicate_guard_enabled": index_created,
+            "message": f"Merged duplicate attendance on {merged} day(s) and removed {removed} extra row(s)"
+                       + (" — duplicates are now blocked at the database level." if index_created else "")}

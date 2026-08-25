@@ -66,3 +66,19 @@
   RESTORED to `branch_admin` (entity_a1b1dc51) so face-exemption / employee scope checks are testable.
 - Employee `test_emp_bd_8d06f5@example.com / empNew78!` (employee_id `EMPE294D70E`) is used for the
   face-exemption tests. Left NOT exempt after testing.
+
+## Iter 84 (2026-08-24) notes
+- `test_emp_bd_8d06f5@example.com / empNew78!` (employee_id `EMPE294D70E`) has exactly ONE approved
+  face registration again after testing, but its descriptor was RE-CREATED by the testing agent:
+  `DESC_A = [random.Random(84).uniform(-0.12,0.12) x128]`, `DESC = DESC_A + 0.40/sqrt(128)` per element.
+  (The original document had already been wiped by an earlier iteration's cleanup.)
+  Use that vector for descriptor-level check-in tests; posting DESC_A gives a 0.40 self-distance.
+- No attendance rows were left for EMPE294D70E on 2026-08-24; all TEST_ employees/registrations removed.
+
+## Iter 85 (2026-08-25) — multi-angle face registration
+- `EMPE294D70E` (`test_emp_bd_8d06f5@example.com` / `empNew78!`) now has ONE approved
+  face registration with THREE angles. Vectors: `base = [random.Random(99).uniform(-0.1,0.1) x128]`,
+  angles = `base`, `base + 0.15/sqrt(128)`, `base - 0.15/sqrt(128)`.
+  Posting any of those three to `/api/attendance/face-geo-checkin` matches; a random vector is rejected (403).
+- `face_exempt` for this employee was set back to **False** so the face path is exercised.
+- Geofence for `entity_a1b1dc51`: lat 16.745, lng 74.3827, radius 300m (use for check-in tests).

@@ -15,7 +15,7 @@ const h = () => {
 
 // A stalled upload on weak mobile data used to leave the screen on "Verifying face..."
 // forever. Every face API call now fails loudly after 45s instead of hanging.
-async function postWithTimeout(url, body, ms = 45000) {
+async function postWithTimeout(url, body, ms = 60000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -25,9 +25,13 @@ async function postWithTimeout(url, body, ms = 45000) {
     });
   } catch (e) {
     if (e.name === 'AbortError') {
-      throw new Error('The server did not respond in time. Check your internet and try again.');
+      const err = new Error('The server did not respond in time. Check your internet and try again.');
+      err.timedOut = true;
+      throw err;
     }
-    throw new Error('Network error — please check your internet connection and try again.');
+    const err = new Error('Network error — please check your internet connection and try again.');
+    err.networkError = true;
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -111,20 +115,40 @@ async function switchToCpuBackend() {
   return true;
 }
 
-// A face held very close fills the whole frame, which the tiny detector can miss.
-// Re-drawing the frame smaller (letterboxed) restores a normal face-to-frame ratio.
-function zoomedOutFrame(video, scale = 0.6) {
-  const c = document.createElement('canvas');
-  c.width = video.videoWidth;
-  c.height = video.videoHeight;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, c.width, c.height);
-  const w = c.width * scale;
-  const h = c.height * scale;
-  ctx.drawImage(video, (c.width - w) / 2, (c.height - h) / 2, w, h);
+// Detection runs on a SMALL, pre-scaled copy of the frame instead of the raw <video>.
+// Feeding the full camera frame made every pass allocate + resize a large tensor on the
+// main thread, which froze the preview (and the whole page) on mid-range phones.
+// One canvas is reused for the entire session — no per-frame allocations.
+let _workCanvas = null;
+function frameFor(video, { zoom = false, maxW = 320 } = {}) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return video;
+  const scale = Math.min(1, maxW / vw);
+  const w = Math.round(vw * scale), h = Math.round(vh * scale);
+  if (!_workCanvas) _workCanvas = document.createElement('canvas');
+  const c = _workCanvas;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const ctx = c.getContext('2d', { alpha: false });
+  if (zoom) {
+    // A face held very close fills the whole frame, which the tiny detector can miss.
+    // Letterboxing it restores a normal face-to-frame ratio.
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, w, h);
+    const iw = w * 0.6, ih = h * 0.6;
+    ctx.drawImage(video, (w - iw) / 2, (h - ih) / 2, iw, ih);
+  } else {
+    ctx.drawImage(video, 0, 0, w, h);
+  }
   return c;
 }
+
+// Guided multi-angle enrolment — three descriptors make matching far more forgiving
+// (haircut / glasses / lighting / head tilt) than a single front-on capture.
+const REGISTER_ANGLES = [
+  { key: 'front', label: 'Look straight at the camera', short: 'Front' },
+  { key: 'left', label: 'Turn your head slightly to your LEFT', short: 'Left' },
+  { key: 'right', label: 'Turn your head slightly to your RIGHT', short: 'Right' },
+];
 
 // ============ FACE CAPTURE COMPONENT ============
 export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: externalLoading }) {
@@ -143,6 +167,7 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const framesRef = useRef(0);
   const detectionsRef = useRef(0);
   const lastErrRef = useRef('');
+  const lastDetectMsRef = useRef(0);
   const sensitiveRef = useRef(false);
   const zoomOutRef = useRef(false);
   const capturingRef = useRef(false);
@@ -159,6 +184,14 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
   const [tooSlow, setTooSlow] = useState(false); // shown after 20s no face / repeated errors
   const [hint, setHint] = useState('');
   const faceStableCountRef = useRef(0);
+  // Multi-angle enrolment (register mode only)
+  const multiAngle = mode === 'register';
+  const capturedRef = useRef([]);           // [{descriptor, snapshot}]
+  const [angleIdx, setAngleIdx] = useState(0);
+  // Frozen-preview recovery — some phones silently stall the video track
+  const lastVideoTimeRef = useRef(-1);
+  const staleTicksRef = useRef(0);
+  const [frozen, setFrozen] = useState(false);
 
   useEffect(() => {
     startFlow();
@@ -211,6 +244,9 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
         framesRef.current = 0;
         detectionsRef.current = 0;
         sensitiveRef.current = false;
+        lastVideoTimeRef.current = -1;
+        staleTicksRef.current = 0;
+        setFrozen(false);
         // Manual capture becomes available shortly after the camera starts, so nobody
         // is ever blocked by a face outline that refuses to turn green.
         setTimeout(() => setCanCapture(true), 3000);
@@ -233,6 +269,22 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
     if (timerRef.current) clearTimeout(timerRef.current);
     if (animRef.current) cancelAnimationFrame(animRef.current);
     if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
+  };
+
+  // A stalled camera track cannot be revived by play() alone — the stream has to be
+  // torn down and re-acquired. This is what fixes the "preview freezes and the outline
+  // never turns green" report on phones.
+  const restartCamera = async () => {
+    setFrozen(false);
+    setStatus('Restarting the camera...');
+    runningRef.current = false;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    if (streamRef.current) { try { streamRef.current.getTracks().forEach(t => t.stop()); } catch {} }
+    streamRef.current = null;
+    if (videoRef.current) { try { videoRef.current.srcObject = null; } catch {} }
+    setCameraActive(false);
+    await new Promise(r => setTimeout(r, 300));
+    await startCamera();
   };
 
   // Always reschedules while the camera is running — no code path may leave the loop dead.
@@ -263,11 +315,29 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       framesRef.current += 1;
       if (framesRef.current === 1) setStatus('Position your face in the frame');
 
+      // Frozen-track watchdog: if currentTime stops advancing the preview is dead.
+      if (v.currentTime === lastVideoTimeRef.current) {
+        staleTicksRef.current += 1;
+        if (staleTicksRef.current === 6) { try { await v.play(); } catch {} }
+        if (staleTicksRef.current >= 15 && !capturingRef.current) {
+          setFrozen(true);
+          staleTicksRef.current = 0;
+          await restartCamera();
+          return;
+        }
+      } else {
+        lastVideoTimeRef.current = v.currentTime;
+        staleTicksRef.current = 0;
+        if (frozen) setFrozen(false);
+      }
+
+      const t0 = Date.now();
       const opts = sensitiveRef.current
         ? new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.25 })
         : new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
-      const input = zoomOutRef.current ? zoomedOutFrame(v) : v;
+      const input = frameFor(v, { zoom: zoomOutRef.current, maxW: sensitiveRef.current ? 360 : 320 });
       const detection = await faceapi.detectSingleFace(input, opts).withFaceLandmarks();
+      lastDetectMsRef.current = Date.now() - t0;
       consecutiveErrorsRef.current = 0;
 
       if (canvasRef.current && !zoomOutRef.current) {
@@ -341,12 +411,14 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       }
     }
     if (framesRef.current % 5 === 0) {
-      setDiag(`${activeBackend || 'default'} · camera ${v?.videoWidth || 0}x${v?.videoHeight || 0} · scanned ${framesRef.current} · faces ${detectionsRef.current}`
+      setDiag(`${activeBackend || 'default'} · camera ${v?.videoWidth || 0}x${v?.videoHeight || 0} · scanned ${framesRef.current} · faces ${detectionsRef.current} · ${lastDetectMsRef.current}ms`
         + (sensitiveRef.current ? ' · high-sensitivity' : '')
         + (zoomOutRef.current ? ' · zoom-out' : '')
         + (lastErrRef.current ? ` · last error: ${lastErrRef.current}` : ''));
     }
-    schedule();
+    // Give the browser at least as long as the scan took to repaint the preview —
+    // hogging the main thread back-to-back is what made the camera look frozen.
+    schedule(Math.min(900, Math.max(180, lastDetectMsRef.current)));
   };
 
   useEffect(() => { tickRef.current = tick; });
@@ -380,17 +452,17 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       // instead of brute-force resolution.
       const slow = activeBackend !== 'webgl';
       const passes = slow
-        ? [{ inputSize: 320, scoreThreshold: 0.35, zoom: false },
-           { inputSize: 320, scoreThreshold: 0.2, zoom: true }]
-        : [{ inputSize: 320, scoreThreshold: 0.4, zoom: false },
-           { inputSize: 416, scoreThreshold: 0.25, zoom: false },
-           { inputSize: 416, scoreThreshold: 0.25, zoom: true },
-           { inputSize: 512, scoreThreshold: 0.15, zoom: true }];
+        ? [{ inputSize: 320, scoreThreshold: 0.35, zoom: false, maxW: 360 },
+           { inputSize: 320, scoreThreshold: 0.2, zoom: true, maxW: 360 }]
+        : [{ inputSize: 320, scoreThreshold: 0.4, zoom: false, maxW: 420 },
+           { inputSize: 416, scoreThreshold: 0.25, zoom: false, maxW: 480 },
+           { inputSize: 416, scoreThreshold: 0.25, zoom: true, maxW: 480 },
+           { inputSize: 512, scoreThreshold: 0.15, zoom: true, maxW: 560 }];
       const runPasses = async () => {
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i];
           setStatus(`Verifying face... (check ${i + 1} of ${passes.length})`);
-          const input = p.zoom ? zoomedOutFrame(v) : v;
+          const input = frameFor(v, { zoom: p.zoom, maxW: p.maxW });
           // eslint-disable-next-line no-await-in-loop
           const d = await faceapi
             .detectSingleFace(input, new faceapi.TinyFaceDetectorOptions({ inputSize: p.inputSize, scoreThreshold: p.scoreThreshold }))
@@ -435,9 +507,25 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
       } catch {}
 
       clearTimeout(watchdog);
-      setStatus('Submitting...');
-      stopCamera();
-      onCapture(descriptor, snapshot);
+      if (multiAngle) {
+        capturedRef.current = [...capturedRef.current, { descriptor, snapshot }];
+        const done = capturedRef.current.length;
+        if (done < REGISTER_ANGLES.length) {
+          setAngleIdx(done);
+          setStatus(REGISTER_ANGLES[done].label);
+          toast.success(`Captured ${done} of ${REGISTER_ANGLES.length}. Now: ${REGISTER_ANGLES[done].label}`);
+          capturingRef.current = false;
+          setCapturing(false);
+          return;
+        }
+        setStatus('Submitting...');
+        stopCamera();
+        onCapture(capturedRef.current.map(c => c.descriptor), capturedRef.current.map(c => c.snapshot));
+      } else {
+        setStatus('Submitting...');
+        stopCamera();
+        onCapture(descriptor, snapshot);
+      }
     } catch (e) {
       clearTimeout(watchdog);
       lastErrRef.current = e?.message || 'unknown error';
@@ -466,6 +554,26 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
 
   return (
     <div className="space-y-3" data-testid="face-capture">
+      {/* Multi-angle enrolment guidance */}
+      {multiAngle && (
+        <div className="max-w-md mx-auto" data-testid="face-angle-guide">
+          <div className="flex items-center justify-between mb-1.5">
+            <p className="text-sm font-semibold text-slate-800">
+              Step {Math.min(angleIdx + 1, REGISTER_ANGLES.length)} of {REGISTER_ANGLES.length} — {REGISTER_ANGLES[angleIdx]?.label}
+            </p>
+            <span className="text-xs text-slate-500">{capturedRef.current.length}/{REGISTER_ANGLES.length} captured</span>
+          </div>
+          <div className="flex gap-1.5">
+            {REGISTER_ANGLES.map((a, i) => (
+              <div key={a.key} className="flex-1" data-testid={`face-angle-dot-${a.key}`}>
+                <div className={`h-1.5 rounded-full ${i < capturedRef.current.length ? 'bg-green-500' : i === angleIdx ? 'bg-[#DC2626]' : 'bg-slate-200'}`} />
+                <p className={`text-[10px] mt-1 text-center ${i === angleIdx ? 'text-[#DC2626] font-semibold' : 'text-slate-400'}`}>{a.short}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Camera View */}
       <div className="relative bg-black rounded-xl overflow-hidden aspect-[4/3] max-w-md mx-auto">
         <video ref={videoRef} className="w-full h-full object-cover" autoPlay muted playsInline />
@@ -538,6 +646,20 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
           </div>
         )}
 
+        {/* Frozen preview recovery */}
+        {frozen && (
+          <div className="absolute inset-0 bg-black/85 flex items-center justify-center px-4" data-testid="face-frozen-overlay">
+            <div className="text-center text-white space-y-3 max-w-xs">
+              <AlertTriangle className="w-10 h-10 mx-auto text-amber-400" />
+              <p className="text-sm font-semibold">Camera preview stopped responding</p>
+              <p className="text-[11px] text-slate-300">Restarting it now. If the picture stays frozen, tap Restart Camera.</p>
+              <Button size="sm" variant="outline" className="text-slate-900" onClick={restartCamera} data-testid="face-frozen-restart">
+                <RefreshCw className="w-4 h-4 mr-1.5" /> Restart Camera
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* "Having trouble?" overlay — appears after 20s of no face / repeated errors */}
         {tooSlow && cameraActive && (
           <div className="absolute inset-0 bg-black/85 flex items-center justify-center px-4 backdrop-blur-sm" data-testid="face-trouble-overlay">
@@ -554,6 +676,9 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
               <div className="flex gap-2 justify-center pt-2 flex-wrap">
                 <Button size="sm" className="bg-white text-slate-900 hover:bg-slate-100" onClick={handleRetry} data-testid="face-trouble-retry">
                   <RefreshCw className="w-4 h-4 mr-1.5" /> Try Again
+                </Button>
+                <Button size="sm" className="bg-white text-slate-900 hover:bg-slate-100" onClick={restartCamera} data-testid="face-trouble-restart-camera">
+                  Restart Camera
                 </Button>
                 <Button size="sm" className="bg-white text-slate-900 hover:bg-slate-100" onClick={() => window.location.reload()} data-testid="face-trouble-reload">
                   Reload Page
@@ -606,11 +731,20 @@ export function FaceCapture({ onCapture, onCancel, mode = 'register', loading: e
           {capturing || externalLoading ? (
             <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Processing...</>
           ) : mode === 'register' ? (
-            <><Camera className="w-4 h-4 mr-2" /> {faceDetected ? 'Capture & Register' : 'Capture Anyway'}</>
+            <><Camera className="w-4 h-4 mr-2" />
+              {capturedRef.current.length >= REGISTER_ANGLES.length - 1
+                ? 'Capture & Register'
+                : `Capture ${REGISTER_ANGLES[angleIdx]?.short || ''} (${capturedRef.current.length + 1}/${REGISTER_ANGLES.length})`}
+            </>
           ) : (
             <><Camera className="w-4 h-4 mr-2" /> {faceDetected ? 'Mark Attendance Now' : 'Try Anyway'}</>
           )}
         </Button>
+        {cameraActive && (
+          <Button variant="ghost" size="sm" onClick={restartCamera} className="text-slate-500" data-testid="face-restart-camera-btn">
+            <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Restart camera
+          </Button>
+        )}
       </div>
 
       {!faceDetected && canCapture && !capturing && (
@@ -656,8 +790,12 @@ export function FaceRegistrationPanel({ employeeId, isHR = false, onRegistered }
     submittingRef.current = true;
     setLoading(true);
     try {
-      const res = await postWithTimeout(`${API_URL}/api/face/register`,
-        { employee_id: employeeId, descriptor, face_snapshot: snapshot });
+      // Multi-angle enrolment sends an array of descriptors (front / left / right).
+      const isMulti = Array.isArray(descriptor);
+      const body = isMulti
+        ? { employee_id: employeeId, descriptors: descriptor, face_snapshots: snapshot, face_snapshot: (snapshot || [])[0] }
+        : { employee_id: employeeId, descriptor, face_snapshot: snapshot };
+      const res = await postWithTimeout(`${API_URL}/api/face/register`, body);
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.detail || 'Face registration failed. Please try again.');
       toast.success(data.message || 'Face registration submitted. Please wait for HR approval.');
@@ -715,6 +853,7 @@ export function FaceRegistrationPanel({ employeeId, isHR = false, onRegistered }
                     <p className="text-sm font-medium text-green-800">Face Registered</p>
                     <p className="text-xs text-green-600">
                       Registered on {faceStatus.registration?.created_at ? new Date(faceStatus.registration.created_at).toLocaleDateString('en-IN') : 'N/A'}
+                      {faceStatus.registration?.angles_captured > 1 ? ` · ${faceStatus.registration.angles_captured} angles` : ''}
                     </p>
                   </div>
                 </div>
@@ -866,6 +1005,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
   const [doneInfo, setDoneInfo] = useState(null); // {action, time, date, work_hours}
   const [faceMismatchCount, setFaceMismatchCount] = useState(0);
   const [faceExempt, setFaceExempt] = useState(false);
+  const [submitError, setSubmitError] = useState(null);
   const submittingRef = useRef(false);
   const exemptRef = useRef(false);
 
@@ -977,7 +1117,61 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
     if (action) requestLocation(action);
   };
 
+  // Shown whenever a submit fails — including for GPS-only (exempt) staff, who never
+  // reach the camera step. Never leave the user on a spinner with no way forward.
+  const errorPanel = submitError ? (
+    <div className="bg-red-50 border border-red-300 rounded-lg p-3 mb-3 text-xs space-y-2" data-testid="submit-error-panel">
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="w-4 h-4 text-red-600 mt-0.5 flex-shrink-0" />
+        <div>
+          <p className="font-semibold text-red-800">Could not save your attendance</p>
+          <p className="text-red-700">{submitError}</p>
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <Button size="sm" variant="outline" className="flex-1 text-red-700 border-red-300 hover:bg-red-100"
+          onClick={() => { setSubmitError(null); verifySaved(action || 'check_in'); }}
+          data-testid="submit-error-check-btn">
+          Check if it saved
+        </Button>
+        <Button size="sm" className="flex-1 bg-[#DC2626] hover:bg-[#B91C1C] text-white"
+          onClick={() => setSubmitError(null)} data-testid="submit-error-retry-btn">
+          <RefreshCw className="w-3 h-3 mr-1.5" /> Try again
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
   const handleFaceCapture = (descriptor, _snapshot) => submitAttendance(descriptor);
+
+  // Called after a timeout / network drop: ask the server what today's record
+  // actually looks like, so a slow-but-successful save is not reported as a failure.
+  const verifySaved = async (act) => {
+    try {
+      const res = await fetch(`${API_URL}/api/attendance/my-status`, { headers: h(), credentials: 'include' });
+      if (!res.ok) return false;
+      const st = await res.json();
+      const rec = st?.today_record || st?.today || st?.record || null;
+      const time = act === 'check_in' ? rec?.check_in : rec?.check_out;
+      if (!time) return false;
+      const now = new Date();
+      setDoneInfo({
+        action: act, time,
+        date: now.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }),
+        work_hours: rec?.work_hours, late_mark: rec?.late_mark,
+        requires_approval: rec?.requires_approval,
+        message: 'Recorded successfully (the confirmation was delayed by a slow connection)',
+      });
+      setSubmitError(null);
+      setFaceMismatchCount(0);
+      setStep('done');
+      if (onSuccess) onSuccess(st);
+      toast.success('Your attendance was recorded — the confirmation was just slow to arrive.');
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const submitAttendance = async (descriptor, locOverride, actionOverride) => {
     const loc = locOverride || location;
@@ -986,6 +1180,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
     // Hard guard against duplicate API submissions (rapid auto-trigger from face detection loop)
     if (submittingRef.current || loading) return;
     submittingRef.current = true;
+    setSubmitError(null);
     setLoading(true);
     try {
       const res = await postWithTimeout(`${API_URL}/api/attendance/face-geo-checkin`,
@@ -1045,6 +1240,19 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
       setStep('done');
       if (onSuccess) onSuccess(data);
     } catch (e) {
+      // A timeout does NOT mean the attendance failed — the write may have gone
+      // through while the response was lost. Confirm against the server instead of
+      // leaving the user staring at a spinner (or letting them double-submit,
+      // which would be read as a check-out).
+      if (e.timedOut || e.networkError) {
+        const saved = await verifySaved(act);
+        if (saved) {
+          submittingRef.current = false;
+          setLoading(false);
+          return;
+        }
+      }
+      setSubmitError(e.message);
       toast.error(e.message);
       if (exemptRef.current) setStep('select');
     }
@@ -1070,6 +1278,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
     const checkOutDisabled = !alreadyCheckedIn || alreadyCheckedOut;
     return (
       <div className="space-y-3 py-4" data-testid="face-geo-step-select">
+        {errorPanel}
         <AttendanceReadiness location={location} />
         {faceExempt && (
           <div className="flex items-center justify-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg py-2 px-3" data-testid="face-exempt-notice">
@@ -1243,6 +1452,8 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
           </Button>
         </div>
       )}
+
+      {errorPanel}
 
       <FaceCapture onCapture={handleFaceCapture} mode="checkin" loading={loading} />
     </div>

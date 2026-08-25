@@ -1,0 +1,47 @@
+{
+  "summary": "Iteration 84 — face check-in timeout/duplicate fixes. Wrote /app/backend/tests/test_iter84_face_idempotency.py (22 tests) covering the idempotency guard (sequential, 5-way concurrent, 10-way concurrent stress), check-in/check-out + auto-determination, the deliberately-constructed impersonation reverse match (403 + audit) and its same-entity restriction, genuine own-face success, random-descriptor rejection, descriptor-cache invalidation on register/delete/cleanup-duplicates, GET /face/diagnostics (incl. permissions), GET /attendance/duplicates + POST /attendance/duplicates/merge (values + permissions) and the projected own-registration performance path with 5x60KB snapshots. Re-ran the iteration-81 face regression suite (31 tests) — all green. Frontend: verified the employee submit-error recovery panel end-to-end (aborted POST -> panel with both buttons, 'Check if it saved' -> /api/attendance/my-status, and the auto-verify switch to the done screen when a record exists) and the Super-Admin Face ID tab diagnostics card + 'Fix duplicate attendance' merge. RESULT: 52/53 backend assertions pass; ONE real defect found — the idempotency guard is a read-then-insert with no unique index, so 10 truly-concurrent check-ins still create 2 attendance rows (reproduced in 2 separate runs).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/attendance/face-geo-checkin", "issue": "Idempotency guard is a read-then-insert race. 5 concurrent requests are safe, but 10 truly-concurrent requests (same employee, same day) reliably create 2 attendance rows (reproduced twice: 'race created 2 rows'). db.attendance has only a NON-unique index (employee_id, date) in database.py, so nothing prevents the double insert. Fix: add a UNIQUE index on (employee_id, date) and make the check-in write an upsert / catch DuplicateKeyError and return the duplicate:true response.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/face/diagnostics vs GET /api/face/registrations", "issue": "diagnostics counts are GLOBAL while the Face ID tab list is filtered by the selected entity_id. With a non-matching entity selected the UI shows 'Total 0 / Approved 0 / No face registrations yet' next to a card saying '8 registered faces', which reads like a bug to the user. Consider scoping diagnostics to the selected entity or labelling it 'all institutes'."},
+      {"endpoint": "GET /api/employees", "issue": "The employee Attendance page fires GET /api/employees (and ?entity_id=...) which returns 403 for role=employee — harmless but pollutes the console on every load (pre-existing)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "FaceAttendance (face_exempt / GPS-only staff)", "issue": "For face-exempt employees submitAttendance() is called while step is still 'geo' and on failure line 1097 does setStep('select'), so data-testid='submit-error-panel' (rendered only inside the 'face' step) NEVER appears for them. Exempt staff get only a toast and no 'Check if it saved' recovery — the exact scenario the fix was built for. Render the panel in the select/geo step too.", "selector": "[data-testid='submit-error-panel']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter84_face_idempotency.py",
+    "/app/backend/scripts/seed_iter84_fe.py",
+    "/app/test_reports/pytest/iter84_results.xml"
+  ],
+  "action_items": [
+    "Add a UNIQUE index on db.attendance (employee_id, date) in database.py and handle DuplicateKeyError in _finalize_geo_attendance (return the duplicate:true payload) — the current guard loses the race under real concurrency (10 parallel taps -> 2 rows).",
+    "Show the submit-error recovery panel for face_exempt (GPS-only) staff as well — today they fall back to the select step with only a toast.",
+    "Optional: make the Face-ID-tab diagnostics card state that its counts are across all institutes, so it stops contradicting the entity-filtered registration list."
+  ],
+  "critical_code_review_comments": [
+    "routes/face.py _finalize_geo_attendance: find_one + insert_one is not atomic; only a unique index (or find_one_and_update(upsert=True)) makes the check-in idempotent under concurrency.",
+    "routes/attendance.py merge_duplicate_attendance: keeps rows[0] (earliest created_at) and deletes the rest — the deleted rows' geo/face fields (latitude, face_distance, requires_approval, status) are discarded silently; consider preserving requires_approval/status of the surviving day and storing the raw rows in merged_from for audit.",
+    "GET /attendance/duplicates allows institute_admin/branch_admin but POST /duplicates/merge does not — verified and intentional, but the UI shows the merge button to those roles too (they will get a 403 toast).",
+    "routes/face.py is 893 lines — consider splitting registration/diagnostics from the check-in path."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter84_face_idempotency.py (new)",
+    "/app/backend/scripts/seed_iter84_fe.py (new)",
+    "/app/memory/test_credentials.md (note about EMPE294D70E's re-registered descriptor)"
+  ],
+  "success_rate": {"backend": "98% (52/53 — only the 10-way concurrency stress fails)", "frontend": "100% of the flows testable headless (error-recovery panel + diagnostics/merge card)"},
+  "seed_data_creation": "Temporary: employees TEST_IMP_A_84 / TEST_DUP_84 / TEST_FE84 with face_registrations and duplicate attendance rows, and user test_branch_admin_i84@sginstitute.in. ALL removed after testing (verified 0 TEST_ employees, 0 attendance rows for EMPE294D70E on 2026-08-24, diagnostics duplicate_employee_count=0).",
+  "should_call_test_agent_after_fix": true,
+  "should_main_agent_self_test": false,
+  "test_credentials": "As provided; all four accounts (super admin, hr.multi, hod.cse, test_emp_bd_8d06f5/empNew78!) logged in successfully.",
+  "context_for_next_testing_agent": "Impersonation test recipe (works): DESC_A = random.Random(84).uniform(-0.12,0.12) x128; DESC_B = DESC_A + 0.40/sqrt(128) per element (self distance 0.40, i.e. >0.35 and <0.5). Register DESC_A for a seeded employee in entity_a1b1dc51, DESC_B for EMPE294D70E, then post DESC_A as the employee -> 403 + face_impersonation_attempt audit. Move the seeded employee to entity_5b6eba04 and re-run -> 200 (same-entity restriction confirmed). NOTE: EMPE294D70E's original face_registrations document was destroyed by earlier iterations' cleanup (iter81 deletes it without restoring); I re-registered an approved record with the synthetic DESC_B above, so descriptor-level tests must use DESC_B for that employee. Re-run /app/backend/tests/test_iter84_face_idempotency.py after the concurrency fix — test_race_stress_ten_concurrent is the one to watch. Headless browsers cannot produce a face descriptor; to drive the UI submit path I invoked the FaceCapture onCapture prop through the React fiber (see the evaluate() snippet pattern) which works on the CRA dev build.",
+  "rca_of_the_issue": "The new guard reads db.attendance for employee+date and returns duplicate:true if a check_in exists, but the read and the insert_one are separate operations and db.attendance has only a non-unique (employee_id, date) index. Under genuine parallelism (10 simultaneous POSTs) two workers both read 'no row' and both insert, producing two rows with identical check_in times — the same symptom the user reported. Sequential retries and up to 5 concurrent taps were safe in every run, so the fix removes most of the real-world duplicates but not the double-tap edge case."
+}

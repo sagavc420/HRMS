@@ -1008,3 +1008,32 @@ validity to "actual worked date → same date next month".
 **Testing**: `/app/backend/tests/test_iter83_comp_off_special_provision.py` 24/24 pass (updated for the two
 intentional behaviour changes), iter 81+82 suites still 61/61, comp-off register fully in sync, and the
 approve-dialog flows verified in the browser. Testing agent report: `/app/test_reports/iteration_83.json`.
+
+### Iteration 85 (Aug 25, 2026) — Multi-angle face registration + camera-freeze fix
+1. **Multi-angle enrolment (3 captures).** `FaceCapture` in `register` mode now runs a guided
+   3-step flow (Front → Left → Right) with a progress bar and per-step instructions; the camera
+   stays open between captures. `POST /api/face/register` accepts `descriptors: [[128], ...]`
+   (max 5) + `face_snapshots[]`; legacy single `descriptor` still works. Registration doc stores
+   `descriptors[]`, `angles_captured`, and keeps `descriptor` = first vector for backward compat.
+2. **Matching accepts the closest angle.** `_face_geo_check_in` computes `min(euclidean)` over all
+   stored angles, so a haircut / head tilt / lighting change no longer causes false mismatch.
+   Impersonation guard unchanged (random face still 403). Descriptor cache now holds one matrix
+   ROW per angle (`ids` maps row → employee_id); diagnostics report `descriptor_cache_vectors`.
+3. **Camera freeze fix (reported on phones: "preview freezes, outline never turns green").**
+   - Detection now runs on a single REUSED offscreen canvas pre-scaled to ≤320-360px instead of the
+     raw `<video>` element (no per-frame canvas allocation, far smaller tensors).
+   - Adaptive scheduling: next scan is delayed by at least the previous scan duration
+     (180-900ms) so the browser can repaint — main-thread starvation was the freeze cause.
+   - Frozen-track watchdog: if `video.currentTime` stops advancing, `play()` is retried and then
+     the stream is torn down and re-acquired (`restartCamera`). New "Camera preview stopped
+     responding" overlay + a persistent "Restart camera" button and one in the trouble overlay.
+4. **Testing**: backend verified via live API — 3-angle register (200, `angles: 3`), check-in with
+   the 3rd angle succeeds (200), random descriptor rejected (403), legacy single descriptor still
+   accepted. Frontend verified: register panel renders the 3-step guide, camera opens, compiles clean.
+   NOT verifiable headlessly: completing all 3 real face captures (no real face in a headless camera).
+
+## Upcoming Tasks (post Iter 85)
+- (P2) Data-wipe guard: force an Excel backup download before "Clear All Leaves" / bulk delete
+- (P1) Refactor `Leaves.js` (~1500), `Employees.js` (~2000), `payroll.py` (~2200)
+- (P1) CBCS integration for subject / credit-hour tracking
+- (P2) Salary budget forecasting; Policy Comparison view for HR

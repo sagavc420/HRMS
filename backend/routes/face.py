@@ -4,7 +4,10 @@ from datetime import datetime, timezone, timedelta
 from pydantic import BaseModel
 import uuid
 import math
+import time
 import logging
+import numpy as np
+from pymongo.errors import DuplicateKeyError
 
 from database import db
 from auth import get_current_user, require_permission
@@ -13,6 +16,62 @@ from helpers.audit import log_audit
 from helpers.entity_tree import get_descendant_entity_ids
 
 HR_ROLES = ("super_admin", "admin", "hr", "institute_admin", "branch_admin")
+
+# ---------------------------------------------------------------------------
+# Descriptor cache
+#
+# The impersonation ("reverse match") check used to stream EVERY approved
+# face_registrations document on EVERY check-in. Those documents also carry a
+# base64 face_snapshot, so even with a projection Mongo had to read the whole
+# document off disk — tens of MB per request once a few hundred staff had
+# registered. At 9 a.m., with everyone checking in at once, that turned into
+# multi-second (then timing-out) requests for random staff.
+#
+# The descriptors are tiny (128 floats) and change only when a face is
+# registered/approved/deleted, so they are cached in-process as one numpy
+# matrix and compared vectorised. Cache is invalidated on every write.
+# ---------------------------------------------------------------------------
+_DESC_TTL_SECONDS = 300
+_DESC_CACHE = {"at": 0.0, "ids": [], "mat": None, "entity": {}}
+
+
+def invalidate_descriptor_cache():
+    _DESC_CACHE.update({"at": 0.0, "ids": [], "mat": None, "entity": {}})
+
+
+async def get_descriptor_cache(force: bool = False) -> dict:
+    if not force and _DESC_CACHE["mat"] is not None and \
+            (time.monotonic() - _DESC_CACHE["at"]) < _DESC_TTL_SECONDS:
+        return _DESC_CACHE
+    rows = await db.face_registrations.find(
+        {"status": "approved"},
+        {"_id": 0, "employee_id": 1, "descriptor": 1, "descriptors": 1, "created_at": 1}
+    ).sort("created_at", 1).to_list(50000)
+    latest: dict = {}
+    for r in rows:
+        vecs = [v for v in (r.get("descriptors") or []) if v and len(v) == 128]
+        if not vecs:
+            d = r.get("descriptor") or []
+            if len(d) == 128:
+                vecs = [d]
+        if vecs:
+            latest[r["employee_id"]] = vecs  # sorted ascending -> last write wins
+    # One matrix ROW per captured angle; `ids` maps row -> employee_id (repeats allowed).
+    ids = []
+    all_vecs = []
+    for emp_id, vecs in latest.items():
+        for v in vecs:
+            ids.append(emp_id)
+            all_vecs.append(v)
+    mat = np.asarray(all_vecs, dtype=np.float32) if ids else None
+    entity_map = {}
+    if ids:
+        for e in await db.employees.find(
+                {"employee_id": {"$in": list(latest.keys())}}, {"_id": 0, "employee_id": 1, "entity_id": 1}).to_list(50000):
+            entity_map[e["employee_id"]] = e.get("entity_id")
+    _DESC_CACHE.update({"at": time.monotonic(), "ids": ids, "mat": mat, "entity": entity_map})
+    logger.info(f"face descriptor cache rebuilt: {len(latest)} employee(s), {len(ids)} descriptor(s)")
+    return _DESC_CACHE
 
 
 async def _assert_face_target_in_scope(current_user: dict, employee_id: str):
@@ -39,8 +98,17 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 class FaceRegisterRequest(BaseModel):
     employee_id: str
-    descriptor: List[float]  # 128-dim face embedding
+    # Single-angle (legacy) OR multi-angle enrolment (front / left / right)
+    descriptor: Optional[List[float]] = None  # 128-dim face embedding
+    descriptors: Optional[List[List[float]]] = None  # up to 5 x 128-dim embeddings
     face_snapshot: Optional[str] = None  # base64 encoded face image for HR review
+    face_snapshots: Optional[List[str]] = None
+
+    def all_descriptors(self) -> List[List[float]]:
+        vecs = [v for v in (self.descriptors or []) if v]
+        if self.descriptor:
+            vecs.append(self.descriptor)
+        return vecs[:5]
 
 
 class FaceVerifyRequest(BaseModel):
@@ -88,8 +156,12 @@ async def register_face(data: FaceRegisterRequest, current_user: dict = Depends(
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
 
-    if len(data.descriptor) != 128:
+    vectors = data.all_descriptors()
+    if not vectors:
+        raise HTTPException(status_code=400, detail="Face data missing. Please capture your face and try again.")
+    if any(len(v) != 128 for v in vectors):
         raise HTTPException(status_code=400, detail="Invalid face descriptor. Expected 128-dimension vector.")
+
 
     # Block duplicate submissions: if there's already a pending registration for this employee,
     # reject with a clear message instead of creating multiple requests.
@@ -105,8 +177,13 @@ async def register_face(data: FaceRegisterRequest, current_user: dict = Depends(
     registration = {
         "registration_id": f"face_{uuid.uuid4().hex[:12]}",
         "employee_id": data.employee_id,
-        "descriptor": data.descriptor,
-        "face_snapshot": data.face_snapshot,
+        # `descriptor` stays for backward compatibility; `descriptors` holds every
+        # captured angle so matching can accept the closest one.
+        "descriptor": vectors[0],
+        "descriptors": vectors,
+        "angles_captured": len(vectors),
+        "face_snapshot": data.face_snapshot or (data.face_snapshots or [None])[0],
+        "face_snapshots": data.face_snapshots,
         "registered_by": current_user["user_id"],
         "status": "approved" if is_hr else "pending",
         "created_at": datetime.now(IST).isoformat(),
@@ -127,13 +204,16 @@ async def register_face(data: FaceRegisterRequest, current_user: dict = Depends(
             {"$set": {"face_registered": True, "face_registration_id": registration["registration_id"]}}
         )
 
+    invalidate_descriptor_cache()
     await log_audit(current_user, "face_register", "face", data.employee_id,
                     f"Face registered for {data.employee_id} ({'auto-approved' if is_hr else 'pending approval'})")
 
     return {
         "registration_id": registration["registration_id"],
         "status": registration["status"],
-        "message": "Face registered successfully" if is_hr else "Face registration request submitted. Please wait for HR approval."
+        "angles": len(vectors),
+        "message": (f"Face registered successfully ({len(vectors)} angle(s) captured)" if is_hr
+                    else f"Face registration request submitted with {len(vectors)} angle(s). Please wait for HR approval.")
     }
 
 
@@ -175,6 +255,7 @@ async def approve_face_registration(data: FaceApproveRequest, current_user: dict
             {"$set": {"face_registered": True, "face_registration_id": data.registration_id}}
         )
 
+    invalidate_descriptor_cache()
     await log_audit(current_user, f"face_{data.action}", "face", reg["employee_id"],
                     f"Face registration {data.action}d for {reg['employee_id']}")
     return {"message": f"Face registration {data.action}d"}
@@ -215,7 +296,10 @@ async def get_face_registrations(entity_id: Optional[str] = None, status: Option
 
     # Remove descriptors from list view (large arrays), keep face_snapshot
     for r in regs:
+        r["angles_captured"] = r.get("angles_captured") or len(r.get("descriptors") or []) or 1
         r.pop("descriptor", None)
+        r.pop("descriptors", None)
+        r.pop("face_snapshots", None)
 
     return regs
 
@@ -225,13 +309,13 @@ async def get_face_status(employee_id: str, current_user: dict = Depends(get_cur
     """Check if an employee has a registered face, and whether a pending request exists."""
     approved = await db.face_registrations.find_one(
         {"employee_id": employee_id, "status": "approved"},
-        {"_id": 0, "registration_id": 1, "status": 1, "created_at": 1}
+        {"_id": 0, "registration_id": 1, "status": 1, "created_at": 1, "angles_captured": 1}
     )
     pending = None
     if not approved:
         pending = await db.face_registrations.find_one(
             {"employee_id": employee_id, "status": "pending"},
-            {"_id": 0, "registration_id": 1, "status": 1, "created_at": 1}
+            {"_id": 0, "registration_id": 1, "status": 1, "created_at": 1, "angles_captured": 1}
         )
     emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0, "face_exempt": 1, "face_exempt_reason": 1})
     return {
@@ -318,6 +402,7 @@ async def delete_face_registration(employee_id: str, current_user: dict = Depend
         {"employee_id": employee_id},
         {"$set": {"face_registered": False}, "$unset": {"face_registration_id": ""}}
     )
+    invalidate_descriptor_cache()
     await log_audit(current_user, "face_delete", "face", employee_id, f"Face registration deleted for {employee_id}")
     return {"message": "Face registration deleted"}
 
@@ -335,6 +420,7 @@ async def delete_face_registration_by_id(registration_id: str, current_user: dic
     await _assert_face_target_in_scope(current_user, reg["employee_id"])
 
     await db.face_registrations.delete_one({"registration_id": registration_id})
+    invalidate_descriptor_cache()
 
     # If the deleted record was approved AND the employee had it linked, clear/refresh employee link
     emp_id = reg["employee_id"]
@@ -399,6 +485,7 @@ async def cleanup_duplicate_face_records(current_user: dict = Depends(get_curren
             {"$set": {"face_registered": True, "face_registration_id": keep_id}}
         )
 
+    invalidate_descriptor_cache()
     await log_audit(current_user, "face_cleanup", "face", None,
                     f"Cleaned up {removed} duplicate approved face records across {len(affected_employees)} employees")
     return {
@@ -413,6 +500,53 @@ async def cleanup_duplicate_face_records(current_user: dict = Depends(get_curren
 @router.post("/attendance/face-geo-checkin")
 async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depends(get_current_user)):
     """Combined face + geo-fence check-in/out with timing rules."""
+    _t0 = time.monotonic()
+    try:
+        return await _face_geo_check_in(data, current_user)
+    finally:
+        elapsed = time.monotonic() - _t0
+        if elapsed > 3:
+            logger.warning(f"SLOW face-geo-checkin: {elapsed:.2f}s for user={current_user.get('email')} "
+                           f"action={data.action} descriptor={'yes' if data.descriptor else 'no'} "
+                           f"cache={len(_DESC_CACHE.get('ids') or [])} employees")
+
+
+@router.get("/face/diagnostics")
+async def face_diagnostics(current_user: dict = Depends(get_current_user)):
+    """Health of the face-recognition data: duplicate registrations and snapshot
+    weight are what make verification slow for individual staff."""
+    if current_user.get("role") not in HR_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin can view face diagnostics")
+    total = await db.face_registrations.count_documents({})
+    approved = await db.face_registrations.count_documents({"status": "approved"})
+    pending = await db.face_registrations.count_documents({"status": "pending"})
+    dup = await db.face_registrations.aggregate([
+        {"$match": {"status": "approved"}},
+        {"$group": {"_id": "$employee_id", "n": {"$sum": 1}}},
+        {"$match": {"n": {"$gt": 1}}},
+        {"$sort": {"n": -1}}, {"$limit": 50},
+    ]).to_list(50)
+    emp_ids = [d["_id"] for d in dup]
+    names = {e["employee_id"]: f"{e.get('first_name','')} {e.get('last_name','')}".strip()
+             for e in await db.employees.find({"employee_id": {"$in": emp_ids}},
+                                              {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1}).to_list(100)}
+    cache = await get_descriptor_cache()
+    return {
+        "total_registrations": total, "approved": approved, "pending": pending,
+        "employees_with_duplicates": [
+            {"employee_id": d["_id"], "employee_name": names.get(d["_id"], d["_id"]), "copies": d["n"]}
+            for d in dup],
+        "duplicate_employee_count": len(dup),
+        "descriptor_cache_employees": len(set(cache["ids"])),
+        "descriptor_cache_vectors": len(cache["ids"]),
+        "scope": "all institutes",
+        "advice": ("Run 'Clean Duplicates' — staff with several approved face records load every stored "
+                   "photo on each verification, which is what makes it hang for them."
+                   if dup else "No duplicate face records. Verification data is healthy."),
+    }
+
+
+async def _face_geo_check_in(data: FaceVerifyRequest, current_user: dict):
     employee = await db.employees.find_one({"user_id": current_user["user_id"]}, {"_id": 0})
     if not employee:
         employee = await find_employee_by_email(current_user.get("email"))
@@ -466,19 +600,27 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
 
     # always use the most recently approved descriptor
     # (sort by created_at desc so re-registered faces take precedence over stale ones)
+    # Project ONLY the descriptor — these documents also hold a base64 face_snapshot,
+    # and staff who re-registered several times were loading every one of those blobs
+    # on every single check-in, which is what made verification time out for them.
     reg_cursor = db.face_registrations.find(
-        {"employee_id": emp_id, "status": "approved"}, {"_id": 0}
+        {"employee_id": emp_id, "status": "approved"},
+        {"_id": 0, "descriptor": 1, "descriptors": 1, "created_at": 1}
     ).sort("created_at", -1).limit(1)
     reg_list = await reg_cursor.to_list(1)
     reg = reg_list[0] if reg_list else None
     if not reg:
         raise HTTPException(status_code=400, detail="Face not registered. Please register your face first via Settings > Security.")
 
-    stored_desc = reg["descriptor"]
+    # Multi-angle enrolment: compare against every stored angle and keep the best match.
+    stored_vecs = [v for v in (reg.get("descriptors") or []) if v and len(v) == 128]
+    if not stored_vecs:
+        stored_vecs = [reg.get("descriptor") or []]
     if len(data.descriptor) != 128:
         raise HTTPException(status_code=400, detail="Invalid face data. Please try again.")
 
-    dist = euclidean_distance(data.descriptor, stored_desc)
+    dist = min(euclidean_distance(data.descriptor, sv) for sv in stored_vecs)
+    stored_desc = min(stored_vecs, key=lambda sv: euclidean_distance(data.descriptor, sv))
     similarity = cosine_similarity(data.descriptor, stored_desc)
     # Global default 0.5 (strict) — face-api.js recommends 0.5 for security.
     # Per-employee override allowed for edge cases where face captures inconsistently
@@ -509,33 +651,39 @@ async def face_geo_check_in(data: FaceVerifyRequest, current_user: dict = Depend
     # SECURITY — reverse match: make sure the live face is NOT a closer match to
     # someone else in the SAME entity. Prevents User A from marking attendance using
     # User B's face while logged in as A.
-    others_cursor = db.face_registrations.find(
-        {"employee_id": {"$ne": emp_id}, "status": "approved"},
-        {"_id": 0, "employee_id": 1, "descriptor": 1},
-    )
-    closest_other_id = None
-    closest_other_dist = float("inf")
-    async for other in others_cursor:
-        try:
-            d = euclidean_distance(data.descriptor, other["descriptor"])
-        except Exception:
-            continue
-        if d < closest_other_dist:
-            closest_other_dist = d
-            closest_other_id = other["employee_id"]
-    # If someone else's face is a CLOSER match than the logged-in user, deny.
-    if closest_other_id and closest_other_dist < dist:
-        await log_audit(
-            current_user, "face_impersonation_attempt", "attendance", emp_id,
-            f"Live face matched other employee {closest_other_id} (dist {closest_other_dist:.3f}) more closely than self (dist {dist:.3f})",
-        )
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "Face verification failed: the captured face matches a different registered employee more closely than your own profile. "
-                "Attendance can only be marked using your own face. This incident has been logged."
-            ),
-        )
+    # Runs against an in-process descriptor cache (no per-request collection scan) and
+    # only when the self-match is not already tight, so a normal check-in costs nothing.
+    CONFIDENT_SELF_MATCH = 0.35
+    if dist > CONFIDENT_SELF_MATCH:
+        cache = await get_descriptor_cache()
+        closest_other_id = None
+        closest_other_dist = float("inf")
+        if cache["mat"] is not None and len(cache["ids"]) > 1:
+            q = np.asarray(data.descriptor, dtype=np.float32)
+            dists = np.linalg.norm(cache["mat"] - q, axis=1)
+            order = np.argsort(dists)
+            for idx in order[:20]:  # only the nearest few can ever beat the self match
+                other_id = cache["ids"][int(idx)]
+                if other_id == emp_id:
+                    continue
+                if cache["entity"].get(other_id) != entity_id:
+                    continue
+                closest_other_id = other_id
+                closest_other_dist = float(dists[int(idx)])
+                break
+        # If someone else's face is a CLOSER match than the logged-in user, deny.
+        if closest_other_id and closest_other_dist < dist:
+            await log_audit(
+                current_user, "face_impersonation_attempt", "attendance", emp_id,
+                f"Live face matched other employee {closest_other_id} (dist {closest_other_dist:.3f}) more closely than self (dist {dist:.3f})",
+            )
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Face verification failed: the captured face matches a different registered employee more closely than your own profile. "
+                    "Attendance can only be marked using your own face. This incident has been logged."
+                ),
+            )
 
     return await _finalize_geo_attendance(
         data, current_user, employee, emp_id, entity_id, geofence,
@@ -569,14 +717,35 @@ async def _finalize_geo_attendance(data, current_user, employee, emp_id, entity_
 
     # Determine action
     action = data.action
+    existing_today = await db.attendance.find_one({"employee_id": emp_id, "date": today}, {"_id": 0})
     if not action:
-        # Auto-determine based on existing records
-        existing_checkin = await db.attendance.find_one({
-            "employee_id": emp_id, "date": today,
-            "check_in": {"$exists": True, "$ne": None},
-            "$or": [{"check_out": None}, {"check_out": {"$exists": False}}]
-        }, {"_id": 0})
-        action = "check_out" if existing_checkin else "check_in"
+        action = "check_out" if (existing_today and existing_today.get("check_in")
+                                 and not existing_today.get("check_out")) else "check_in"
+
+    # IDEMPOTENCY GUARD — a slow request that actually succeeded (or a double tap)
+    # used to insert a SECOND attendance row for the same day. Never insert twice:
+    # report what is already on record instead.
+    if action == "check_in" and existing_today and existing_today.get("check_in"):
+        if existing_today.get("check_out"):
+            msg = (f"Your attendance for today is already complete — in at "
+                   f"{existing_today['check_in']}, out at {existing_today['check_out']}.")
+        else:
+            msg = f"You are already checked in today at {existing_today['check_in']}."
+        return {"action": "check_in", "duplicate": True, "record": existing_today,
+                "distance": int(distance) if distance is not None else None,
+                "inside_geofence": inside, "late_mark": existing_today.get("late_mark", False),
+                "half_day": existing_today.get("half_day"),
+                "face_match": not face_exempt, "face_exempt": face_exempt,
+                "requires_approval": existing_today.get("requires_approval", False),
+                "minutes_late": 0, "minutes_early": 0, "message": msg}
+    if action == "check_out" and existing_today and existing_today.get("check_out"):
+        return {"action": "check_out", "duplicate": True, "record": existing_today,
+                "distance": int(distance) if distance is not None else None,
+                "inside_geofence": inside, "face_match": not face_exempt, "face_exempt": face_exempt,
+                "requires_approval": existing_today.get("requires_approval", False),
+                "work_hours": existing_today.get("work_hours", 0),
+                "minutes_early": 0, "minutes_late": 0, "half_day": existing_today.get("half_day"),
+                "message": f"You already checked out today at {existing_today['check_out']}."}
 
     # Check timing window
     requires_approval = False
@@ -696,7 +865,19 @@ async def _finalize_geo_attendance(data, current_user, employee, emp_id, entity_
         "marked_by": current_user["user_id"],
         "created_at": datetime.now(IST).isoformat(),
     }
-    await db.attendance.insert_one(att_dict)
+    try:
+        await db.attendance.insert_one(att_dict)
+    except DuplicateKeyError:
+        # Two simultaneous taps — the other one won. Report that row instead of a second one.
+        existing = await db.attendance.find_one({"employee_id": emp_id, "date": today}, {"_id": 0})
+        return {"action": "check_in", "duplicate": True, "record": existing,
+                "distance": int(distance) if distance is not None else None,
+                "inside_geofence": inside, "late_mark": (existing or {}).get("late_mark", False),
+                "half_day": (existing or {}).get("half_day"),
+                "face_match": not face_exempt, "face_exempt": face_exempt,
+                "requires_approval": (existing or {}).get("requires_approval", False),
+                "minutes_late": 0, "minutes_early": 0,
+                "message": f"You are already checked in today at {(existing or {}).get('check_in')}."}
     att_dict.pop("_id", None)
 
     # Friendly check-in message
