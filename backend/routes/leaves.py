@@ -40,6 +40,51 @@ async def get_entity_approval_hierarchy(entity_id: str) -> dict:
     # Return default hierarchy
     return DEFAULT_LEAVE_APPROVAL_HIERARCHY, None
 
+TOP_APPROVER_ROLES = ("principal", "dean", "director")
+
+
+async def _institute_scope(entity_id: str):
+    """Institute head scope: the entity plus every branch under it, and every
+    employee that belongs to them. Leave documents carry a denormalised
+    entity_id that drifts when staff are moved between branches, so scoping is
+    matched on EITHER the entity subtree OR the employee master — otherwise the
+    Principal's list silently comes back empty."""
+    from helpers.entity_tree import get_descendant_entity_ids
+    entity_ids = await get_descendant_entity_ids(entity_id)
+    emps = await db.employees.find(
+        {"entity_id": {"$in": entity_ids}}, {"_id": 0, "employee_id": 1}
+    ).to_list(20000)
+    return entity_ids, [e["employee_id"] for e in emps if e.get("employee_id")]
+
+
+async def _resolve_user_approval_level(current_user: dict):
+    """Which approval level this user handles, per the entity's configured
+    hierarchy (falls back to the campus default). Returns (level_id, status)."""
+    hierarchy_config, _ = await get_entity_approval_hierarchy(current_user.get("entity_id"))
+    role = current_user.get("role")
+    for level_id in sorted(hierarchy_config.keys()):
+        if role in (hierarchy_config.get(level_id) or []):
+            status = "pending" if level_id == "L1" else f"pending_{level_id.lower()}"
+            return level_id, status
+    return None, None
+
+
+async def _entity_has_active_approver(entity_id: str, roles: list) -> bool:
+    """True when at least one active user with one of `roles` exists for this
+    entity (or any of its ancestors — a Principal usually sits at institute level)."""
+    roles = [r for r in (roles or []) if r != "super_admin"]
+    if not roles:
+        return False
+    chain = [entity_id] if entity_id else []
+    ent = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0, "ancestors": 1}) if entity_id else None
+    if ent and ent.get("ancestors"):
+        chain += [a for a in ent["ancestors"] if a]
+    q = {"role": {"$in": roles}, "is_active": {"$ne": False}}
+    if chain:
+        q["entity_id"] = {"$in": chain}
+    return await db.users.count_documents(q) > 0
+
+
 async def _hod_department_names(current_user: dict) -> list:
     """All departments this user heads: own department string + every department
     whose hod_id points to them (supports one HOD over Degree + Diploma depts)."""
@@ -445,6 +490,7 @@ async def get_leave_requests(
 ):
     query = {}
     user_role = current_user.get("role")
+    scope_locked = False  # True once a role branch has applied its own scope
     
     # Role-based filtering
     if user_role == "employee":
@@ -481,9 +527,13 @@ async def get_leave_requests(
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
     elif user_role in ["principal", "dean", "director"]:
-        # Principal/Director sees all leaves in their entity
+        # Institute head: own institute + every branch under it, matched on the
+        # entity subtree OR the employee master (guards against drifted entity_id
+        # on older leave documents, which made the list look empty).
         if current_user.get("entity_id"):
-            query["entity_id"] = current_user["entity_id"]
+            ent_ids, emp_ids = await _institute_scope(current_user["entity_id"])
+            query["$or"] = [{"entity_id": {"$in": ent_ids}}, {"employee_id": {"$in": emp_ids}}]
+            scope_locked = True
     elif user_role == "branch_admin":
         # Branch admin sees leaves across their entity + descendants
         if current_user.get("entity_id"):
@@ -506,14 +556,14 @@ async def get_leave_requests(
         # Employee is already scoped to their own employee_id — never entity-filter
         # (branch moves / stale entity would otherwise hide their applied leaves)
         query.pop("entity_id", None)
-    elif entity_id and "entity_id" not in query:
+    elif entity_id and "entity_id" not in query and not scope_locked:
         if include_descendants:
             from helpers.entity_tree import get_descendant_entity_ids
             ids = await get_descendant_entity_ids(entity_id)
             query["entity_id"] = {"$in": ids}
         else:
             query["entity_id"] = entity_id
-    elif current_user.get("entity_id") and "entity_id" not in query and user_role != "super_admin":
+    elif current_user.get("entity_id") and "entity_id" not in query and user_role != "super_admin" and not scope_locked:
         query["entity_id"] = current_user["entity_id"]
 
     # Department filter — translate to employee_ids list (so we can union with existing $in if any)
@@ -542,17 +592,15 @@ async def get_leave_requests(
     if status:
         query["status"] = status
     
-    # Filter for pending approval based on user's approval level
+    # Filter for pending approval based on the user's level in THIS entity's
+    # configured hierarchy (falls back to the campus default).
     if pending_approval:
-        if user_role in LEAVE_APPROVAL_HIERARCHY.get("L1", []):
-            query["current_approval_level"] = "L1"
-            query["status"] = "pending"
-        elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L2", []):
-            query["current_approval_level"] = "L2"
-            query["status"] = "pending_l2"
-        elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L3", []):
-            query["current_approval_level"] = "L3"
-            query["status"] = "pending_l3"
+        level_id, level_status = await _resolve_user_approval_level(current_user)
+        if level_id:
+            query["current_approval_level"] = level_id
+            query["status"] = level_status
+        else:
+            return []
     
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(1000)
     # Backfill blank employee names (older records / clients that sent empty name)
@@ -700,7 +748,11 @@ async def leave_analytics(
         ).to_list(5000)
         query["employee_id"] = {"$in": [e["employee_id"] for e in dept_emps]}
         query["entity_id"] = current_user.get("entity_id")
-    elif user_role in ("hr", "principal", "dean", "director"):
+    elif user_role in ("principal", "dean", "director"):
+        if current_user.get("entity_id"):
+            ent_ids, emp_ids = await _institute_scope(current_user["entity_id"])
+            query["$or"] = [{"entity_id": {"$in": ent_ids}}, {"employee_id": {"$in": emp_ids}}]
+    elif user_role == "hr":
         if current_user.get("entity_id"):
             query["entity_id"] = current_user["entity_id"]
     elif user_role == "employee":
@@ -778,30 +830,32 @@ async def leave_analytics(
 async def get_my_pending_approvals(current_user: dict = Depends(get_current_user)):
     """Get leaves pending current user's approval based on hierarchy"""
     user_role = current_user.get("role")
-    query = {"entity_id": current_user.get("entity_id")} if current_user.get("entity_id") else {}
-    
-    # Determine which approval level this user handles
-    if user_role in LEAVE_APPROVAL_HIERARCHY.get("L1", []):
-        query["current_approval_level"] = "L1"
-        query["status"] = "pending"
+    query = {}
+    if current_user.get("entity_id"):
+        if user_role in TOP_APPROVER_ROLES:
+            # Institute head: own institute + branches below it, matched on entity
+            # subtree OR employee master (drifted entity_id on the leave doc used to
+            # hide everything from the Principal).
+            ent_ids, emp_ids = await _institute_scope(current_user["entity_id"])
+            query["$or"] = [{"entity_id": {"$in": ent_ids}}, {"employee_id": {"$in": emp_ids}}]
+        else:
+            query["entity_id"] = current_user["entity_id"]
+
+    # Which level does this user handle in THIS entity's configured hierarchy?
+    level_id, level_status = await _resolve_user_approval_level(current_user)
+    if not level_id:
+        return []
+    query["current_approval_level"] = level_id
+    query["status"] = level_status
+    if level_id == "L1" or user_role == "hod":
         # HOD should only see their department(s)' leaves — may head multiple depts
         hod_depts = await _hod_department_names(current_user)
         if hod_depts:
-            # Get employees in these departments
             dept_employees = await db.employees.find(
                 {"department": {"$in": hod_depts}},
                 {"employee_id": 1, "_id": 0}
             ).to_list(1000)
-            emp_ids = [e["employee_id"] for e in dept_employees]
-            query["employee_id"] = {"$in": emp_ids}
-    elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L2", []):
-        query["current_approval_level"] = "L2"
-        query["status"] = "pending_l2"
-    elif user_role in LEAVE_APPROVAL_HIERARCHY.get("L3", []):
-        query["current_approval_level"] = "L3"
-        query["status"] = "pending_l3"
-    else:
-        return []
+            query["employee_id"] = {"$in": [e["employee_id"] for e in dept_employees]}
     
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(100)
     # Backfill blank employee names for the approvals list
@@ -897,12 +951,17 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
         next_status = "approved"
         next_level = None
 
-    # ORG POLICY: HR (or admin/branch_admin) approval is FINAL for individual leaves.
-    # Principal/Director sign off once a month on the whole locked set instead of
-    # approving each leave individually.
+    # ORG POLICY: HR approval is final ONLY when there is no higher level with a
+    # real approver. When the institute's flow is HOD → HR → Principal (and an
+    # active Principal/Dean/Director exists), HR approval must move the request UP
+    # to the Principal instead of closing it — that step going missing is what
+    # emptied the Principal's approval queue.
     if can_approve and user_role in ("hr", "admin", "branch_admin") and action.action == "approve":
-        next_status = "approved"
-        next_level = None
+        if next_level and await _entity_has_active_approver(entity_id, level_roles.get(next_level, [])):
+            next_status = f"pending_{next_level.lower()}"
+        else:
+            next_status = "approved"
+            next_level = None
     
     if not can_approve:
         raise HTTPException(status_code=403, detail=f"Cannot process this leave at {current_level} level. Required roles: {current_level_roles}")

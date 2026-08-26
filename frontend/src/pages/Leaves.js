@@ -51,6 +51,7 @@ const ROLE_CAN_APPROVE = {
   admin: ['pending_l2'],
   principal: ['pending_l3'],
   dean: ['pending_l3'],
+  director: ['pending_l3'],
   super_admin: ['pending', 'pending_l2', 'pending_l3']
 };
 

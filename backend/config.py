@@ -91,7 +91,8 @@ DEFAULT_ROLES = {
             "users.view",
             "employees.view",
             "attendance.view",
-            "leaves.view", "leaves.apply", "leaves.approve_l2", "leaves.view_all",
+            "leaves.view", "leaves.apply", "leaves.approve_l2", "leaves.approve_l3",
+            "leaves.reject", "leaves.view_all",
             "payroll.view",
             "reports.view", "reports.compliance",
             "settings.view"
@@ -166,7 +167,7 @@ DEFAULT_ROLES = {
 DEFAULT_LEAVE_APPROVAL_HIERARCHY = {
     "L1": ["hod"],
     "L2": ["hr", "admin"],
-    "L3": ["principal", "dean", "super_admin"]
+    "L3": ["principal", "dean", "director", "super_admin"]
 }
 
 LEAVE_APPROVAL_HIERARCHY = DEFAULT_LEAVE_APPROVAL_HIERARCHY

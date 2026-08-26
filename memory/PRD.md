@@ -1037,3 +1037,26 @@ approve-dialog flows verified in the browser. Testing agent report: `/app/test_r
 - (P1) Refactor `Leaves.js` (~1500), `Employees.js` (~2000), `payroll.py` (~2200)
 - (P1) CBCS integration for subject / credit-hour tracking
 - (P2) Salary budget forecasting; Policy Comparison view for HR
+
+### Iteration 86 (Aug 25, 2026) — Principal/Director leave visibility restored (production bug)
+Reported: `director@sginstitute.in` (role `principal`, SGI) suddenly saw NO leaves — neither the
+All-Leaves list nor anything to approve. Three root causes, all fixed in `routes/leaves.py`:
+1. **HR approval was hard-coded as FINAL** (`ORG POLICY` block) — HOD → HR closed the request, so
+   nothing ever reached L3 and the Principal's queue was permanently empty. Now HR approval forwards
+   to the next configured level **when an active approver exists** for it (`_entity_has_active_approver`
+   checks the entity + its ancestors); if no Principal/Dean/Director exists, HR stays final (regression-safe).
+2. **Exact entity match hid everything.** Principal/dean/director are now scoped with
+   `_institute_scope()` = entity subtree (institute + all branches) matched on
+   `entity_id IN subtree OR employee_id IN subtree-employees`, so leave rows whose denormalised
+   `entity_id` drifted (staff moved between branches) still appear. Applied to `GET /leaves`,
+   `GET /leaves/analytics` and `GET /leaves/my-approvals`.
+3. **Approval level resolution ignored the entity's configured flow.** `_resolve_user_approval_level()`
+   now reads the entity's `approval_hierarchies` doc (fallback = campus default) for both
+   `/leaves?pending_approval=true` and `/leaves/my-approvals`. `director` added to
+   `DEFAULT_LEAVE_APPROVAL_HIERARCHY["L3"]` and to `ROLE_CAN_APPROVE` in `Leaves.js`;
+   `principal` role gained `leaves.approve_l3` + `leaves.reject` in config.
+**Testing (live API, preview)**: seeded a principal + HOD→HR→Principal hierarchy →
+principal sees both test leaves incl. the drifted-entity row; HR approve → `pending_l3`;
+principal appears in `my-approvals` and gives final approval → `approved` (history: hr, principal).
+Regression: with no active principal, HR approve → `approved` directly. Test data cleaned up.
+NOTE: leaves already closed by HR before this fix stay `approved` — only new ones route upward.
