@@ -13,7 +13,6 @@ from typing import Optional, List, Dict, Any
 import io
 import pandas as pd
 
-from config import *  # noqa: F403,F401
 from auth import get_current_user, require_permission, hash_password
 from helpers.audit import log_audit
 from database import db

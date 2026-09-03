@@ -8,8 +8,8 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
-from config import *
-from models import *
+from config import LEAVE_TYPES
+from models import Employee
 from helpers.audit import log_audit
 
 logger = logging.getLogger(__name__)

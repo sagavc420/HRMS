@@ -8,8 +8,8 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
-from config import *
-from models import *
+from config import (ALL_PERMISSIONS, DOCUMENT_CATEGORIES, EMPLOYEE_CATEGORIES, ENTITY_TYPES,
+                    LEAVE_APPROVAL_HIERARCHY, LEAVE_TYPES)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

@@ -1,0 +1,6 @@
+[tool.ruff]
+line-length = 140
+
+[tool.ruff.lint]
+# The backend routers intentionally re-export config/models via star imports.
+ignore = ["F403", "F405", "E501"]

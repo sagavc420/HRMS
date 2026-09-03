@@ -6,8 +6,7 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission
-from config import *
-from models import *
+from models import SALARY_FIELDS, SalaryRevisionAction, SalaryRevisionCreate
 from helpers.audit import log_audit
 
 logger = logging.getLogger(__name__)

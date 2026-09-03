@@ -17,12 +17,28 @@ from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
 from helpers.entity_tree import get_descendant_entity_ids
-from config import *
-from models import *
+from config import LEAVE_TYPES
+from models import Employee, EmployeeCreate
+from pydantic import BaseModel
 from helpers.audit import log_audit
+from helpers import objstore
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+@router.get("/employees/exits")
+async def get_exit_records(entity_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    """Get employee exit records"""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    query = {}
+    if entity_id:
+        query["entity_id"] = entity_id
+    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
+        query["entity_id"] = current_user["entity_id"]
+    exits = await db.employee_exits.find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return exits
+
 
 
 async def _assert_employee_in_scope(current_user: dict, employee_id: str):
@@ -1306,22 +1322,35 @@ async def upload_employee_photo(employee_id: str, file: UploadFile = File(...), 
     contents = await file.read()
     if len(contents) > 2 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File size must be less than 2MB")
-    
-    photos_dir = Path("uploads/photos")
-    photos_dir.mkdir(parents=True, exist_ok=True)
-    ext = file.filename.split(".")[-1] if "." in file.filename else "jpg"
-    filename = f"{employee_id}.{ext}"
-    filepath = photos_dir / filename
-    with open(filepath, "wb") as f:
-        f.write(contents)
-    
+
+    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "jpg"
+    storage_path = f"{objstore.APP_NAME}/photos/employees/{employee_id}.{ext}"
+    try:
+        objstore.put_object(storage_path, contents, file.content_type)
+    except Exception as e:
+        logger.error(f"photo upload failed for {employee_id}: {e}")
+        raise HTTPException(status_code=502, detail="Could not save the photo right now. Please try again.")
+
     photo_url = f"/api/employees/{employee_id}/photo"
-    await db.employees.update_one({"employee_id": employee_id}, {"$set": {"profile_picture": photo_url}})
+    await db.employees.update_one({"employee_id": employee_id},
+                                  {"$set": {"profile_picture": photo_url,
+                                            "photo_storage_path": storage_path,
+                                            "photo_content_type": file.content_type}})
     return {"message": "Photo uploaded", "photo_url": photo_url}
 
 @router.get("/employees/{employee_id}/photo")
 async def get_employee_photo(employee_id: str):
     """Get employee profile photo"""
+    emp = await db.employees.find_one({"employee_id": employee_id},
+                                      {"_id": 0, "photo_storage_path": 1, "photo_content_type": 1})
+    path = (emp or {}).get("photo_storage_path")
+    if path:
+        try:
+            data, ctype = objstore.get_object(path)
+            return Response(content=data, media_type=(emp.get("photo_content_type") or ctype))
+        except Exception as e:
+            logger.error(f"photo fetch failed for {employee_id}: {e}")
+    # Legacy photos captured before object storage (preview / pre-deploy pods)
     photos_dir = Path("uploads/photos")
     for ext in ["jpg", "jpeg", "png", "webp"]:
         filepath = photos_dir / f"{employee_id}.{ext}"
@@ -1335,38 +1364,53 @@ async def upload_user_photo(file: UploadFile = File(...), current_user: dict = D
     """Upload photo for current user (works for all roles including those without employee records)"""
     if file.content_type not in ["image/jpeg", "image/png", "image/webp"]:
         raise HTTPException(status_code=400, detail="Only JPEG, PNG, WEBP images allowed")
-    
+
     contents = await file.read()
     if len(contents) > 2 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File size must be less than 2MB")
-    
+
     user_id = current_user.get("user_id")
-    photos_dir = Path("uploads/photos")
-    photos_dir.mkdir(parents=True, exist_ok=True)
-    ext = file.filename.split(".")[-1] if "." in file.filename else "jpg"
-    filename = f"user_{user_id}.{ext}"
-    filepath = photos_dir / filename
-    with open(filepath, "wb") as f:
-        f.write(contents)
-    
+    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "jpg"
+    storage_path = f"{objstore.APP_NAME}/photos/users/{user_id}.{ext}"
+    try:
+        objstore.put_object(storage_path, contents, file.content_type)
+    except Exception as e:
+        logger.error(f"user photo upload failed for {user_id}: {e}")
+        raise HTTPException(status_code=502, detail="Could not save the photo right now. Please try again.")
+
     photo_url = f"/api/users/{user_id}/photo"
-    await db.users.update_one({"user_id": user_id}, {"$set": {"profile_picture": photo_url}})
-    
-    # Also update employee record if exists
+    await db.users.update_one({"user_id": user_id},
+                              {"$set": {"profile_picture": photo_url,
+                                        "photo_storage_path": storage_path,
+                                        "photo_content_type": file.content_type}})
+
+    # Mirror onto the linked employee record so both photo routes resolve
     emp = await find_employee_by_email(current_user.get("email"))
     if emp:
-        emp_photo_url = f"/api/employees/{emp['employee_id']}/photo"
-        # Copy file for employee path too
-        emp_filepath = photos_dir / f"{emp['employee_id']}.{ext}"
-        with open(emp_filepath, "wb") as f:
-            f.write(contents)
-        await db.employees.update_one({"employee_id": emp["employee_id"]}, {"$set": {"profile_picture": emp_photo_url}})
-    
+        emp_path = f"{objstore.APP_NAME}/photos/employees/{emp['employee_id']}.{ext}"
+        try:
+            objstore.put_object(emp_path, contents, file.content_type)
+            await db.employees.update_one(
+                {"employee_id": emp["employee_id"]},
+                {"$set": {"profile_picture": f"/api/employees/{emp['employee_id']}/photo",
+                          "photo_storage_path": emp_path,
+                          "photo_content_type": file.content_type}})
+        except Exception as e:
+            logger.error(f"employee photo mirror failed for {emp['employee_id']}: {e}")
+
     return {"message": "Photo uploaded", "photo_url": photo_url}
 
 @router.get("/users/{user_id}/photo")
 async def get_user_photo(user_id: str):
     """Get user profile photo"""
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "photo_storage_path": 1, "photo_content_type": 1})
+    path = (user or {}).get("photo_storage_path")
+    if path:
+        try:
+            data, ctype = objstore.get_object(path)
+            return Response(content=data, media_type=(user.get("photo_content_type") or ctype))
+        except Exception as e:
+            logger.error(f"user photo fetch failed for {user_id}: {e}")
     photos_dir = Path("uploads/photos")
     for ext in ["jpg", "jpeg", "png", "webp"]:
         filepath = photos_dir / f"user_{user_id}.{ext}"
@@ -1401,19 +1445,6 @@ async def exit_employee(employee_id: str, exit_date: str, reason: str = "Resigna
     exit_record.pop("_id", None)
     await log_audit(current_user, "exit", "employee", employee_id, f"Processed exit for employee {employee_id}: {reason}")
     return exit_record
-
-@router.get("/employees/exits")
-async def get_exit_records(entity_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
-    """Get employee exit records"""
-    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
-        raise HTTPException(status_code=403, detail="Access denied")
-    query = {}
-    if entity_id:
-        query["entity_id"] = entity_id
-    elif current_user.get("entity_id") and current_user.get("role") != "super_admin":
-        query["entity_id"] = current_user["entity_id"]
-    exits = await db.employee_exits.find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
-    return exits
 
 @router.get("/employees/{employee_id}/relieving-letter")
 async def generate_relieving_letter(employee_id: str, current_user: dict = Depends(get_current_user)):

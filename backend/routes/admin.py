@@ -9,8 +9,11 @@ import re as _re
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
-from config import *
-from models import *
+from config import ALL_PERMISSIONS, DEFAULT_ROLES
+from models import (Attendance, Department, DepartmentCreate, Employee, Entity, EntityCreate,
+                    LeaveRequest, Role, RoleCreate, RoleUpdate, UserApproval, UserUpdate)
+from config import LEAVE_TYPES
+from pydantic import BaseModel, EmailStr
 from helpers.audit import log_audit
 from helpers.entity_tree import get_descendant_entity_ids
 

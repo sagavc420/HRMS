@@ -9,8 +9,8 @@ import logging
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
-from config import *
-from models import *
+from config import DOCUMENT_CATEGORIES
+from models import DocumentUpload, EmployeeDocument
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

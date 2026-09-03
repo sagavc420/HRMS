@@ -9,8 +9,8 @@ from database import db
 from auth import get_current_user, require_permission, check_permission
 from helpers.entity_tree import get_descendant_entity_ids, find_effective_geofence
 from helpers.audit import log_audit
-from config import *
-from models import *
+from models import (Attendance, AttendanceCreate, BiometricMarkAttendance, GeoCheckIn,
+                    GeoFenceConfig, GeoFenceConfigUpdate)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 

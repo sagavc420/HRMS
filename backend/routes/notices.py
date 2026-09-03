@@ -8,11 +8,39 @@ import logging
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
-from config import *
-from models import *
+from models import Notice, NoticeCreate
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+@router.get("/notices/unread-count")
+async def get_unread_notice_count(current_user: dict = Depends(get_current_user)):
+    """Get count of unread notices for current user"""
+    user_role = current_user.get("role")
+    user_entity = current_user.get("entity_id")
+    user_department = current_user.get("department")
+    user_id = current_user.get("user_id")
+    
+    employee = await db.employees.find_one({"email": current_user.get("email")}, {"_id": 0})
+    employee_id = employee.get("employee_id") if employee else None
+    
+    query = {"is_active": True, "read_by": {"$ne": user_id}}
+    
+    if user_role != "super_admin":
+        or_conditions = [{"target_type": "all"}]
+        if user_entity:
+            or_conditions.append({"target_entities": user_entity})
+        if user_department:
+            or_conditions.append({"target_departments": user_department})
+        if user_role:
+            or_conditions.append({"target_roles": user_role})
+        if employee_id:
+            or_conditions.append({"target_employees": employee_id})
+        query["$or"] = or_conditions
+    
+    count = await db.notices.count_documents(query)
+    return {"unread_count": count}
+
 
 # ==================== NOTICE/ANNOUNCEMENT ENDPOINTS ====================
 
@@ -226,33 +254,3 @@ async def delete_notice(notice_id: str, current_user: dict = Depends(get_current
         {"$set": {"is_active": False, "updated_at": datetime.now(timezone.utc).isoformat()}}
     )
     return {"message": "Notice deleted successfully"}
-
-@router.get("/notices/unread-count")
-async def get_unread_notice_count(current_user: dict = Depends(get_current_user)):
-    """Get count of unread notices for current user"""
-    user_role = current_user.get("role")
-    user_entity = current_user.get("entity_id")
-    user_department = current_user.get("department")
-    user_id = current_user.get("user_id")
-    
-    employee = await db.employees.find_one({"email": current_user.get("email")}, {"_id": 0})
-    employee_id = employee.get("employee_id") if employee else None
-    
-    query = {"is_active": True, "read_by": {"$ne": user_id}}
-    
-    if user_role != "super_admin":
-        or_conditions = [{"target_type": "all"}]
-        if user_entity:
-            or_conditions.append({"target_entities": user_entity})
-        if user_department:
-            or_conditions.append({"target_departments": user_department})
-        if user_role:
-            or_conditions.append({"target_roles": user_role})
-        if employee_id:
-            or_conditions.append({"target_employees": employee_id})
-        query["$or"] = or_conditions
-    
-    count = await db.notices.count_documents(query)
-    return {"unread_count": count}
-
-

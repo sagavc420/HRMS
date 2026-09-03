@@ -13,8 +13,11 @@ from helpers.pdf import generate_salary_slip_pdf
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
-from config import *
-from models import *
+from models import PayrollCreate, PayrollRecord
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from helpers.audit import log_audit
 
 logger = logging.getLogger(__name__)

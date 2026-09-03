@@ -1060,3 +1060,41 @@ principal sees both test leaves incl. the drifted-entity row; HR approve → `pe
 principal appears in `my-approvals` and gives final approval → `approved` (history: hr, principal).
 Regression: with no active principal, HR approve → `approved` directly. Test data cleaned up.
 NOTE: leaves already closed by HR before this fix stay `approved` — only new ones route upward.
+
+### Iteration 87 (Sep 3, 2026) — Principal/Director: only Approve or Reject
+Requirement: HR already verifies everything, so the final authority must get exactly two
+choices for EVERY leave type — no eligibility panel, no partial-pay split, no comp-off
+validity/special-provision prompt.
+- **Backend (`process_leave_action`)**: when the actor is `principal`/`dean`/`director`,
+  `paid_days` and `special_provision` are forced off (always full-day approval), and a
+  compensatory-off approval consumes credits with `allow_expired=True` — a lapsed comp-off is
+  granted as-is and deducted from that leave type. Rejection now REQUIRES a reason (400 otherwise).
+- **Rejection fan-out**: the staff member gets a bell notification with the reason + "you may apply
+  again", and every active HR/admin of that entity gets one too, so HR can re-apply on their behalf.
+  (Rejected rows never block a fresh application — the overlap guard ignores `rejected`.)
+- **Frontend (`Leaves.js`)**: `isFinalAuthority` renders a minimal approve dialog (summary +
+  Approve/Cancel only). New reject dialog (`reject-remark-input`, `confirm-reject-btn`) collects the
+  reason — mandatory for the final authority, optional for HOD/HR. Toast wording fixed ("rejected").
+- **Testing (live API + UI, preview)**: principal approving a LAPSED comp-off → 200 and the expired
+  credit consumed 1.0 day (partial `paid_days` ignored); reject with empty reason → 400; with reason
+  → 200, reason stored, 1 staff + 2 HR notifications; HR re-apply for the same date → 200.
+  UI verified: approve dialog shows only Approve/Cancel (no balance panel, no partial option, no
+  comp-off panel); reject dialog blocks an empty reason. Test data cleaned up.
+
+### Iteration 87b (Sep 3, 2026) — Deployment hardening (pre-completion lint blockers)
+- **Profile photos moved to Emergent object storage** (`backend/helpers/objstore.py`).
+  `POST /api/employees/{id}/photo` and `POST /api/users/me/photo` now upload to
+  `sgi-hrms/photos/...` and store `photo_storage_path` + `photo_content_type` on the record;
+  the GET routes stream from object storage with a legacy pod-disk fallback for older files.
+  Pod-local writes are gone — photos survive a redeploy now (they did NOT before).
+  `EMERGENT_LLM_KEY` added to `backend/.env` (used to mint the storage key).
+- **Star imports removed** from all 16 route modules (`from config import *` / `from models import *`
+  replaced with explicit imports). This surfaced a REAL latent bug: `routes/payroll.py` used
+  `SimpleDocTemplate / A4 / colors / Paragraph / Table / TableStyle / getSampleStyleSheet` without
+  importing them — the two salary-slip PDF builders would have raised NameError. Now imported.
+- **Route shadowing fixed**: `GET /api/employees/exits` and `GET /api/notices/unread-count` were
+  defined AFTER `/{employee_id}` / `/{notice_id}` and were being swallowed by them. Both literal
+  routes are now registered first.
+- **Smoke tested**: 16 endpoints across employees / leaves / payroll / attendance / notices /
+  documents / performance / reports / recruitment / data-integrity / dashboard all 200, plus a
+  photo upload → download round-trip through object storage (200, image/png).

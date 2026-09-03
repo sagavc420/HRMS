@@ -13,8 +13,9 @@ from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
 from routes.notifications import push_notification
-from config import *
-from models import *
+from config import DEFAULT_LEAVE_APPROVAL_HIERARCHY
+from models import (ApprovalHierarchy, ApprovalHierarchyCreate, ApprovalHierarchyUpdate,
+                    ApprovalLevel, LeaveApprovalAction, LeaveRequest, LeaveRequestCreate)
 from helpers.audit import log_audit
 from helpers import comp_off
 
@@ -888,6 +889,18 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
     current_level = leave.get("current_approval_level", "L1")
     entity_id = leave.get("entity_id")
 
+    # The Principal / Director is the final authority: HR has already done the
+    # verification, so they get exactly two choices — Approve or Reject. No
+    # eligibility prompts, no partial-pay split, and no comp-off validity block.
+    # A rejection MUST carry a reason (staff + HR use it to re-apply correctly).
+    is_final_authority = user_role in TOP_APPROVER_ROLES
+    if is_final_authority:
+        action.paid_days = None
+        action.special_provision = False
+        if action.action == "reject" and not (action.comment or "").strip():
+            raise HTTPException(status_code=400,
+                                detail="Please specify the reason for rejection.")
+
     # Special provision (grant a lapsed comp-off as it is) — validate up front,
     # before any state change, and independently of the approval level.
     if action.special_provision:
@@ -1023,17 +1036,23 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
                         ntype="comp_off", employee_id=leave["employee_id"],
                         sender_name=current_user.get("name") or "HR")
                 else:
-                    available = comp_off.summarise(
-                        await comp_off.credits_of(leave["employee_id"]))["available"] \
-                        if comp_off.is_comp_off(leave["leave_type"]) else None
-                    if available is not None and available + 0.001 < paid_days:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Only {available} live comp-off day(s) available against {paid_days} requested. "
-                                   f"Approve fewer days, or use the special provision if the validity has lapsed "
-                                   f"(HR / Super Admin).")
-                    await adjust_leave_balance(leave["employee_id"], leave["leave_type"], paid_days,
-                                               f"approval {leave_id}", leave_id=leave_id)
+                    if is_final_authority and comp_off.is_comp_off(leave["leave_type"]):
+                        # Final authority approves as-is; lapsed credits are consumed
+                        # without asking anything extra (HR already verified the case).
+                        await comp_off.consume(leave["employee_id"], leave["leave_type"],
+                                               paid_days, leave_id, allow_expired=True)
+                    else:
+                        available = comp_off.summarise(
+                            await comp_off.credits_of(leave["employee_id"]))["available"] \
+                            if comp_off.is_comp_off(leave["leave_type"]) else None
+                        if available is not None and available + 0.001 < paid_days:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Only {available} live comp-off day(s) available against {paid_days} requested. "
+                                       f"Approve fewer days, or use the special provision if the validity has lapsed "
+                                       f"(HR / Super Admin).")
+                        await adjust_leave_balance(leave["employee_id"], leave["leave_type"], paid_days,
+                                                   f"approval {leave_id}", leave_id=leave_id)
     else:
         update_data = {
             "status": "rejected",
@@ -1113,16 +1132,32 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
                 ntype="leave", employee_id=leave["employee_id"],
                 sender_name=current_user.get("name") or "HR")
         elif action.action != "approve":
+            reason = (action.comment or "").strip()
             await push_notification(
                 title="❌ Leave Rejected",
-                message=(f"Your {leave['leave_type']} ({leave['start_date']} to {leave['end_date']}) was rejected by {current_user.get('name')}. {action.comment or ''}").strip(),
+                message=(f"Your {leave['leave_type']} ({leave['start_date']} to {leave['end_date']}) was rejected by "
+                         f"{current_user.get('name')}. Reason: {reason or 'not specified'}. "
+                         f"You may correct the details and apply again.").strip(),
                 ntype="leave", employee_id=leave["employee_id"],
                 sender_name=current_user.get("name") or "HR")
+            # HR must also see a rejection so they can re-apply on the staff's behalf
+            hr_users = await db.users.find(
+                {"role": {"$in": ["hr", "admin"]}, "entity_id": leave.get("entity_id"), "is_active": {"$ne": False}},
+                {"_id": 0, "user_id": 1}).to_list(20)
+            for hr_u in hr_users:
+                await push_notification(
+                    title="❌ Leave rejected — re-apply if needed",
+                    message=(f"{leave.get('employee_name') or leave['employee_id']}'s {leave['leave_type']} "
+                             f"({leave['start_date']} to {leave['end_date']}) was rejected by {current_user.get('name')}. "
+                             f"Reason: {reason or 'not specified'}."),
+                    ntype="leave", user_id=hr_u["user_id"],
+                    sender_name=current_user.get("name") or "Principal")
     except Exception as e:
         logger.error(f"In-app notification failed: {e}")
 
     await log_audit(current_user, f"leave_{action.action}", "leave", leave_id, f"Leave {action.action}d at {current_level} for employee {leave['employee_id']}")
-    return {"message": f"Leave {action.action}d at {current_level} level"}
+    verb = "approved" if action.action == "approve" else "rejected"
+    return {"message": f"Leave {verb} at {current_level} level"}
 
 @router.put("/leaves/{leave_id}/approve")
 async def approve_leave(leave_id: str, current_user: dict = Depends(get_current_user)):

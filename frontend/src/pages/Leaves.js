@@ -161,8 +161,17 @@ export default function Leaves() {
   const [specialRemark, setSpecialRemark] = useState('');
   const [compOffCredits, setCompOffCredits] = useState(null);
   const [signoffs, setSignoffs] = useState([]);
+  const [rejectDialog, setRejectDialog] = useState(null);
+  const [rejectRemark, setRejectRemark] = useState('');
+  // Principal / Director are the final authority — HR has already verified
+  // everything, so they only get Approve or Reject (with a reason).
+  const isFinalAuthority = ['principal', 'dean', 'director'].includes(user?.role);
 
   const openApprove = (leave) => {
+    if (isFinalAuthority) {
+      setApproveDialog(leave);
+      return;
+    }
     const isComp = /compensatory|comp[- ]?off/i.test(leave.leave_type || '');
     // HR / final approvers confirm eligibility & can split paid / without-pay days.
     // Comp-off always opens the dialog so even a HOD sees a lapsed-validity warning.
@@ -188,6 +197,11 @@ export default function Leaves() {
   };
 
   const confirmApprove = async () => {
+    if (isFinalAuthority) {
+      await handleApprovalAction(approveDialog.leave_id, 'approve');
+      setApproveDialog(null);
+      return;
+    }
     const total = Number(approveDialog?.days) || 0;
     let paid = null;
     if (approveMode === 'partial') {
@@ -201,6 +215,21 @@ export default function Leaves() {
     await handleApprovalAction(approveDialog.leave_id, 'approve', paid,
       specialProvision ? { special_provision: true, special_remark: specialRemark.trim() } : null);
     setApproveDialog(null);
+  };
+
+  const openReject = (leave) => {
+    setRejectRemark('');
+    setRejectDialog(leave);
+  };
+
+  const confirmReject = async () => {
+    if (isFinalAuthority && !rejectRemark.trim()) {
+      toast.error('Please write the reason for rejection');
+      return;
+    }
+    await handleApprovalAction(rejectDialog.leave_id, 'reject', null,
+      { comment: rejectRemark.trim() || 'Rejected by approver' });
+    setRejectDialog(null);
   };
 
   const fetchSignoffs = async () => {
@@ -987,7 +1016,7 @@ export default function Leaves() {
                           <Button
                             variant="outline"
                             className="border-red-500 text-red-600 hover:bg-red-50"
-                            onClick={() => handleApprovalAction(leave.leave_id, 'reject')}
+                            onClick={() => openReject(leave)}
                             data-testid={`reject-${leave.leave_id}`}
                           >
                             <XCircle className="w-4 h-4 mr-2" />
@@ -1202,7 +1231,7 @@ export default function Leaves() {
                                       size="sm"
                                       variant="outline"
                                       className="text-red-600 hover:bg-red-50"
-                                      onClick={() => handleApprovalAction(leave.leave_id, 'reject')}
+                                      onClick={() => openReject(leave)}
                                       data-testid={`reject-leave-${leave.leave_id}`}
                                     >
                                       <XCircle className="w-4 h-4" />
@@ -1489,9 +1518,20 @@ export default function Leaves() {
             <DialogTitle>Approve Leave — {approveDialog?.employee_name}</DialogTitle>
             <DialogDescription>
               {approveDialog?.leave_type} · {approveDialog?.start_date} to {approveDialog?.end_date} · <strong>{approveDialog?.days} day(s)</strong>.
-              Check eligibility before approving. You can approve all days, or pay only some days and mark the rest without pay (as per organisation policy).
+              {isFinalAuthority
+                ? ' HR has already verified this request. Approving will deduct the days from the respective leave balance.'
+                : ' Check eligibility before approving. You can approve all days, or pay only some days and mark the rest without pay (as per organisation policy).'}
             </DialogDescription>
           </DialogHeader>
+          {isFinalAuthority ? (
+            <div className="flex justify-end gap-3 pt-2" data-testid="final-approve-actions">
+              <Button variant="outline" onClick={() => setApproveDialog(null)}>Cancel</Button>
+              <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={confirmApprove} data-testid="confirm-approve-btn">
+                Approve
+              </Button>
+            </div>
+          ) : (
+          <>
           {/* Leave balance panel so approvers see sufficiency at a glance */}
           <div className="rounded-md border bg-slate-50 p-3" data-testid="approve-balance-panel">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">Employee Leave Balances</p>
@@ -1595,6 +1635,33 @@ export default function Leaves() {
                 Confirm Approval
               </Button>
             </div>
+          </div>
+          </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Reject with a reason — mandatory for the Principal / Director */}
+      <Dialog open={!!rejectDialog} onOpenChange={() => setRejectDialog(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reject Leave — {rejectDialog?.employee_name}</DialogTitle>
+            <DialogDescription>
+              {rejectDialog?.leave_type} · {rejectDialog?.start_date} to {rejectDialog?.end_date} · <strong>{rejectDialog?.days} day(s)</strong>.
+              The staff member and HR will both see this reason and can apply again.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label className="text-xs">Reason for rejection {isFinalAuthority && <span className="text-red-600">*</span>}</Label>
+            <Textarea value={rejectRemark} onChange={(e) => setRejectRemark(e.target.value)} rows={3}
+              placeholder="e.g. dates clash with exam duty — re-apply for a different date"
+              data-testid="reject-remark-input" />
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="outline" onClick={() => setRejectDialog(null)}>Cancel</Button>
+            <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={confirmReject} data-testid="confirm-reject-btn">
+              Reject
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
