@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Textarea } from '../ui/textarea';
 import {
-  FileText, Printer, Loader2, ClipboardCheck, Stamp, Eye, Trash2, CalendarDays, Undo2, Search,
+  FileText, Printer, Loader2, ClipboardCheck, Stamp, Eye, Trash2, CalendarDays, Undo2, Search, Lock, Unlock,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API } from '../../lib/apiBase';
@@ -80,6 +80,19 @@ export default function FacultyAppraisalTab({ entityId }) {
   const [dirDlg, setDirDlg] = useState({ open: false, form: null });
   const [absDlg, setAbsDlg] = useState({ open: false, form: null });
   const [ret, setRet] = useState({ open: false, form: null, note: '' });
+  const [unlock, setUnlock] = useState({ open: false, form: null, reason: '' });
+
+  const doUnlock = async () => {
+    if (!unlock.reason.trim()) { toast.error('Please state why you are unlocking this evaluation'); return; }
+    const res = await fetch(`${API}/api/faculty-appraisal/forms/${unlock.form.form_id}/unlock-evaluation`, {
+      method: 'PUT', headers: h(), credentials: 'include', body: JSON.stringify({ reason: unlock.reason.trim() }),
+    });
+    const d = await safeJson(res);
+    if (!res.ok) { toast.error(d.detail || 'Failed to unlock'); return; }
+    toast.success('Evaluation unlocked — the HOD can revise Part II');
+    setUnlock({ open: false, form: null, reason: '' });
+    fetchAll();
+  };
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -221,6 +234,16 @@ export default function FacultyAppraisalTab({ entityId }) {
                         <td className="p-3 text-slate-600 dark:text-slate-300">{f.academic_year}</td>
                         <td className="p-3">
                           <span className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium ${st.cls}`}>{st.label}</span>
+                          {f.evaluation_locked && (
+                            <span className="ml-2 inline-flex items-center gap-1 text-[10px] font-medium text-slate-500" data-testid={`fa-locked-${f.form_id}`}>
+                              <Lock className="w-3 h-3" /> Locked
+                            </span>
+                          )}
+                          {(f.unlock_history || []).length > 0 && !f.evaluation_locked && (
+                            <span className="ml-2 text-[10px] text-amber-600" data-testid={`fa-unlocked-${f.form_id}`}>
+                              Reopened by {f.unlock_history[f.unlock_history.length - 1].by}
+                            </span>
+                          )}
                         </td>
                         <td className="p-3">
                           {ev.total_points ? (
@@ -268,8 +291,16 @@ export default function FacultyAppraisalTab({ entityId }) {
                                 Absence
                               </Button>
                             )}
-                            {(isHOD || isDirector || isHR) && ['submitted', 'hod_evaluated'].includes(f.status) && (
-                              <Button size="sm" variant="ghost" onClick={() => setRet({ open: true, form: f, note: '' })} data-testid={`btn-return-${f.form_id}`}>
+                            {isDirector && f.evaluation_locked && f.status !== 'approved' && (
+                              <Button size="sm" variant="outline" className="border-amber-300 text-amber-700"
+                                onClick={() => setUnlock({ open: true, form: f, reason: '' })} data-testid={`btn-unlock-${f.form_id}`}>
+                                <Unlock className="w-3.5 h-3.5 mr-1" /> Unlock
+                              </Button>
+                            )}
+                            {(isHOD || isDirector || isHR) && ['submitted', 'hod_evaluated'].includes(f.status)
+                              && (!f.evaluation_locked || isDirector) && (
+                              <Button size="sm" variant="ghost" title="Return to staff for correction"
+                                onClick={() => setRet({ open: true, form: f, note: '' })} data-testid={`btn-return-${f.form_id}`}>
                                 <Undo2 className="w-3.5 h-3.5" />
                               </Button>
                             )}
@@ -303,6 +334,26 @@ export default function FacultyAppraisalTab({ entityId }) {
         onClose={() => setDirDlg({ open: false, form: null })} onDone={fetchAll} />
       <AbsenceDialog form={absDlg.form} open={absDlg.open}
         onClose={() => setAbsDlg({ open: false, form: null })} onDone={fetchAll} />
+
+      <Dialog open={unlock.open} onOpenChange={o => !o && setUnlock({ open: false, form: null, reason: '' })}>
+        <DialogContent className="max-w-md" data-testid="unlock-dialog">
+          <DialogHeader>
+            <DialogTitle>Unlock Part II evaluation</DialogTitle>
+            <DialogDescription>
+              {unlock.form?.employee_name}'s evaluation was locked when the HOD submitted it
+              {unlock.form?.evaluation_locked_by ? ` (${unlock.form.evaluation_locked_by})` : ''}.
+              Unlocking lets the HOD score it again. Your name and reason are recorded on the form.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea rows={3} placeholder="Reason for unlocking (e.g. wrong result percentage entered)"
+            value={unlock.reason} onChange={e => setUnlock(u => ({ ...u, reason: e.target.value }))}
+            data-testid="unlock-reason-input" />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setUnlock({ open: false, form: null, reason: '' })}>Cancel</Button>
+            <Button onClick={doUnlock} data-testid="unlock-confirm">Unlock Evaluation</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={ret.open} onOpenChange={o => !o && setRet({ open: false, form: null, note: '' })}>
         <DialogContent className="max-w-md" data-testid="return-dialog">

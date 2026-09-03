@@ -537,6 +537,12 @@ async def fa_evaluate(form_id: str, request: Request, current_user: dict = Depen
                 raise HTTPException(status_code=403, detail="You cannot evaluate your own appraisal")
     if form.get("status") not in ("submitted", "hod_evaluated"):
         raise HTTPException(status_code=400, detail="Staff has not submitted this form yet")
+    # Once the HOD confirms Part II the scores are locked. Re-scoring needs the
+    # Principal / Super Admin to unlock the form first.
+    if form.get("evaluation_locked"):
+        raise HTTPException(
+            status_code=403,
+            detail="This evaluation is locked after submission. The Principal / Super Admin must unlock it before the scores can be changed.")
 
     body = await request.json()
     incoming = {p.get("key"): p for p in (body.get("params") or [])}
@@ -576,9 +582,39 @@ async def fa_evaluate(form_id: str, request: Request, current_user: dict = Depen
         "evaluated_at": _now(),
     }
     await db.fa_forms.update_one({"form_id": form_id}, {"$set": {
-        "evaluation": evaluation, "status": "hod_evaluated", "updated_at": _now()}})
-    return {"message": "Evaluation saved and forwarded to Director",
-            "total_points": total, "eligible": evaluation["eligible"]}
+        "evaluation": evaluation, "status": "hod_evaluated",
+        "evaluation_locked": True,
+        "evaluation_locked_at": _now(),
+        "evaluation_locked_by": current_user.get("name", ""),
+        "updated_at": _now()}})
+    return {"message": "Evaluation submitted, locked and forwarded to Director",
+            "total_points": total, "eligible": evaluation["eligible"], "locked": True}
+
+
+@router.put("/faculty-appraisal/forms/{form_id}/unlock-evaluation")
+async def fa_unlock_evaluation(form_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """Principal / Director / Super Admin consent to reopen a locked Part II evaluation."""
+    if not _is_director(current_user):
+        raise HTTPException(status_code=403,
+                            detail="Only the Principal / Director / Super Admin can unlock a submitted evaluation")
+    form = await db.fa_forms.find_one({"form_id": form_id}, {"_id": 0})
+    if not form:
+        raise HTTPException(status_code=404, detail="Appraisal form not found")
+    if not form.get("evaluation_locked"):
+        raise HTTPException(status_code=400, detail="This evaluation is not locked")
+    if form.get("status") == "approved":
+        raise HTTPException(status_code=400, detail="A finalised appraisal cannot be unlocked")
+    body = await request.json()
+    reason = (body.get("reason") or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Please state why this evaluation is being unlocked")
+    entry = {"reason": reason, "by": current_user.get("name", ""), "role": current_user.get("role"),
+             "at": _now(), "previous_total": (form.get("evaluation") or {}).get("total_points")}
+    await db.fa_forms.update_one({"form_id": form_id}, {
+        "$set": {"evaluation_locked": False, "status": "submitted", "updated_at": _now()},
+        "$push": {"unlock_history": entry},
+    })
+    return {"message": "Evaluation unlocked — the HOD can now revise Part II"}
 
 
 @router.put("/faculty-appraisal/forms/{form_id}/director-approve")
@@ -627,9 +663,15 @@ async def fa_return_form(form_id: str, request: Request, current_user: dict = De
         raise HTTPException(status_code=404, detail="Appraisal form not found")
     if form.get("status") == "approved":
         raise HTTPException(status_code=400, detail="An approved appraisal cannot be returned")
+    # A locked Part II cannot be reverted by the HOD / HR on their own.
+    if form.get("evaluation_locked") and not _is_director(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="This appraisal is locked after the HOD evaluation. Ask the Principal / Super Admin to unlock it first.")
     body = await request.json()
     await db.fa_forms.update_one({"form_id": form_id}, {"$set": {
         "status": "returned",
+        "evaluation_locked": False,
         "return_note": body.get("note", ""),
         "returned_by": current_user.get("name", ""),
         "updated_at": _now(),

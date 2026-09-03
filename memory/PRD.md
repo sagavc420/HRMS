@@ -1098,3 +1098,23 @@ validity/special-provision prompt.
 - **Smoke tested**: 16 endpoints across employees / leaves / payroll / attendance / notices /
   documents / performance / reports / recruitment / data-integrity / dashboard all 200, plus a
   photo upload → download round-trip through object storage (200, image/png).
+
+### Iteration 88 (Sep 3, 2026) — HOD appraisal evaluation locks on submit
+Requirement: once the HOD submits the Part II evaluation it must be locked and cannot be
+changed or reverted without the Principal's / Super Admin's consent.
+- `PUT /faculty-appraisal/forms/{id}/evaluate` now stamps `evaluation_locked / _at / _by` and
+  refuses any re-scoring while locked (403 with the unlock instruction). Previously a HOD could
+  re-score a form in `hod_evaluated` state freely.
+- `PUT /faculty-appraisal/forms/{id}/return` (revert to staff) is blocked for HOD/HR while the
+  form is locked; the Principal/Director/Super Admin can still return it (which clears the lock).
+- NEW `PUT /faculty-appraisal/forms/{id}/unlock-evaluation` — Principal / Director / Super Admin
+  only, requires a written reason, sets status back to `submitted`, clears the lock and appends to
+  `unlock_history` (reason, who, role, timestamp, previous total) for audit.
+- Frontend `FacultyAppraisalTab.js`: "Locked" chip in the Stage column, "Reopened by X" chip after
+  an unlock, Unlock button (`btn-unlock-{form_id}`) + reason dialog (`unlock-dialog`,
+  `unlock-reason-input`, `unlock-confirm`) for the Principal, and the Return button is hidden from
+  HOD/HR on locked forms. `EvaluationDialog.js` shows a locked banner (`eval-locked-note`).
+- **Testing (live API + UI)**: HOD submit → 200 + locked; HOD re-score → 403; HOD return → 403;
+  HOD unlock → 403; Principal unlock without reason → 400; with reason → 200 (status back to
+  submitted, unlock_history=1); HOD re-scores → 200 and locks again; Principal return → 200 and
+  lock cleared. UI: locked chip + Unlock button visible to the Principal, empty reason blocked.
