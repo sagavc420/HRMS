@@ -23,6 +23,7 @@ import { Loader2, Download, FileText, Calendar, Clock, AlertTriangle, Users } fr
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
+import { fullName } from '../lib/fullName';
 
 const headers = () => {
   const t = localStorage.getItem('hrms-token');
@@ -195,7 +196,7 @@ export function ComprehensiveAttendanceReport({ entityId, currentUser }) {
                     <SelectItem value="all">All employees</SelectItem>
                     {employees.map(e => (
                       <SelectItem key={e.employee_id} value={e.employee_id}>
-                        {e.first_name} {e.last_name} ({e.employee_id})
+                        {fullName(e)} ({e.employee_id})
                       </SelectItem>
                     ))}
                   </SelectContent>

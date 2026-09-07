@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -32,6 +32,7 @@ import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
 import { PayrollReviewSheet } from '../components/PayrollReviewSheet';
 import { PayrollVisibility } from '../components/PayrollVisibility';
+import { fullName } from '../lib/fullName';
 const formatCurrency = (amount) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount || 0);
 
@@ -62,6 +63,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [bulkChecked, setBulkChecked] = useState({});
   const [stmtOpen, setStmtOpen] = useState(false);
   const [stmtCategory, setStmtCategory] = useState('all');
+  const [stmtDept, setStmtDept] = useState('all');
   const [stmtChecked, setStmtChecked] = useState({});
   const [applyOpen, setApplyOpen] = useState(false);
   const [applyChecked, setApplyChecked] = useState({});
@@ -74,6 +76,15 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     cat === 'all' || (e.category || '').trim().toLowerCase() === cat.toLowerCase()
   ), [employees]);
 
+  // Departments present in the loaded staff list (for the statement download filter)
+  const departmentOptions = useMemo(() => Array.from(
+    new Set(employees.map(e => (e.department || '').trim()).filter(Boolean))
+  ).sort(), [employees]);
+
+  const filterStatementList = useCallback((cat, dept) => filterByCategory(cat).filter(e =>
+    dept === 'all' || (e.department || '').trim().toLowerCase() === dept.toLowerCase()
+  ), [filterByCategory]);
+
   // Default: select all matching employees whenever the dialogs open or category changes
   useEffect(() => {
     if (isBulkDialogOpen) {
@@ -85,10 +96,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   useEffect(() => {
     if (stmtOpen) {
       const m = {};
-      filterByCategory(stmtCategory).forEach(e => { m[e.employee_id] = true; });
+      filterStatementList(stmtCategory, stmtDept).forEach(e => { m[e.employee_id] = true; });
       setStmtChecked(m);
     }
-  }, [stmtOpen, stmtCategory, filterByCategory]);
+  }, [stmtOpen, stmtCategory, stmtDept, filterStatementList]);
   useEffect(() => {
     if (applyOpen) {
       const m = {};
@@ -245,7 +256,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     } catch { toast.error('Export failed'); }
   };
 
-  const handleSalaryStatementDownload = async (category, employeeIds) => {
+  const handleSalaryStatementDownload = async (category, employeeIds, dept) => {
     if (!selectedEntity?.entity_id) {
       toast.error('Please pick a specific institute (not the trust root) before downloading the statement.');
       return;
@@ -257,6 +268,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     try {
       const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter });
       if (category) params.append('category', category);
+      if (dept && dept !== 'all') params.append('departments', dept);
       if (employeeIds && employeeIds.length > 0) params.append('employee_ids', employeeIds.join(','));
       const res = await fetch(`${API_URL}/api/payroll/statement/download?${params}`, { headers: getHeaders(), credentials: 'include' });
       if (!res.ok) {
@@ -268,7 +280,8 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       const a = document.createElement('a');
       a.href = url;
       const catLabel = (category || 'ALL').replace(/\s+/g, '_');
-      a.download = `salary_statement_${catLabel}_${monthFilter}.xlsx`;
+      const deptLabel = dept && dept !== 'all' ? `_${dept.replace(/\s+/g, '_')}` : '';
+      a.download = `salary_statement_${catLabel}${deptLabel}_${monthFilter}.xlsx`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
       toast.success(`Downloaded ${category || 'full'} salary statement`);
     } catch (e) {
@@ -291,7 +304,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
 
   const getEmployeeName = (empId) => {
     const emp = employees.find(e => e.employee_id === empId);
-    return emp ? `${emp.first_name} ${emp.last_name}` : empId;
+    return emp ? fullName(emp) : empId;
   };
 
   const filtered = payrollRecords.filter(pay => {
@@ -352,7 +365,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                         <Label>Employee</Label>
                         <Select value={formData.employee_id} onValueChange={v => setFormData({...formData, employee_id: v})}>
                           <SelectTrigger data-testid="select-employee"><SelectValue placeholder="Select employee" /></SelectTrigger>
-                          <SelectContent>{employees.map(emp => (<SelectItem key={emp.employee_id} value={emp.employee_id}>{emp.first_name} {emp.last_name} - {formatCurrency(emp.basic_salary)}</SelectItem>))}</SelectContent>
+                          <SelectContent>{employees.map(emp => (<SelectItem key={emp.employee_id} value={emp.employee_id}>{fullName(emp)} - {formatCurrency(emp.basic_salary)}</SelectItem>))}</SelectContent>
                         </Select>
                       </div>
                       <div className="space-y-2">
@@ -411,7 +424,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                                   <input type="checkbox" checked={!!bulkChecked[emp.employee_id]}
                                     onChange={(e) => setBulkChecked({ ...bulkChecked, [emp.employee_id]: e.target.checked })}
                                     data-testid={`bulk-emp-${emp.employee_id}`} />
-                                  <span className="flex-1">{emp.first_name} {emp.last_name}</span>
+                                  <span className="flex-1">{fullName(emp)}</span>
                                   <span className="text-xs text-slate-400">{emp.category || '—'}</span>
                                 </label>
                               ))}
@@ -883,8 +896,18 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 </SelectContent>
               </Select>
             </div>
+            <div className="space-y-1.5">
+              <Label>Department</Label>
+              <Select value={stmtDept} onValueChange={setStmtDept}>
+                <SelectTrigger data-testid="stmt-department-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Departments</SelectItem>
+                  {departmentOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
             {(() => {
-              const list = filterByCategory(stmtCategory);
+              const list = filterStatementList(stmtCategory, stmtDept);
               const selCount = list.filter(e => stmtChecked[e.employee_id]).length;
               const allSel = list.length > 0 && selCount === list.length;
               return (
@@ -905,8 +928,8 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                         <input type="checkbox" checked={!!stmtChecked[emp.employee_id]}
                           onChange={(e) => setStmtChecked({ ...stmtChecked, [emp.employee_id]: e.target.checked })}
                           data-testid={`stmt-emp-${emp.employee_id}`} />
-                        <span className="flex-1">{emp.first_name} {emp.last_name}</span>
-                        <span className="text-xs text-slate-400">{emp.category || '—'}</span>
+                        <span className="flex-1">{fullName(emp)}</span>
+                        <span className="text-xs text-slate-400">{emp.department || '—'} · {emp.category || '—'}</span>
                       </label>
                     ))}
                     {list.length === 0 && <p className="text-xs text-slate-500 text-center py-2">No employees in this category</p>}
@@ -918,10 +941,13 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               <Button variant="outline" onClick={() => setStmtOpen(false)}>Cancel</Button>
               <Button className="btn-primary" data-testid="stmt-download-btn"
                 onClick={async () => {
-                  const list = filterByCategory(stmtCategory);
+                  const list = filterStatementList(stmtCategory, stmtDept);
                   const ids = list.filter(e => stmtChecked[e.employee_id]).map(e => e.employee_id);
                   if (ids.length === 0) { toast.error('Select at least one employee'); return; }
-                  await handleSalaryStatementDownload(stmtCategory === 'all' ? null : stmtCategory, ids.length === list.length ? null : ids);
+                  await handleSalaryStatementDownload(
+                    stmtCategory === 'all' ? null : stmtCategory,
+                    ids.length === list.length ? null : ids,
+                    stmtDept);
                   setStmtOpen(false);
                 }}>
                 <Download className="w-4 h-4 mr-1.5" />Download
@@ -988,7 +1014,7 @@ function SalaryHistoryTab({ myEmployeeId, employees, isEmployee }) {
             <Label className="whitespace-nowrap">Employee</Label>
             <Select value={selectedEmpId} onValueChange={v => { setSelectedEmpId(v); fetchHistory(v); }}>
               <SelectTrigger className="max-w-xs" data-testid="history-employee-select"><SelectValue placeholder="Select employee" /></SelectTrigger>
-              <SelectContent>{employees.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{e.first_name} {e.last_name}</SelectItem>)}</SelectContent>
+              <SelectContent>{employees.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{fullName(e)}</SelectItem>)}</SelectContent>
             </Select>
           </div>
         </CardContent></Card>
@@ -1117,7 +1143,7 @@ function Form16Tab({ myEmployeeId, employees, isEmployee }) {
                 <Label>Employee</Label>
                 <Select value={selectedEmpId} onValueChange={setSelectedEmpId}>
                   <SelectTrigger data-testid="form16-employee-select"><SelectValue placeholder="Select employee" /></SelectTrigger>
-                  <SelectContent>{employees.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{e.first_name} {e.last_name}</SelectItem>)}</SelectContent>
+                  <SelectContent>{employees.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{fullName(e)}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
             )}
@@ -1212,7 +1238,7 @@ function PFESITab({ myEmployeeId, employees, isEmployee }) {
                 <Label>Employee</Label>
                 <Select value={selectedEmpId} onValueChange={setSelectedEmpId}>
                   <SelectTrigger data-testid="pfesi-employee-select"><SelectValue placeholder="Select employee" /></SelectTrigger>
-                  <SelectContent>{employees.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{e.first_name} {e.last_name}</SelectItem>)}</SelectContent>
+                  <SelectContent>{employees.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{fullName(e)}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
             )}

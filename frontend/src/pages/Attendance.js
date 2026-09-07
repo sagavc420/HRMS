@@ -39,6 +39,7 @@ import { ComprehensiveAttendanceReport } from '../components/ComprehensiveAttend
 import { MonthlyAttendanceApproval } from '../components/MonthlyAttendanceApproval';
 import { AttendancePendingApprovals } from '../components/AttendancePendingApprovals';
 import { MonthlyAttendanceReport } from '../components/MonthlyAttendanceReport';
+import { MonthlyStatusReport } from '../components/MonthlyStatusReport';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 /* ====================================================================
@@ -1866,6 +1867,13 @@ export default function Attendance() {
             <span className="hidden sm:inline">Monthly Report</span>
             <span className="sm:hidden">Monthly</span>
           </TabsTrigger>
+          {isHODOrAbove && (
+            <TabsTrigger value="status-report" data-testid="tab-status-report" className="flex items-center gap-1.5">
+              <Timer className="w-4 h-4" />
+              <span className="hidden sm:inline">Status Report</span>
+              <span className="sm:hidden">Status</span>
+            </TabsTrigger>
+          )}
           {isHR && (
             <>
               <TabsTrigger value="pending-approvals" data-testid="tab-pending-approvals" className="flex items-center gap-1.5">
@@ -1921,6 +1929,12 @@ export default function Attendance() {
         <TabsContent value="monthly-report" className="mt-6">
           <MonthlyAttendanceReport entityId={entityId} currentUser={user} />
         </TabsContent>
+
+        {isHODOrAbove && (
+          <TabsContent value="status-report" className="mt-6">
+            <MonthlyStatusReport entityId={entityId} />
+          </TabsContent>
+        )}
 
         {isHR && (
           <>

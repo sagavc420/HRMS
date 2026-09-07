@@ -392,6 +392,40 @@ async def fa_delete_form(form_id: str, current_user: dict = Depends(get_current_
 
 
 # ================================================================ FORMS
+async def _hod_scope(current_user: dict):
+    """Every department this HOD heads (own department + all departments whose
+    `hod_id` points at them, e.g. the same HOD for Degree AND Diploma CSE), plus
+    the institutes those departments belong to. Names are matched case- and
+    spacing-insensitively because Degree/Diploma lists are often typed slightly
+    differently ("CSE " vs "cse")."""
+    emp = await _own_employee(current_user)
+    names, entity_ids = set(), set()
+    if current_user.get("department"):
+        names.add(current_user["department"])
+    if emp and emp.get("department"):
+        names.add(emp["department"])
+    ids = [v for v in (current_user.get("user_id"), current_user.get("employee_id"),
+                       (emp or {}).get("employee_id"), current_user.get("email")) if v]
+    if ids:
+        docs = await db.departments.find(
+            {"$or": [{"hod_id": {"$in": ids}}, {"hod_email": {"$in": ids}}]},
+            {"_id": 0, "name": 1, "entity_id": 1}).to_list(200)
+        for d in docs:
+            if d.get("name"):
+                names.add(d["name"])
+            if d.get("entity_id"):
+                entity_ids.add(d["entity_id"])
+    if current_user.get("entity_id"):
+        from helpers.entity_tree import get_descendant_entity_ids
+        entity_ids.update(await get_descendant_entity_ids(current_user["entity_id"]))
+    return emp, sorted(names), sorted(entity_ids)
+
+
+def _name_regexes(names: List[str]) -> List[Dict[str, Any]]:
+    import re as _re
+    return [{"$regex": f"^\\s*{_re.escape(n.strip())}\\s*$", "$options": "i"} for n in names if n and n.strip()]
+
+
 @router.get("/faculty-appraisal/forms")
 async def fa_list_forms(
     cycle_id: Optional[str] = None,
@@ -406,14 +440,12 @@ async def fa_list_forms(
         query["status"] = status
 
     if role == "hod":
-        emp = await _own_employee(current_user)
-        dept = current_user.get("department") or (emp or {}).get("department")
-        ent = await _entity_scope(current_user.get("entity_id"))
+        emp, dept_names, entity_ids = await _hod_scope(current_user)
         or_clause: List[Dict[str, Any]] = []
-        if dept:
-            d: Dict[str, Any] = {"department": dept, "is_hod": False}
-            if ent:
-                d["entity_id"] = ent
+        for rx in _name_regexes(dept_names):
+            d: Dict[str, Any] = {"department": rx, "is_hod": False}
+            if entity_ids:
+                d["entity_id"] = {"$in": entity_ids}
             or_clause.append(d)
         if emp:
             or_clause.append({"employee_id": emp["employee_id"]})

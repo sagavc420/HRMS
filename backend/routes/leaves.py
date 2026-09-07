@@ -1177,6 +1177,40 @@ def _normalize_balance(b: dict) -> dict:
     return b
 
 
+@router.post("/leaves/bulk-action")
+async def bulk_leave_action(request: Request, current_user: dict = Depends(get_current_user)):
+    """Approve or reject several pending leaves in one go (Approvals tab).
+    Each leave still runs through the normal single-leave logic, so hierarchy,
+    balance deduction and notifications behave exactly the same."""
+    body = await request.json()
+    leave_ids = [str(i) for i in (body.get("leave_ids") or []) if i]
+    act = body.get("action")
+    if act not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="action must be 'approve' or 'reject'")
+    if not leave_ids:
+        raise HTTPException(status_code=400, detail="Select at least one leave request")
+    if len(leave_ids) > 200:
+        raise HTTPException(status_code=400, detail="Please process at most 200 requests at a time")
+    comment = (body.get("comment") or "").strip()
+    if act == "reject" and not comment:
+        raise HTTPException(status_code=400, detail="Please specify the reason for rejection")
+
+    action = LeaveApprovalAction(action=act, comment=comment or None)
+    done, failed = [], []
+    for lid in leave_ids:
+        try:
+            await process_leave_action(lid, action, current_user)
+            done.append(lid)
+        except HTTPException as e:
+            failed.append({"leave_id": lid, "error": e.detail})
+        except Exception as e:
+            logger.error(f"bulk {act} failed for {lid}: {e}")
+            failed.append({"leave_id": lid, "error": "Unexpected error"})
+    return {"action": act, "processed": len(done), "failed": failed,
+            "message": f"{len(done)} request(s) {'approved' if act == 'approve' else 'rejected'}"
+                       + (f", {len(failed)} could not be processed" if failed else "")}
+
+
 @router.get("/leaves/balance/{employee_id}")
 async def get_leave_balance(employee_id: str, current_user: dict = Depends(require_permission("leaves.view"))):
     """Return the leave types HR has actually assigned (total > 0) or that were used —

@@ -4,6 +4,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
+from helpers.names import full_name
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 
@@ -27,7 +28,7 @@ def generate_salary_slip_pdf(employee: dict, payroll: dict, entity: dict) -> io.
     
     # Employee Info
     emp_data = [
-        ['Employee Name:', f"{employee.get('first_name', '')} {employee.get('last_name', '')}", 'Employee ID:', employee.get('employee_id', '')],
+        ['Employee Name:', full_name(employee), 'Employee ID:', employee.get('employee_id', '')],
         ['Department:', employee.get('department', ''), 'Designation:', employee.get('designation', '')],
         ['Bank Account:', employee.get('bank_account', 'N/A'), 'IFSC:', employee.get('ifsc_code', 'N/A')],
     ]

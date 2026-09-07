@@ -1118,3 +1118,40 @@ changed or reverted without the Principal's / Super Admin's consent.
   HOD unlock → 403; Principal unlock without reason → 400; with reason → 200 (status back to
   submitted, unlock_history=1); HOD re-scores → 200 and locks again; Principal return → 200 and
   lock cleared. UI: locked chip + Unlock button visible to the Principal, empty reason blocked.
+
+### Iteration 89 (Sep 7, 2026) — 5-item batch (payroll names, bulk approvals, status report, payroll filter, diploma appraisal)
+1. **Full staff name everywhere in payroll.** New `backend/helpers/names.py::full_name()` (first +
+   middle + last) replaces every `first_name + last_name` construction in `routes/payroll.py`,
+   `routes/salary_revision.py` and `helpers/pdf.py` (slip PDF, Form 16, statements, review sheet,
+   bank export, custom reports); projections now include `middle_name`. Frontend twin:
+   `frontend/src/lib/fullName.js`, applied in `Payroll.js`, `Leaves.js`, `MonthlyAttendanceReport.js`,
+   `ComprehensiveAttendanceReport.js`. Middle names were silently dropped before.
+2. **Bulk approve / reject in the Approvals tab.** NEW `POST /api/leaves/bulk-action`
+   `{leave_ids[], action, comment}` — loops through the normal single-leave logic (hierarchy,
+   balance deduction, notifications untouched), max 200 per call, rejection reason mandatory,
+   returns `processed` + per-leave `failed[]`. UI: per-leave-type "select all" chips
+   (`bulk-type-{type}`), checkboxes (`bulk-check-{id}`), `bulk-approve-btn`, `bulk-reject-btn`
+   with a common-reason dialog (`bulk-reject-dialog`).
+3. **Monthly Status Report (Basic Work Duration)** — NEW `GET /api/attendance/status-report`
+   (`month`, `entity_id`, `department`, `category`, `format=json|excel`). Department-wise matrix:
+   per employee 4 rows (Status / InTime / OutTime / Total) across days 1-31 + Company / date range /
+   Printed On header, exactly like the biometric machine printout. Codes: P, A, WO, HO, L, HD;
+   Total as H:MM from `work_hours`. HODs are auto-scoped to the departments they head.
+   Frontend: `components/MonthlyStatusReport.js` (on-screen bordered grid + landscape print window
+   + Excel download), new "Status Report" tab in Attendance (HOD and above).
+4. **Post-finalize payroll download filter** — `GET /api/payroll/statement/download` accepts
+   `departments=` (comma separated) alongside the existing `category` (Teaching / Non-Teaching) and
+   `employee_ids`. The download dialog (visible once the sheet is locked/finalised) now has a
+   Department picker (`stmt-department-select`) and the filename records the department.
+5. **Diploma appraisal forms invisible to CSE / Electrical / Electronics HODs — FIXED.**
+   `fa_list_forms` matched only the HOD's single `department` string, exactly, within their own
+   institute. New `_hod_scope()` collects every department mapped to them in `db.departments`
+   (`hod_id` = user_id / employee_id / email — this is how Department Mapping stores it) plus those
+   departments' institutes, and matches names case- and whitespace-insensitively.
+**Testing (live API)**: review sheet shows "Kiran Mahadev Patil"; status report JSON returns
+P/A/WO with InTime 10:08, OutTime 17:35, Total 7:27 and a 26KB Excel; HOD call returns both of their
+departments; bulk approve 2 → 200, reject without reason → 400, with reason → 200; statement
+download with `departments=CSE` → 200, unknown dept → 404, Teaching+CSE → 200; a diploma form
+named " computer science engineering (diploma) " in another institute is now visible to the CSE HOD.
+**UI verified**: status report renders in the attached layout; bulk bar selects 2 Casual Leaves,
+approves them and blocks an empty rejection reason.

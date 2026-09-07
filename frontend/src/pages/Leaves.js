@@ -19,9 +19,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
   FileText, Plus, Search, Filter, CheckCircle, XCircle,
-  Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2
+  Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2, Loader2
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { fullName } from '../lib/fullName';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
@@ -163,6 +164,31 @@ export default function Leaves() {
   const [signoffs, setSignoffs] = useState([]);
   const [rejectDialog, setRejectDialog] = useState(null);
   const [rejectRemark, setRejectRemark] = useState('');
+  const [bulkSel, setBulkSel] = useState({});
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkReject, setBulkReject] = useState({ open: false, reason: '' });
+  const selectedIds = Object.keys(bulkSel).filter(id => bulkSel[id]);
+
+  const doBulk = async (action, comment) => {
+    setBulkBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/api/leaves/bulk-action`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({ leave_ids: selectedIds, action, comment }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || 'Bulk action failed');
+      toast.success(d.message);
+      (d.failed || []).forEach(f => toast.error(`${f.leave_id}: ${f.error}`));
+      setBulkSel({});
+      setBulkReject({ open: false, reason: '' });
+      fetchData();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
   // Principal / Director are the final authority — HR has already verified
   // everything, so they only get Approve or Reject (with a reason).
   const isFinalAuthority = ['principal', 'dean', 'director'].includes(user?.role);
@@ -442,10 +468,10 @@ export default function Leaves() {
 
   const getEmployeeName = (employeeId, storedName = '') => {
     if (isEmployee && myProfile && myProfile.employee_id === employeeId) {
-      return `${myProfile.first_name} ${myProfile.last_name}`;
+      return fullName(myProfile);
     }
     const emp = employees.find(e => e.employee_id === employeeId);
-    if (emp) return `${emp.first_name} ${emp.last_name}`;
+    if (emp) return fullName(emp);
     if (storedName && storedName.trim()) return storedName.trim();
     return employeeId || 'Unknown Employee';
   };
@@ -982,13 +1008,57 @@ export default function Leaves() {
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {/* Bulk actions — pick a whole leave type at once */}
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 space-y-2" data-testid="bulk-approval-bar">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-slate-500">Select all of type:</span>
+                      {Array.from(new Set(myApprovals.map(l => l.leave_type))).map(type => {
+                        const ids = myApprovals.filter(l => l.leave_type === type).map(l => l.leave_id);
+                        const allOn = ids.every(id => bulkSel[id]);
+                        return (
+                          <Button key={type} size="sm" variant={allOn ? 'default' : 'outline'}
+                            onClick={() => setBulkSel(prev => {
+                              const m = { ...prev };
+                              ids.forEach(id => { m[id] = !allOn; });
+                              return m;
+                            })}
+                            data-testid={`bulk-type-${type.replace(/\s+/g, '-').toLowerCase()}`}>
+                            {type} ({ids.length})
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium" data-testid="bulk-selected-count">
+                        {selectedIds.length} selected
+                      </span>
+                      <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                        disabled={selectedIds.length === 0 || bulkBusy}
+                        onClick={() => doBulk('approve')} data-testid="bulk-approve-btn">
+                        {bulkBusy ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <CheckCircle className="w-4 h-4 mr-1.5" />}
+                        Approve Selected
+                      </Button>
+                      <Button size="sm" variant="outline" className="border-red-500 text-red-600 hover:bg-red-50"
+                        disabled={selectedIds.length === 0 || bulkBusy}
+                        onClick={() => setBulkReject({ open: true, reason: '' })} data-testid="bulk-reject-btn">
+                        <XCircle className="w-4 h-4 mr-1.5" /> Reject Selected
+                      </Button>
+                      {selectedIds.length > 0 && (
+                        <Button size="sm" variant="ghost" onClick={() => setBulkSel({})} data-testid="bulk-clear-btn">Clear</Button>
+                      )}
+                    </div>
+                  </div>
                   {myApprovals.map(leave => (
                     <div key={leave.leave_id} className="border rounded-lg p-4 bg-slate-50 dark:bg-slate-800" data-testid={`approval-card-${leave.leave_id}`}>
                       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                         <div className="space-y-2">
                           <div className="flex items-center gap-2">
+                            <input type="checkbox" className="w-4 h-4 accent-[#DC2626]"
+                              checked={!!bulkSel[leave.leave_id]}
+                              onChange={(e) => setBulkSel(prev => ({ ...prev, [leave.leave_id]: e.target.checked }))}
+                              data-testid={`bulk-check-${leave.leave_id}`} />
                             <User className="w-4 h-4 text-slate-500" />
-                            <span className="font-semibold">{getEmployeeName(leave.employee_id)}</span>
+                            <span className="font-semibold">{getEmployeeName(leave.employee_id, leave.employee_name)}</span>
                             <Badge variant="outline">{leave.leave_type}</Badge>
                           </div>
                           <div className="text-sm text-slate-600">
@@ -1638,6 +1708,31 @@ export default function Leaves() {
           </div>
           </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk reject — one common reason for the selected lot */}
+      <Dialog open={bulkReject.open} onOpenChange={o => !o && setBulkReject({ open: false, reason: '' })}>
+        <DialogContent className="max-w-md" data-testid="bulk-reject-dialog">
+          <DialogHeader>
+            <DialogTitle>Reject {selectedIds.length} leave request(s)</DialogTitle>
+            <DialogDescription>
+              The same reason is recorded on each request. Staff and HR both see it and can apply again.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea rows={3} placeholder="Reason for rejection" value={bulkReject.reason}
+            onChange={e => setBulkReject(b => ({ ...b, reason: e.target.value }))}
+            data-testid="bulk-reject-reason" />
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="outline" onClick={() => setBulkReject({ open: false, reason: '' })}>Cancel</Button>
+            <Button className="bg-red-600 hover:bg-red-700 text-white" disabled={bulkBusy}
+              onClick={() => {
+                if (!bulkReject.reason.trim()) { toast.error('Please write the reason for rejection'); return; }
+                doBulk('reject', bulkReject.reason.trim());
+              }} data-testid="bulk-reject-confirm">
+              Reject Selected
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 

@@ -8,6 +8,7 @@ from database import db
 from auth import get_current_user, require_permission
 from models import SALARY_FIELDS, SalaryRevisionAction, SalaryRevisionCreate
 from helpers.audit import log_audit
+from helpers.names import full_name
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -58,7 +59,7 @@ async def create_salary_revision(
     revision = {
         "revision_id": f"rev_{uuid.uuid4().hex[:10]}",
         "employee_id": data.employee_id,
-        "employee_name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}",
+        "employee_name": full_name(emp),
         "entity_id": data.entity_id,
         "department": emp.get("department", ""),
         "current_salary": current_salary,
@@ -155,7 +156,7 @@ async def salary_revision_staff(salary_type: str, entity_id: Optional[str] = Non
         from helpers.entity_tree import get_descendant_entity_ids
         q["entity_id"] = {"$in": await get_descendant_entity_ids(scope)}
     emps = await db.employees.find(
-        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1,
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1, "department": 1,
             "category": 1, "designation": 1, "basic_salary": 1, "agp": 1,
             "consolidated_salary": 1, "display_order": 1}).to_list(5000)
     emps.sort(key=lambda e: (
@@ -168,7 +169,7 @@ async def salary_revision_staff(salary_type: str, entity_id: Optional[str] = Non
     active_ids = {a["employee_id"] for a in active}
     return [{
         "employee_id": e["employee_id"],
-        "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip(),
+        "employee_name": full_name(e),
         "department": e.get("department"), "category": e.get("category"),
         "designation": e.get("designation"),
         "basic_salary": e.get("basic_salary") or 0, "agp": e.get("agp") or 0,
@@ -212,7 +213,7 @@ async def create_bulk_salary_revisions(body: dict, current_user: dict = Depends(
         doc = {
             "revision_id": f"rev_{uuid.uuid4().hex[:10]}",
             "employee_id": eid,
-            "employee_name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip(),
+            "employee_name": full_name(emp),
             "entity_id": emp.get("entity_id"),
             "department": emp.get("department", ""),
             "category": emp.get("category", ""),

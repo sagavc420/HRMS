@@ -13,6 +13,7 @@ import {
 import { Download, Loader2, CalendarDays } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { fullName } from '../lib/fullName';
 
 const getHeaders = () => {
   const token = localStorage.getItem('hrms-token');
@@ -92,7 +93,7 @@ export const MonthlyAttendanceReport = ({ entityId, currentUser }) => {
               <SelectContent>
                 {employees.map(e => (
                   <SelectItem key={e.employee_id} value={e.employee_id}>
-                    {e.first_name} {e.last_name} — {e.department || ''}
+                    {fullName(e)} — {e.department || ''}
                   </SelectItem>
                 ))}
               </SelectContent>

@@ -9,6 +9,22 @@ from database import db
 from auth import get_current_user, require_permission, check_permission
 from helpers.entity_tree import get_descendant_entity_ids, find_effective_geofence
 from helpers.audit import log_audit
+from helpers.names import full_name
+
+
+async def _hod_departments(current_user: dict) -> list:
+    """Every department this user heads (own department + departments mapped to them)."""
+    names = set()
+    if current_user.get("department"):
+        names.add(current_user["department"])
+    ids = [v for v in (current_user.get("user_id"), current_user.get("employee_id"),
+                       current_user.get("email")) if v]
+    if ids:
+        docs = await db.departments.find(
+            {"$or": [{"hod_id": {"$in": ids}}, {"hod_email": {"$in": ids}}]},
+            {"_id": 0, "name": 1}).to_list(200)
+        names.update(d["name"] for d in docs if d.get("name"))
+    return sorted(names)
 from models import (Attendance, AttendanceCreate, BiometricMarkAttendance, GeoCheckIn,
                     GeoFenceConfig, GeoFenceConfigUpdate)
 
@@ -1071,6 +1087,221 @@ async def monthly_attendance_report(
             "rows": rows, "summary": summary}
 
 
+
+
+@router.get("/attendance/status-report")
+async def monthly_status_report(
+    month: str,
+    entity_id: Optional[str] = None,
+    department: Optional[str] = None,
+    category: Optional[str] = None,   # Teaching / Non-Teaching
+    format: str = "json",
+    current_user: dict = Depends(get_current_user),
+):
+    """Monthly Status Report (Basic Work Duration) — department-wise matrix:
+    for every employee four rows (Status / InTime / OutTime / Total) across the
+    days of the month. Mirrors the biometric machine's printed report."""
+    import calendar as _cal
+    role = (current_user.get("role") or "").lower()
+    if role not in ("super_admin", "admin", "hr", "principal", "dean", "director", "branch_admin", "hod"):
+        raise HTTPException(status_code=403, detail="Not authorised to view the status report")
+    try:
+        year, mon = int(month[:4]), int(month[5:7])
+        last_day = _cal.monthrange(year, mon)[1]
+    except (ValueError, IndexError):
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+
+    ent_ids = None
+    scope_entity = entity_id or current_user.get("entity_id")
+    if scope_entity and role != "super_admin":
+        ent_ids = await get_descendant_entity_ids(scope_entity)
+    elif scope_entity:
+        ent_ids = await get_descendant_entity_ids(scope_entity)
+
+    q = {"is_active": {"$ne": False}}
+    if ent_ids:
+        q["entity_id"] = {"$in": ent_ids}
+    if department and department != "all":
+        q["department"] = department
+    if category and category != "all":
+        q["category"] = category
+    if role == "hod":
+        depts = await _hod_departments(current_user)
+        if not depts:
+            return {"departments": [], "message": "No department mapped to your login"}
+        q["department"] = {"$in": depts} if not department or department == "all" else department
+
+    emps = await db.employees.find(
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1,
+            "department": 1, "designation": 1, "display_order": 1, "emp_code": 1,
+            "biometric_code": 1, "entity_id": 1}).to_list(5000)
+    if not emps:
+        return {"month": month, "departments": []}
+    emps.sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
+                             full_name(e).lower()))
+    emp_ids = [e["employee_id"] for e in emps]
+
+    m_start, m_end = f"{month}-01", f"{month}-{last_day:02d}"
+    att_rows = await db.attendance.find(
+        {"employee_id": {"$in": emp_ids}, "date": {"$gte": m_start, "$lte": m_end}},
+        {"_id": 0, "employee_id": 1, "date": 1, "check_in": 1, "check_out": 1,
+         "status": 1, "work_hours": 1}).to_list(200000)
+    att = {}
+    for r in att_rows:
+        att[(r["employee_id"], r["date"])] = r
+    leaves = await db.leave_requests.find(
+        {"employee_id": {"$in": emp_ids}, "status": "approved",
+         "start_date": {"$lte": m_end}, "end_date": {"$gte": m_start}},
+        {"_id": 0, "employee_id": 1, "start_date": 1, "end_date": 1, "days": 1}).to_list(20000)
+    leave_by_emp = {}
+    for lv in leaves:
+        leave_by_emp.setdefault(lv["employee_id"], []).append(lv)
+    holidays = {h.get("date") for h in await db.holidays.find(
+        {"date": {"$gte": m_start, "$lte": m_end}}, {"_id": 0, "date": 1}).to_list(60)}
+
+    def hm(hours) -> str:
+        try:
+            h = float(hours or 0)
+        except (TypeError, ValueError):
+            h = 0.0
+        return f"{int(h)}:{int(round((h - int(h)) * 60)):02d}"
+
+    day_labels = []
+    for d in range(1, last_day + 1):
+        wd = _cal.day_name[_cal.weekday(year, mon, d)]
+        day_labels.append({"day": d, "label": f"{d} {wd[:2] if wd != 'Thursday' else 'Th'}", "weekday": wd})
+
+    groups = {}
+    for e in emps:
+        rows = {"status": [], "in": [], "out": [], "total": []}
+        summary = {"present": 0, "absent": 0, "leave": 0, "week_off": 0, "holiday": 0, "half_day": 0, "hours": 0.0}
+        emp_leaves = leave_by_emp.get(e["employee_id"], [])
+        for d in range(1, last_day + 1):
+            ds = f"{month}-{d:02d}"
+            rec = att.get((e["employee_id"], ds))
+            weekday = _cal.day_name[_cal.weekday(year, mon, d)]
+            lv = next((x for x in emp_leaves if x.get("start_date", "") <= ds <= x.get("end_date", "")), None)
+            if rec:
+                half = "half" in (rec.get("status") or "").lower()
+                code = "HD" if half else "P"
+                if half:
+                    summary["half_day"] += 1
+                else:
+                    summary["present"] += 1
+                summary["hours"] += float(rec.get("work_hours") or 0)
+                rows["status"].append(code)
+                rows["in"].append((rec.get("check_in") or "")[:5])
+                rows["out"].append((rec.get("check_out") or "")[:5])
+                rows["total"].append(hm(rec.get("work_hours")))
+                continue
+            if lv:
+                code = "HD" if float(lv.get("days") or 1) == 0.5 else "L"
+                summary["leave"] += 1
+            elif ds in holidays:
+                code = "HO"
+                summary["holiday"] += 1
+            elif weekday == "Sunday":
+                code = "WO"
+                summary["week_off"] += 1
+            else:
+                code = "A"
+                summary["absent"] += 1
+            rows["status"].append(code)
+            rows["in"].append("")
+            rows["out"].append("")
+            rows["total"].append("00:00")
+        summary["total_hours"] = hm(summary.pop("hours"))
+        dept = e.get("department") or "Unassigned"
+        groups.setdefault(dept, []).append({
+            "employee_id": e["employee_id"],
+            "emp_code": e.get("emp_code") or e.get("biometric_code") or e["employee_id"],
+            "name": full_name(e), "designation": e.get("designation") or "",
+            "rows": rows, "summary": summary,
+        })
+
+    entity = await db.entities.find_one({"entity_id": scope_entity}, {"_id": 0, "name": 1, "code": 1}) or {}
+    payload = {
+        "company": entity.get("code") or entity.get("name") or "SGI",
+        "company_name": entity.get("name") or "Sanjay Ghodawat Institute",
+        "month": month, "from": m_start, "to": m_end,
+        "printed_on": now_ist().strftime("%b %d %Y %H:%M"),
+        "days": day_labels,
+        "legend": {"P": "Present", "A": "Absent", "WO": "Weekly Off", "HO": "Holiday",
+                   "L": "On Leave", "HD": "Half Day"},
+        "departments": [{"name": k, "employees": v} for k, v in sorted(groups.items())],
+    }
+    if format == "excel":
+        return _status_report_excel(payload)
+    return payload
+
+
+def _status_report_excel(p: dict):
+    """Excel twin of the printed Monthly Status Report."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+    from openpyxl.utils import get_column_letter
+    from fastapi.responses import StreamingResponse
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Status Report"
+    thin = Side(border_style="thin", color="000000")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    center = Alignment(horizontal="center", vertical="center")
+    ndays = len(p["days"])
+    total_cols = 2 + ndays
+
+    ws.append(["Monthly Status Report (Basic Work Duration)"])
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+    ws["A1"].font = Font(bold=True, size=13)
+    ws["A1"].alignment = center
+    ws.append([f"{p['from']}  To  {p['to']}"])
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=total_cols)
+    ws["A2"].alignment = center
+    ws.append([f"Company: {p['company']}", "", f"Printed On : {p['printed_on']}"])
+    ws.append([])
+
+    hdr = ["Days", ""] + [d["label"] for d in p["days"]]
+    ws.append(hdr)
+    for c in ws[ws.max_row]:
+        c.font = Font(bold=True, size=9)
+        c.alignment = center
+        c.fill = PatternFill("solid", fgColor="EFEFEF")
+        c.border = box
+
+    for dept in p["departments"]:
+        ws.append([f"Department: {dept['name']}"])
+        ws[f"A{ws.max_row}"].font = Font(bold=True)
+        for emp in dept["employees"]:
+            ws.append([f"Emp. Code: {emp['emp_code']}", f"Emp. Name: {emp['name']}"])
+            ws[f"A{ws.max_row}"].font = Font(bold=True, size=9)
+            ws[f"B{ws.max_row}"].font = Font(bold=True, size=9)
+            for label, key in (("Status", "status"), ("InTime", "in"), ("OutTime", "out"), ("Total", "total")):
+                ws.append([label, ""] + emp["rows"][key])
+                for c in ws[ws.max_row]:
+                    c.font = Font(size=8)
+                    c.alignment = center
+                    c.border = box
+                ws[f"A{ws.max_row}"].font = Font(size=8, bold=True)
+            s = emp["summary"]
+            ws.append([f"Present: {s['present']}", f"Half Day: {s['half_day']}", f"Leave: {s['leave']}",
+                       f"Absent: {s['absent']}", f"Weekly Off: {s['week_off']}", f"Holiday: {s['holiday']}",
+                       f"Total Duration: {s['total_hours']}"])
+            ws.append([])
+
+    ws.column_dimensions["A"].width = 16
+    ws.column_dimensions["B"].width = 24
+    for i in range(3, total_cols + 1):
+        ws.column_dimensions[get_column_letter(i)].width = 7
+    ws.freeze_panes = "C6"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=status_report_{p['month']}.xlsx"})
 
 
 @router.get("/attendance/decided-approvals")

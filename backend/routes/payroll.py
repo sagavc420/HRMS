@@ -19,6 +19,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from helpers.audit import log_audit
+from helpers.names import full_name
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -929,7 +930,7 @@ async def download_salary_slip(payroll_id: str, current_user: dict = Depends(req
     
     pdf_buffer = generate_salary_slip_pdf(employee, payroll, entity)
     
-    filename = f"salary_slip_{employee['first_name']}_{employee['last_name']}_{payroll['month']}.pdf"
+    filename = f"salary_slip_{full_name(employee).replace(' ', '_')}_{payroll['month']}.pdf"
     
     return StreamingResponse(
         pdf_buffer,
@@ -1139,7 +1140,7 @@ async def generate_form16(employee_id: str, financial_year: str, current_user: d
     # Employee Details
     elements.append(Paragraph("<b>Part B - Details of Employee</b>", styles['Heading3']))
     employee_data = [
-        ['Name of Employee', f"{employee.get('first_name', '')} {employee.get('last_name', '')}"],
+        ['Name of Employee', full_name(employee)],
         ['PAN of Employee', employee.get('pan_number', 'XXXXX0000X')],
         ['Employee ID', employee.get('employee_id', '')],
         ['Designation', employee.get('designation', '')],
@@ -1189,7 +1190,7 @@ async def generate_form16(employee_id: str, financial_year: str, current_user: d
     doc.build(elements)
     buffer.seek(0)
     
-    filename = f"Form16_{employee['first_name']}_{employee['last_name']}_{financial_year}.pdf"
+    filename = f"Form16_{full_name(employee).replace(' ', '_')}_{financial_year}.pdf"
     return StreamingResponse(
         buffer,
         media_type="application/pdf",
@@ -1243,7 +1244,7 @@ async def get_pf_statement(employee_id: str, financial_year: Optional[str] = Non
     
     return {
         "employee_id": employee_id,
-        "employee_name": f"{employee.get('first_name', '')} {employee.get('last_name', '')}",
+        "employee_name": full_name(employee),
         "pf_account_number": employee.get("pf_account_number", "MH/KOL/00000000"),
         "uan": employee.get("uan_number", "100000000000"),
         "financial_year": financial_year or "All Time",
@@ -1311,7 +1312,7 @@ async def get_esi_statement(employee_id: str, financial_year: Optional[str] = No
     
     return {
         "employee_id": employee_id,
-        "employee_name": f"{employee.get('first_name', '')} {employee.get('last_name', '')}",
+        "employee_name": full_name(employee),
         "esi_number": employee.get("esi_number", "00-00-000000-000-0000"),
         "financial_year": financial_year or "All Time",
         "records": esi_records,
@@ -1350,7 +1351,7 @@ async def get_payroll_reports(
     # Get employee names
     employee_ids = list(set(p["employee_id"] for p in payrolls))
     employees = await db.employees.find({"employee_id": {"$in": employee_ids}}, {"_id": 0}).to_list(1000)
-    emp_map = {e["employee_id"]: f"{e.get('first_name', '')} {e.get('last_name', '')}" for e in employees}
+    emp_map = {e["employee_id"]: full_name(e) for e in employees}
     
     if report_type == "summary":
         return {
@@ -1399,6 +1400,7 @@ async def download_sgi_salary_statement(
     entity_id: str,
     month: str,
     category: Optional[str] = None,  # e.g., "Teaching" / "Non-Teaching"
+    departments: Optional[str] = None,  # comma-separated department names; omit for all
     employee_ids: Optional[str] = None,  # comma-separated selection; omit for all
     current_user: dict = Depends(get_current_user),
 ):
@@ -1427,6 +1429,16 @@ async def download_sgi_salary_statement(
         payrolls = [p for p in payrolls if (emp_map.get(p["employee_id"], {}).get("category") or "").lower() == category.lower()]
         if not payrolls:
             raise HTTPException(status_code=404, detail=f"No {category} employees found for {month}.")
+
+    # Department filter (one or many, e.g. after finalising payroll)
+    if departments:
+        wanted = {d.strip().lower() for d in departments.split(",") if d.strip()}
+        if wanted:
+            payrolls = [p for p in payrolls
+                        if (emp_map.get(p["employee_id"], {}).get("department") or "").strip().lower() in wanted]
+            if not payrolls:
+                raise HTTPException(status_code=404,
+                                    detail=f"No payroll records for {month} in the selected department(s).")
 
     # Explicit employee selection (checkboxes in the download dialog)
     if employee_ids:
@@ -1531,7 +1543,7 @@ async def download_sgi_salary_statement(
     for i, p in enumerate(payrolls, start=1):
         emp = emp_map.get(p["employee_id"], {})
         row = data_start + i - 1
-        name = f"{emp.get('first_name','')} {emp.get('last_name','')}".strip() or emp.get("employee_id", "")
+        name = full_name(emp) or emp.get("employee_id", "")
         desig = emp.get("designation", "")
 
         _ctc = _ctc_components(emp)
@@ -1689,7 +1701,7 @@ async def download_payroll_report(
     # Get employee and entity info
     employee_ids = list(set(p["employee_id"] for p in payrolls))
     employees = await db.employees.find({"employee_id": {"$in": employee_ids}}, {"_id": 0}).to_list(1000)
-    emp_map = {e["employee_id"]: f"{e.get('first_name', '')} {e.get('last_name', '')}" for e in employees}
+    emp_map = {e["employee_id"]: full_name(e) for e in employees}
     
     entity = None
     if entity_id:
@@ -1840,7 +1852,7 @@ async def export_bank_details(entity_id: Optional[str] = None, month: Optional[s
         emp = emp_map.get(p["employee_id"], {})
         writer.writerow([
             p["employee_id"],
-            f"{emp.get('first_name', '')} {emp.get('last_name', '')}",
+            full_name(emp),
             emp.get("bank_name", "N/A"),
             emp.get("bank_account", "N/A"),
             emp.get("ifsc_code", "N/A"),
@@ -1882,7 +1894,7 @@ async def generate_custom_report(
     
     if report_type == "employee_details":
         return {"report_type": "employee_details", "data": [{
-            "employee_id": e["employee_id"], "name": f"{e.get('first_name','')} {e.get('last_name','')}",
+            "employee_id": e["employee_id"], "name": full_name(e),
             "email": e.get("email", ""), "phone": e.get("phone", ""),
             "department": e.get("department", ""), "designation": e.get("designation", ""),
             "date_of_joining": e.get("date_of_joining", ""), "category": e.get("category", ""),
@@ -1891,7 +1903,7 @@ async def generate_custom_report(
     
     elif report_type == "bank_details":
         return {"report_type": "bank_details", "data": [{
-            "employee_id": e["employee_id"], "name": f"{e.get('first_name','')} {e.get('last_name','')}",
+            "employee_id": e["employee_id"], "name": full_name(e),
             "bank_name": e.get("bank_name", "N/A"), "account_number": e.get("bank_account", "N/A"),
             "ifsc_code": e.get("ifsc_code", "N/A"), "pan_number": e.get("pan_number", "N/A"),
             "basic_salary": e.get("basic_salary", 0)
@@ -1906,7 +1918,7 @@ async def generate_custom_report(
         elif current_user.get("entity_id") and current_user.get("role") not in ["super_admin"]:
             pay_query["entity_id"] = current_user["entity_id"]
         payrolls = await db.payroll.find(pay_query, {"_id": 0}).to_list(1000)
-        emp_map = {e["employee_id"]: f"{e.get('first_name','')} {e.get('last_name','')}" for e in employees}
+        emp_map = {e["employee_id"]: full_name(e) for e in employees}
         return {"report_type": "monthly_salary", "month": month, "data": [{
             "employee_id": p["employee_id"], "name": emp_map.get(p["employee_id"], "Unknown"),
             "basic": p.get("basic_salary", 0), "gross": p.get("gross_salary", 0),
@@ -1944,11 +1956,11 @@ async def download_custom_report(
     if report_type == "employee_details":
         writer.writerow(["ID", "Name", "Email", "Phone", "Department", "Designation", "DOJ", "Category", "Qualification", "Experience"])
         for e in employees:
-            writer.writerow([e["employee_id"], f"{e.get('first_name','')} {e.get('last_name','')}", e.get("email",""), e.get("phone",""), e.get("department",""), e.get("designation",""), e.get("date_of_joining",""), e.get("category",""), e.get("highest_qualification",""), e.get("experience_years",0)])
+            writer.writerow([e["employee_id"], full_name(e), e.get("email",""), e.get("phone",""), e.get("department",""), e.get("designation",""), e.get("date_of_joining",""), e.get("category",""), e.get("highest_qualification",""), e.get("experience_years",0)])
     elif report_type == "bank_details":
         writer.writerow(["ID", "Name", "Bank", "Account", "IFSC", "PAN", "Basic Salary"])
         for e in employees:
-            writer.writerow([e["employee_id"], f"{e.get('first_name','')} {e.get('last_name','')}", e.get("bank_name","N/A"), e.get("bank_account","N/A"), e.get("ifsc_code","N/A"), e.get("pan_number","N/A"), e.get("basic_salary",0)])
+            writer.writerow([e["employee_id"], full_name(e), e.get("bank_name","N/A"), e.get("bank_account","N/A"), e.get("ifsc_code","N/A"), e.get("pan_number","N/A"), e.get("basic_salary",0)])
     elif report_type == "monthly_salary":
         if not month:
             month = datetime.now(timezone.utc).strftime("%Y-%m")
@@ -1956,7 +1968,7 @@ async def download_custom_report(
         if entity_id:
             pay_query["entity_id"] = entity_id
         payrolls = await db.payroll.find(pay_query, {"_id": 0}).to_list(1000)
-        emp_map = {e["employee_id"]: f"{e.get('first_name','')} {e.get('last_name','')}" for e in employees}
+        emp_map = {e["employee_id"]: full_name(e) for e in employees}
         writer.writerow(["ID", "Name", "Basic", "Gross", "PF", "TDS", "Total Deductions", "Net Salary", "Status"])
         for p in payrolls:
             writer.writerow([p["employee_id"], emp_map.get(p["employee_id"],"Unknown"), p.get("basic_salary",0), p.get("gross_salary",0), p.get("pf",0), p.get("tds",0), p.get("total_deductions",0), p.get("net_salary",0), p.get("status","")])
@@ -2080,7 +2092,7 @@ async def employee_comprehensive_report(
     return {
         "employee": {
             "employee_id": emp.get("employee_id"),
-            "name": f"{emp.get('first_name','')} {emp.get('last_name','')}".strip() or emp.get("name"),
+            "name": full_name(emp) or emp.get("name"),
             "email": emp.get("email"),
             "designation": emp.get("designation"),
             "department": emp.get("department"),
@@ -2152,7 +2164,7 @@ async def get_payroll_review_sheet(entity_id: str, month: str,
         if designation and (emp.get("designation") or "") != designation:
             continue
         ctc = _ctc_components(emp)
-        name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip() or p["employee_id"]
+        name = full_name(emp) or p["employee_id"]
         row = {
             "payroll_id": p.get("payroll_id"), "employee_id": p["employee_id"],
             "name": name, "designation": emp.get("designation", ""), "department": emp.get("department", ""),
@@ -2232,13 +2244,13 @@ async def get_payroll_visibility(entity_id: Optional[str] = None,
         from helpers.entity_tree import get_descendant_entity_ids
         q["entity_id"] = {"$in": await get_descendant_entity_ids(scope_entity)}
     employees = await db.employees.find(
-        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1,
             "department": 1, "designation": 1, "payroll_visible": 1, "display_order": 1}).to_list(5000)
     employees.sort(key=lambda e: (
         e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
         (e.get("first_name") or "").lower()))
     return [{"employee_id": e["employee_id"],
-             "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip(),
+             "employee_name": full_name(e),
              "department": e.get("department"), "designation": e.get("designation"),
              "payroll_visible": bool(e.get("payroll_visible"))} for e in employees]
 
