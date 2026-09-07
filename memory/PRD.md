@@ -1155,3 +1155,20 @@ download with `departments=CSE` → 200, unknown dept → 404, Teaching+CSE → 
 named " computer science engineering (diploma) " in another institute is now visible to the CSE HOD.
 **UI verified**: status report renders in the attached layout; bulk bar selects 2 Casual Leaves,
 approves them and blocks an empty rejection reason.
+
+### Iteration 90 (Sep 7, 2026) — Bulk decide in the Attendance Approvals tab
+- Refactored the single-record logic into `_apply_attendance_decision(attendance_id, body, user)`;
+  `POST /api/attendance/{id}/decision` is now a thin wrapper over it.
+- NEW `POST /api/attendance/bulk-decision` `{attendance_ids[], decision, mark_as | deduction,
+  leave_type, reason}` — max 300 per call, reason mandatory when disapproving, returns
+  `processed` + per-record `failed[]` (e.g. "This record is not pending approval"). Leave creation,
+  balance deduction and audit logging behave exactly as the single decision.
+- Frontend `AttendancePendingApprovals.js`: checkbox column (`att-bulk-check-{id}`), "select all
+  flagged as <flag>" chips (`att-bulk-flag-*`), Select all, live count (`att-bulk-count`),
+  Approve/Disapprove Selected buttons and a shared decision dialog (`att-bulk-dialog`:
+  mark-as / deduction / leave type / reason).
+- Also switched attendance employee names to `full_name()` (middle names were dropped here too).
+- **Testing**: bulk approve 2 → 200; disapprove without reason → 400; disapprove 2 with half-day
+  leave → 200 (records set to present + hr_half_day, 2 regularization leaves created); re-deciding
+  an already decided record returns it in `failed[]`. UI: select-all → "5 selected" → Approve
+  Selected → dialog → all rows cleared from Pending.

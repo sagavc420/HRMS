@@ -28,6 +28,9 @@ export const AttendancePendingApprovals = ({ entityId }) => {
   const [leaveType, setLeaveType] = useState('Casual Leave');
   const [leaveTypes, setLeaveTypes] = useState(['Casual Leave']);
   const [saving, setSaving] = useState(false);
+  const [sel, setSel] = useState({});               // bulk selection of flagged records
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const selectedIds = Object.keys(sel).filter(id => sel[id]);
 
   const headers = () => {
     const token = localStorage.getItem('hrms-token');
@@ -86,6 +89,40 @@ export const AttendancePendingApprovals = ({ entityId }) => {
       }
       setLeaveTypes(['Casual Leave', 'Earned Leave', 'Medical Leave']);
     } catch { setLeaveTypes(['Casual Leave', 'Earned Leave', 'Medical Leave']); }
+  };
+
+  const submitBulk = async () => {
+    const reason = reasonPick === 'Other' ? customReason.trim() : reasonPick;
+    if (reasonPick === 'Other' && !reason) { toast.error('Enter a custom reason'); return; }
+    if (decision === 'reject' && !reason) { toast.error('Give a reason when disapproving'); return; }
+    setSaving(true);
+    try {
+      const body = decision === 'approve'
+        ? { attendance_ids: selectedIds, decision: 'approve', mark_as: markAs, reason }
+        : { attendance_ids: selectedIds, decision: 'reject', deduction, leave_type: leaveType, reason };
+      const res = await fetch(`${API_URL}/api/attendance/bulk-decision`, {
+        method: 'POST', headers: headers(), credentials: 'include', body: JSON.stringify(body)
+      });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Bulk decision failed');
+      toast.success(d.message);
+      (d.failed || []).forEach(f => toast.error(`${f.attendance_id}: ${f.error}`));
+      setSel({});
+      setBulkOpen(false);
+      fetchPending();
+    } catch (e) { toast.error(e.message); }
+    finally { setSaving(false); }
+  };
+
+  const openBulk = (kind) => {
+    setDecision(kind);
+    setMarkAs('present');
+    setReasonPick('Movement Allowed');
+    setCustomReason('');
+    setDeduction('lop');
+    setLeaveType('Casual Leave');
+    setLeaveTypes(['Casual Leave', 'Earned Leave', 'Medical Leave']);
+    setBulkOpen(true);
   };
 
   const submit = async () => {
@@ -204,9 +241,52 @@ export const AttendancePendingApprovals = ({ entityId }) => {
           <p className="text-sm text-slate-500 text-center py-8" data-testid="no-pending-approvals">No pending attendance approvals 🎉</p>
         ) : (
           <div className="overflow-x-auto">
+            {/* Bulk decide — same decision for every selected flagged record */}
+            <div className="mb-3 rounded-lg border border-slate-200 dark:border-slate-700 p-3 space-y-2" data-testid="att-bulk-bar">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-slate-500">Select all flagged as:</span>
+                {Array.from(new Set(records.flatMap(r => r.flags || []))).map(flag => {
+                  const ids = records.filter(r => (r.flags || []).includes(flag)).map(r => r.attendance_id);
+                  const allOn = ids.length > 0 && ids.every(id => sel[id]);
+                  return (
+                    <Button key={flag} size="sm" variant={allOn ? 'default' : 'outline'} className="h-7 text-xs"
+                      onClick={() => setSel(prev => {
+                        const m = { ...prev };
+                        ids.forEach(id => { m[id] = !allOn; });
+                        return m;
+                      })}
+                      data-testid={`att-bulk-flag-${flag.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`}>
+                      {flag} ({ids.length})
+                    </Button>
+                  );
+                })}
+                <Button size="sm" variant="outline" className="h-7 text-xs"
+                  onClick={() => {
+                    const allOn = records.every(r => sel[r.attendance_id]);
+                    const m = {};
+                    records.forEach(r => { m[r.attendance_id] = !allOn; });
+                    setSel(m);
+                  }} data-testid="att-bulk-select-all">Select all</Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium" data-testid="att-bulk-count">{selectedIds.length} selected</span>
+                <Button size="sm" className="h-7 bg-emerald-600 hover:bg-emerald-700 text-white"
+                  disabled={selectedIds.length === 0} onClick={() => openBulk('approve')} data-testid="att-bulk-approve">
+                  Approve Selected
+                </Button>
+                <Button size="sm" variant="outline" className="h-7 border-red-500 text-red-600 hover:bg-red-50"
+                  disabled={selectedIds.length === 0} onClick={() => openBulk('reject')} data-testid="att-bulk-reject">
+                  Disapprove Selected
+                </Button>
+                {selectedIds.length > 0 && (
+                  <Button size="sm" variant="ghost" className="h-7" onClick={() => setSel({})} data-testid="att-bulk-clear">Clear</Button>
+                )}
+              </div>
+            </div>
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-8"></TableHead>
                   <TableHead>Employee</TableHead>
                   <TableHead>Date</TableHead>
                   <TableHead>In / Out</TableHead>
@@ -217,6 +297,12 @@ export const AttendancePendingApprovals = ({ entityId }) => {
               <TableBody>
                 {records.map((r) => (
                   <TableRow key={r.attendance_id} data-testid={`pending-att-${r.attendance_id}`}>
+                    <TableCell>
+                      <input type="checkbox" className="w-4 h-4 accent-[#DC2626]"
+                        checked={!!sel[r.attendance_id]}
+                        onChange={(e) => setSel(prev => ({ ...prev, [r.attendance_id]: e.target.checked }))}
+                        data-testid={`att-bulk-check-${r.attendance_id}`} />
+                    </TableCell>
                     <TableCell>
                       <p className="font-medium">{r.employee_name}</p>
                       <code className="text-xs text-slate-500">{r.employee_id}</code>
@@ -243,6 +329,81 @@ export const AttendancePendingApprovals = ({ entityId }) => {
           </div>
         )}
       </CardContent>
+
+      {/* Bulk decide dialog — one decision applied to every selected flagged record */}
+      <Dialog open={bulkOpen} onOpenChange={o => !o && setBulkOpen(false)}>
+        <DialogContent className="max-w-lg" data-testid="att-bulk-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {decision === 'approve' ? 'Approve' : 'Disapprove'} {selectedIds.length} flagged record(s)
+            </DialogTitle>
+            <DialogDescription>
+              The same decision and reason are applied to each selected record.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 mt-1">
+            {decision === 'approve' ? (
+              <div>
+                <Label className="text-xs">Mark day as</Label>
+                <Select value={markAs} onValueChange={setMarkAs}>
+                  <SelectTrigger data-testid="att-bulk-mark-as"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="present">Full Present (no deduction)</SelectItem>
+                    <SelectItem value="half_day">Half Day</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <Label className="text-xs">Deduction</Label>
+                  <Select value={deduction} onValueChange={setDeduction}>
+                    <SelectTrigger data-testid="att-bulk-deduction"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="lop">Loss of Pay (mark absent)</SelectItem>
+                      <SelectItem value="half_day_leave">Half day from leave balance</SelectItem>
+                      <SelectItem value="full_day_leave">Full day from leave balance</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {deduction !== 'lop' && (
+                  <div>
+                    <Label className="text-xs">Leave type to deduct</Label>
+                    <Select value={leaveType} onValueChange={setLeaveType}>
+                      <SelectTrigger data-testid="att-bulk-leave-type"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {leaveTypes.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </>
+            )}
+            <div>
+              <Label className="text-xs">Reason</Label>
+              <Select value={reasonPick} onValueChange={setReasonPick}>
+                <SelectTrigger data-testid="att-bulk-reason-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {APPROVE_REASONS.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {reasonPick === 'Other' && (
+                <Input className="mt-2" placeholder="Type the reason" value={customReason}
+                  onChange={(e) => setCustomReason(e.target.value)} data-testid="att-bulk-custom-reason" />
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="outline" onClick={() => setBulkOpen(false)}>Cancel</Button>
+              <Button disabled={saving} onClick={submitBulk}
+                className={decision === 'approve' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-red-600 hover:bg-red-700 text-white'}
+                data-testid="att-bulk-confirm">
+                {saving && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}
+                {decision === 'approve' ? 'Approve Selected' : 'Disapprove Selected'}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!dialog} onOpenChange={() => setDialog(null)}>
         <DialogContent className="max-w-lg">

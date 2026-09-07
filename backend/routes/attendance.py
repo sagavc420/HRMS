@@ -490,7 +490,7 @@ async def get_employee_analytics(employee_id: str, month: Optional[str] = None, 
         raise HTTPException(status_code=404, detail="Employee not found")
 
     analytics = await compute_employee_analytics(employee_id, month)
-    analytics["employee_name"] = f"{employee.get('first_name', '')} {employee.get('last_name', '')}"
+    analytics["employee_name"] = full_name(employee)
     analytics["department"] = employee.get("department", "")
     analytics["designation"] = employee.get("designation", "")
     return analytics
@@ -518,7 +518,7 @@ async def get_attendance_analytics(
     emp_analytics = []
     for emp in employees:
         a = await compute_employee_analytics(emp["employee_id"], month)
-        a["employee_name"] = f"{emp.get('first_name', '')} {emp.get('last_name', '')}"
+        a["employee_name"] = full_name(emp)
         a["department"] = emp.get("department", "")
         a["designation"] = emp.get("designation", "")
         emp_analytics.append(a)
@@ -662,7 +662,7 @@ async def comprehensive_attendance_report(
             return employee_cache[emp_id]
         ep = await db.employees.find_one(
             {"employee_id": emp_id},
-            {"_id": 0, "first_name": 1, "last_name": 1, "department": 1,
+            {"_id": 0, "first_name": 1, "middle_name": 1, "last_name": 1, "department": 1,
              "designation": 1, "entity_id": 1, "email": 1, "employee_id": 1}
         ) or {}
         employee_cache[emp_id] = ep
@@ -717,7 +717,7 @@ async def comprehensive_attendance_report(
         enriched.append({
             "attendance_id": r.get("attendance_id"),
             "employee_id": r.get("employee_id"),
-            "employee_name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip() or r.get("employee_id"),
+            "employee_name": full_name(emp) or r.get("employee_id"),
             "department": emp.get("department", ""),
             "designation": emp.get("designation", ""),
             "entity_id": r.get("entity_id"),
@@ -819,32 +819,24 @@ async def get_pending_attendance_approvals(entity_id: Optional[str] = None,
     records = await db.attendance.find(q, {"_id": 0}).sort("date", -1).to_list(500)
     emp_ids = list({r.get("employee_id") for r in records if r.get("employee_id")})
     emps = await db.employees.find({"employee_id": {"$in": emp_ids}},
-                                   {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1}).to_list(len(emp_ids) + 5)
+                                   {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1, "department": 1}).to_list(len(emp_ids) + 5)
     emap = {e["employee_id"]: e for e in emps}
     for r in records:
         e = emap.get(r.get("employee_id"), {})
-        r["employee_name"] = f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or r.get("employee_id")
+        r["employee_name"] = full_name(e) or r.get("employee_id")
         r["department"] = e.get("department", "")
         r["flags"] = _flag_reasons(r)
     return records
 
 
-@router.post("/attendance/{attendance_id}/decision")
-async def decide_pending_attendance(attendance_id: str, request: Request,
-                                    current_user: dict = Depends(get_current_user)):
-    """Fully customizable HR decision on a pending attendance record.
-    Approve: {"decision":"approve","mark_as":"present"|"half_day","reason":"Movement Allowed"|"On Duty"|custom}
-    Reject:  {"decision":"reject","deduction":"lop"|"half_day_leave"|"full_day_leave","leave_type":"Casual Leave","reason":"..."}
-    """
-    if current_user.get("role") not in ATT_APPROVAL_ROLES:
-        raise HTTPException(status_code=403, detail="Only HR/Admin can decide attendance approvals")
+async def _apply_attendance_decision(attendance_id: str, body: dict, current_user: dict) -> dict:
+    """One flagged attendance record decided. Shared by the single and bulk routes."""
     rec = await db.attendance.find_one({"attendance_id": attendance_id}, {"_id": 0})
     if not rec:
         raise HTTPException(status_code=404, detail="Attendance record not found")
     if rec.get("status") != "pending_approval":
         raise HTTPException(status_code=400, detail="This record is not pending approval")
 
-    body = await request.json()
     decision = (body.get("decision") or "").lower()
     reason = (body.get("reason") or "").strip()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -886,8 +878,8 @@ async def decide_pending_attendance(attendance_id: str, request: Request,
     days = 0.5 if deduction == "half_day_leave" else 1.0
 
     emp = await db.employees.find_one({"employee_id": rec["employee_id"]},
-                                      {"_id": 0, "first_name": 1, "last_name": 1})
-    emp_name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip() if emp else rec["employee_id"]
+                                      {"_id": 0, "first_name": 1, "middle_name": 1, "last_name": 1})
+    emp_name = full_name(emp) if emp else rec["employee_id"]
 
     # Create the approved leave so payroll counts the day / half-day as PAID leave
     leave_doc = {
@@ -930,6 +922,49 @@ async def decide_pending_attendance(attendance_id: str, request: Request,
     await log_audit(current_user, "reject", "attendance", attendance_id,
                     f"Rejected pending attendance ({rec.get('employee_id')} {rec.get('date')}) — deducted {days} day(s) {leave_type}. Reason: {reason or 'N/A'}")
     return {"message": f"Decision saved — {days} day(s) deducted from {leave_type} balance"}
+
+
+@router.post("/attendance/{attendance_id}/decision")
+async def decide_pending_attendance(attendance_id: str, request: Request,
+                                    current_user: dict = Depends(get_current_user)):
+    """HR decision on one flagged attendance record.
+    Approve: {"decision":"approve","mark_as":"present"|"half_day","reason":"..."}
+    Reject:  {"decision":"reject","deduction":"lop"|"half_day_leave"|"full_day_leave","leave_type":"..."}
+    """
+    if current_user.get("role") not in ATT_APPROVAL_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can decide attendance approvals")
+    return await _apply_attendance_decision(attendance_id, await request.json(), current_user)
+
+
+@router.post("/attendance/bulk-decision")
+async def bulk_decide_pending_attendance(request: Request, current_user: dict = Depends(get_current_user)):
+    """Decide many flagged records in one go — same decision applied to each."""
+    if current_user.get("role") not in ATT_APPROVAL_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR/Admin can decide attendance approvals")
+    body = await request.json()
+    ids = [str(i) for i in (body.get("attendance_ids") or []) if i]
+    if not ids:
+        raise HTTPException(status_code=400, detail="Select at least one flagged record")
+    if len(ids) > 300:
+        raise HTTPException(status_code=400, detail="Please process at most 300 records at a time")
+    if (body.get("decision") or "").lower() not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="decision must be approve or reject")
+    if (body.get("decision") or "").lower() == "reject" and not (body.get("reason") or "").strip():
+        raise HTTPException(status_code=400, detail="Please give a reason when disapproving")
+
+    done, failed = [], []
+    for aid in ids:
+        try:
+            await _apply_attendance_decision(aid, body, current_user)
+            done.append(aid)
+        except HTTPException as e:
+            failed.append({"attendance_id": aid, "error": e.detail})
+        except Exception as e:
+            logger.error(f"bulk attendance decision failed for {aid}: {e}")
+            failed.append({"attendance_id": aid, "error": "Unexpected error"})
+    verb = "approved" if (body.get("decision") or "").lower() == "approve" else "disapproved"
+    return {"processed": len(done), "failed": failed,
+            "message": f"{len(done)} record(s) {verb}" + (f", {len(failed)} could not be processed" if failed else "")}
 
 
 @router.get("/attendance/monthly-report")
@@ -1049,7 +1084,7 @@ async def monthly_attendance_report(
                 summary["absent"] += 1
         rows.append(row)
 
-    emp_name = f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip()
+    emp_name = full_name(emp)
     if format == "excel":
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill, Alignment
@@ -1317,11 +1352,11 @@ async def get_decided_attendance_approvals(entity_id: Optional[str] = None,
     records = await db.attendance.find(q, {"_id": 0}).sort("hr_decision.decided_at", -1).to_list(300)
     emp_ids = list({r.get("employee_id") for r in records if r.get("employee_id")})
     emps = await db.employees.find({"employee_id": {"$in": emp_ids}},
-                                   {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1}).to_list(len(emp_ids) + 5)
+                                   {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1, "department": 1}).to_list(len(emp_ids) + 5)
     emap = {e["employee_id"]: e for e in emps}
     for r in records:
         e = emap.get(r.get("employee_id"), {})
-        r["employee_name"] = f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or r.get("employee_id")
+        r["employee_name"] = full_name(e) or r.get("employee_id")
         r["department"] = e.get("department", "")
         r["flags"] = _flag_reasons(r)
     return records
@@ -1391,9 +1426,9 @@ async def find_duplicate_attendance(from_date: Optional[str] = None, to_date: Op
     ]
     groups = await db.attendance.aggregate(pipeline).to_list(2000)
     emp_ids = list({g["_id"]["employee_id"] for g in groups})
-    names = {e["employee_id"]: f"{e.get('first_name','')} {e.get('last_name','')}".strip()
+    names = {e["employee_id"]: full_name(e)
              for e in await db.employees.find({"employee_id": {"$in": emp_ids}},
-                                              {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1}).to_list(5000)}
+                                              {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1}).to_list(5000)}
     rows = [{"employee_id": g["_id"]["employee_id"],
              "employee_name": names.get(g["_id"]["employee_id"], g["_id"]["employee_id"]),
              "date": g["_id"]["date"], "count": g["count"],
