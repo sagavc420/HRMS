@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -23,6 +23,7 @@ import {
 import { toast } from 'sonner';
 import { RecalculateBalancesDialog } from '../components/RecalculateBalances';
 import { BalanceAuditDialog } from '../components/BalanceAudit';
+import { UsedDaysDialog } from '../components/UsedDaysDialog';
 import { CompOffRegister } from '../components/CompOffRegister';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
@@ -726,6 +727,8 @@ function AllBalancesTab({ selectedEntity }) {
   const [delAll, setDelAll] = useState(false);
   const [editRow, setEditRow] = useState(null);
   const [editForm, setEditForm] = useState({ leave_type: '', new_total: '', reason: '' });
+  const [usedRow, setUsedRow] = useState(null);      // row whose USED days are being corrected
+  const [usedType, setUsedType] = useState('');
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -872,7 +875,13 @@ function AllBalancesTab({ selectedEntity }) {
                           </TableCell>
                         );
                       })}
-                      <TableCell className="text-right">
+                      <TableCell className="text-right whitespace-nowrap">
+                        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                          onClick={() => { setUsedType(''); setUsedRow(r); }}
+                          title="Correct used days (allotted stays unchanged)"
+                          data-testid={`bal-used-${r.employee_id}`}>
+                          Used
+                        </Button>
                         <Button variant="ghost" size="sm" className="h-7 px-2"
                           onClick={() => { setEditRow(r); setEditForm({ leave_type: '', new_total: '', reason: '' }); }}
                           data-testid={`bal-edit-${r.employee_id}`}>
@@ -890,6 +899,15 @@ function AllBalancesTab({ selectedEntity }) {
           </CardContent>
         </Card>
       )}
+
+      <UsedDaysDialog
+        open={!!usedRow}
+        employee={usedRow}
+        leaveTypes={usedRow ? Object.keys(usedRow.balances || {}).sort() : []}
+        defaultType={usedType}
+        onClose={() => setUsedRow(null)}
+        onDone={fetchRows}
+      />
 
       {/* Bulk Delete Dialog */}
       <Dialog open={delDialog} onOpenChange={setDelDialog}>
@@ -973,6 +991,128 @@ function AllBalancesTab({ selectedEntity }) {
           </div>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function CorrectUsedTab({ selectedEntity }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [target, setTarget] = useState(null); // { row, leave_type }
+
+  const fetchRows = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : '';
+      const res = await fetch(`${API_URL}/api/leaves/balances/all${params}`, { headers: getHeaders(), credentials: 'include' });
+      if (res.ok) setRows(await res.json());
+    } catch { toast.error('Failed to load balances'); }
+    finally { setLoading(false); }
+  }, [selectedEntity]);
+
+  useEffect(() => { fetchRows(); }, [fetchRows]);
+
+  const allTypes = [...new Set(rows.flatMap(r => Object.keys(r.balances || {})))].sort();
+
+  // One line per staff member × leave policy
+  const lines = [];
+  rows.forEach(r => {
+    Object.entries(r.balances || {}).forEach(([type, b]) => {
+      if (typeFilter !== 'all' && type !== typeFilter) return;
+      const s = search.trim().toLowerCase();
+      if (s && !r.employee_name.toLowerCase().includes(s) && !r.employee_id.toLowerCase().includes(s)) return;
+      lines.push({ row: r, type, ...b });
+    });
+  });
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Correct Used Days</CardTitle>
+          <CardDescription>
+            Pick a leave policy and staff member. The allotted days stay locked — only the used days can be edited,
+            and the balance recalculates automatically.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex flex-col md:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <Input placeholder="Search staff name or ID..." className="pl-10" value={search}
+                onChange={e => setSearch(e.target.value)} data-testid="used-search" />
+            </div>
+            <Select value={typeFilter} onValueChange={setTypeFilter}>
+              <SelectTrigger className="md:w-64" data-testid="used-type-filter"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Leave Policies</SelectItem>
+                {allTypes.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Leave Policy</TableHead>
+                    <TableHead>Staff Name</TableHead>
+                    <TableHead className="text-center">Allotted</TableHead>
+                    <TableHead className="text-center">Used</TableHead>
+                    <TableHead className="text-center">Balance</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {lines.slice(0, 400).map(l => (
+                    <TableRow key={`${l.row.employee_id}-${l.type}`} data-testid={`used-row-${l.row.employee_id}-${l.type.replace(/\s+/g, '-')}`}>
+                      <TableCell className="text-sm font-medium">{l.type}</TableCell>
+                      <TableCell>
+                        <p className="text-sm">{l.row.employee_name}</p>
+                        <code className="text-xs text-slate-400">{l.row.employee_id}</code>
+                      </TableCell>
+                      <TableCell className="text-center text-sm">{l.total}</TableCell>
+                      <TableCell className="text-center text-sm font-semibold">{l.used}</TableCell>
+                      <TableCell className="text-center text-sm">{l.balance}</TableCell>
+                      <TableCell className="text-right">
+                        <Button size="sm" variant="outline" className="h-7 text-xs"
+                          onClick={() => setTarget({ row: l.row, leave_type: l.type })}
+                          data-testid={`used-edit-${l.row.employee_id}-${l.type.replace(/\s+/g, '-')}`}>
+                          <Edit className="w-3.5 h-3.5 mr-1" /> Edit Used
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {lines.length === 0 && (
+                    <TableRow><TableCell colSpan={6} className="text-center py-10 text-slate-500 text-sm">No leave balances found</TableCell></TableRow>
+                  )}
+                </TableBody>
+              </Table>
+              {lines.length > 400 && (
+                <p className="text-xs text-slate-500 p-3">Showing the first 400 rows — narrow the search to see more.</p>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <UsedDaysDialog
+        open={!!target}
+        employee={target?.row}
+        leaveTypes={target ? Object.keys(target.row.balances || {}).sort() : []}
+        defaultType={target?.leave_type || ''}
+        onClose={() => setTarget(null)}
+        onDone={fetchRows}
+      />
     </div>
   );
 }
@@ -1088,6 +1228,9 @@ export default function LeavePolicy() {
               <TabsTrigger value="balances" data-testid="tab-balances">
                 <FileText className="w-3.5 h-3.5 mr-1.5" />All Balances
               </TabsTrigger>
+              <TabsTrigger value="used-days" data-testid="tab-used-days">
+                <Edit className="w-3.5 h-3.5 mr-1.5" />Correct Used Days
+              </TabsTrigger>
               <TabsTrigger value="comp-off" data-testid="tab-comp-off-register">
                 <Clock className="w-3.5 h-3.5 mr-1.5" />Comp-Off Register
               </TabsTrigger>
@@ -1106,6 +1249,9 @@ export default function LeavePolicy() {
         </TabsContent>
         <TabsContent value="balances">
           <AllBalancesTab selectedEntity={selectedEntity} />
+        </TabsContent>
+        <TabsContent value="used-days">
+          <CorrectUsedTab selectedEntity={selectedEntity} />
         </TabsContent>
         <TabsContent value="comp-off">
           <CompOffRegister selectedEntity={selectedEntity} />

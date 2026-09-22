@@ -17,6 +17,7 @@ from config import DEFAULT_LEAVE_APPROVAL_HIERARCHY
 from models import (ApprovalHierarchy, ApprovalHierarchyCreate, ApprovalHierarchyUpdate,
                     ApprovalLevel, LeaveApprovalAction, LeaveRequest, LeaveRequestCreate)
 from helpers.audit import log_audit
+from helpers.names import full_name
 from helpers import comp_off
 
 logger = logging.getLogger(__name__)
@@ -456,10 +457,10 @@ async def create_leave_request(leave_data: LeaveRequestCreate, current_user: dic
     if not (leave_dict.get("employee_name") or "").strip():
         emp_doc = await db.employees.find_one(
             {"employee_id": leave_dict.get("employee_id")},
-            {"_id": 0, "first_name": 1, "last_name": 1}
+            {"_id": 0, "first_name": 1, "middle_name": 1, "last_name": 1}
         )
         if emp_doc:
-            leave_dict["employee_name"] = f"{emp_doc.get('first_name', '')} {emp_doc.get('last_name', '')}".strip()
+            leave_dict["employee_name"] = full_name(emp_doc)
     leave_dict["created_at"] = leave_dict["created_at"].isoformat()
     leave_dict["updated_at"] = leave_dict["updated_at"].isoformat()
     leave_dict["hierarchy_id"] = hierarchy["hierarchy_id"] if hierarchy else "default"
@@ -610,9 +611,9 @@ async def get_leave_requests(
         ids = list({l.get("employee_id") for l in missing if l.get("employee_id")})
         emps = await db.employees.find(
             {"employee_id": {"$in": ids}},
-            {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1}
+            {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1}
         ).to_list(len(ids) + 5)
-        nm = {e["employee_id"]: f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() for e in emps}
+        nm = {e["employee_id"]: full_name(e) for e in emps}
         for l in missing:
             name = nm.get(l.get("employee_id"))
             if name:
@@ -864,8 +865,8 @@ async def get_my_pending_approvals(current_user: dict = Depends(get_current_user
     if missing:
         ids = list({l.get("employee_id") for l in missing if l.get("employee_id")})
         emps = await db.employees.find({"employee_id": {"$in": ids}},
-                                       {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1}).to_list(len(ids) + 5)
-        nm = {e["employee_id"]: f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() for e in emps}
+                                       {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1}).to_list(len(ids) + 5)
+        nm = {e["employee_id"]: full_name(e) for e in emps}
         for l in missing:
             if nm.get(l.get("employee_id")):
                 l["employee_name"] = nm[l["employee_id"]]
@@ -1073,7 +1074,7 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
         # Get employee details
         employee = await db.employees.find_one({"employee_id": leave["employee_id"]}, {"_id": 0})
         if employee:
-            emp_name = f"{employee.get('first_name', '')} {employee.get('last_name', '')}"
+            emp_name = full_name(employee)
             emp_email = employee.get("email", "")
             
             # Notify employee about status change
@@ -1390,7 +1391,7 @@ async def apply_leave_policy_to_employee(
         "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
         "action": "policy_applied",
         "employee_id": employee_id,
-        "employee_name": f"{emp.get('first_name','')} {emp.get('last_name','')}",
+        "employee_name": full_name(emp),
         "entity_id": emp.get("entity_id"),
         "policy_id": policy_id,
         "policy_name": policy.get("name"),
@@ -1471,7 +1472,7 @@ async def modify_employee_leave_balance(
         "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
         "action": "individual_modification",
         "employee_id": employee_id,
-        "employee_name": f"{emp.get('first_name','')} {emp.get('last_name','')}",
+        "employee_name": full_name(emp),
         "entity_id": emp.get("entity_id"),
         "leave_type": leave_type,
         "old_total": old_total,
@@ -1509,6 +1510,111 @@ async def get_leave_policy_logs(
 
 
 
+@router.get("/leaves/balance/{employee_id}/used-breakdown")
+async def used_days_breakdown(employee_id: str, leave_type: str, year: Optional[str] = None,
+                              current_user: dict = Depends(get_current_user)):
+    """What the system counted as USED for one staff member and one leave policy,
+    with the exact records behind it (so a 4 vs 4.5 difference is visible)."""
+    if current_user.get("role") not in ("hr", "admin", "super_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can view used-day breakdowns")
+    emp = await db.employees.find_one({"employee_id": employee_id},
+                                      {"_id": 0, "first_name": 1, "middle_name": 1, "last_name": 1,
+                                       "department": 1, "employee_id": 1})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    yr = (year or str(datetime.now(timezone.utc).year)).strip()
+    lv_q: dict = {"employee_id": employee_id, "status": "approved"}
+    if yr.lower() != "all":
+        lv_q["start_date"] = {"$regex": f"^{yr}"}
+    approved = await db.leave_requests.find(
+        lv_q, {"_id": 0, "leave_id": 1, "leave_type": 1, "days": 1, "total_days": 1,
+               "paid_days": 1, "unpaid_days": 1, "half_day": 1, "half_day_session": 1,
+               "start_date": 1, "end_date": 1}).to_list(5000)
+    wanted = norm_type(leave_type)
+    records, computed = [], 0.0
+    for lv in approved:
+        if norm_type(lv.get("leave_type")) != wanted:
+            continue
+        paid = leave_paid_days(lv)
+        computed = round(computed + paid, 2)
+        records.append({
+            "leave_id": lv.get("leave_id"), "start_date": lv.get("start_date"),
+            "end_date": lv.get("end_date"), "days": lv.get("days"),
+            "paid_days": paid, "half_day": bool(lv.get("half_day")),
+            "half_day_session": lv.get("half_day_session"),
+        })
+    records.sort(key=lambda r: r.get("start_date") or "")
+    bal = await db.leave_balances.find_one(
+        {"employee_id": employee_id, "leave_type": leave_type}, {"_id": 0}) or {}
+    total = round(float(bal.get("total") or 0), 2)
+    used = round(float(bal.get("used") or 0), 2)
+    return {
+        "employee_id": employee_id, "employee_name": full_name(emp),
+        "department": emp.get("department"), "leave_type": leave_type, "year": yr,
+        "allotted": total, "used": used, "balance": round(float(bal.get("balance") or 0), 2),
+        "computed_used": computed, "difference": round(used - computed, 2),
+        "records": records, "is_comp_off": comp_off.is_comp_off(leave_type),
+    }
+
+
+@router.put("/leaves/balance/{employee_id}/used")
+async def set_used_days(employee_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+    """Correct only the USED days. Allotted stays exactly as it is and the
+    balance is recomputed as allotted − used."""
+    if current_user.get("role") not in ("hr", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can correct used days")
+    body = await request.json()
+    leave_type = (body.get("leave_type") or "").strip()
+    if not leave_type:
+        raise HTTPException(status_code=400, detail="leave_type is required")
+    try:
+        used = round(float(body.get("used")), 2)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="used must be a number (0.5 steps allowed)")
+    if used < 0:
+        raise HTTPException(status_code=400, detail="Used days cannot be negative")
+    reason = (body.get("reason") or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Please state why the used days are being corrected")
+
+    emp = await db.employees.find_one({"employee_id": employee_id},
+                                      {"_id": 0, "first_name": 1, "middle_name": 1, "last_name": 1})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    existing = await db.leave_balances.find_one(
+        {"employee_id": employee_id, "leave_type": leave_type}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"No {leave_type} balance found for this employee")
+    total = round(float(existing.get("total") or 0), 2)
+    if used > total:
+        raise HTTPException(status_code=400,
+                            detail=f"Used ({used}) cannot be more than the allotted {total} day(s)")
+    old_used = round(float(existing.get("used") or 0), 2)
+    new_balance = round(max(total - used, 0), 2)
+
+    await db.leave_balances.update_one(
+        {"employee_id": employee_id, "leave_type": leave_type},
+        {"$set": {"used": used, "balance": new_balance}})
+    await db.leave_balance_logs.insert_one({
+        "log_id": f"lbl_{uuid.uuid4().hex[:10]}",
+        "employee_id": employee_id, "employee_name": full_name(emp), "leave_type": leave_type,
+        "action": "used_correction", "old_used": old_used, "new_used": used,
+        "total": total, "new_balance": new_balance, "reason": reason,
+        "changed_by": current_user.get("user_id"), "changed_by_name": current_user.get("name"),
+        "changed_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await log_audit(current_user, "update", "leave_balance", employee_id,
+                    f"Used days for {leave_type} corrected {old_used} -> {used} "
+                    f"(allotted {total}, balance {new_balance}). Reason: {reason}")
+    warning = None
+    if comp_off.is_comp_off(leave_type):
+        warning = ("Compensatory off is normally driven by the comp-off ledger — a ledger resync "
+                   "will overwrite this manual correction.")
+    return {"message": f"Used days updated to {used}. Balance is now {new_balance} of {total}.",
+            "employee_id": employee_id, "leave_type": leave_type, "allotted": total,
+            "used": used, "balance": new_balance, "warning": warning}
+
+
 @router.post("/leaves/balance/bulk-assign")
 async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get_current_user)):
     """Assign a leave quota to many employees at once.
@@ -1527,7 +1633,7 @@ async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get
 
     emps = await db.employees.find(
         {"employee_id": {"$in": employee_ids}},
-        {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "entity_id": 1}
+        {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1, "entity_id": 1}
     ).to_list(len(employee_ids) + 5)
     updated = 0
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -1563,7 +1669,7 @@ async def bulk_assign_leave_balance(body: dict, current_user: dict = Depends(get
             "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
             "action": "bulk_assignment",
             "employee_id": emp["employee_id"],
-            "employee_name": f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip(),
+            "employee_name": full_name(emp),
             "entity_id": emp.get("entity_id"),
             "leave_type": leave_type,
             "old_total": old_total,
@@ -1605,7 +1711,7 @@ async def get_all_leave_balances(
         q["designation"] = designation
 
     employees = await db.employees.find(
-        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1,
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1, "department": 1,
             "designation": 1, "category": 1, "entity_id": 1, "display_order": 1}
     ).to_list(5000)
     employees.sort(key=lambda e: (
@@ -1624,7 +1730,7 @@ async def get_all_leave_balances(
     for e in employees:
         rows.append({
             "employee_id": e["employee_id"],
-            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip(),
+            "employee_name": full_name(e),
             "department": e.get("department"),
             "designation": e.get("designation"),
             "category": e.get("category"),
@@ -1664,7 +1770,7 @@ async def recalculate_leave_balances(body: dict, current_user: dict = Depends(ge
         q["employee_id"] = {"$in": only_ids}
 
     employees = await db.employees.find(
-        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1,
             "department": 1, "designation": 1, "leave_policy_id": 1, "display_order": 1}
     ).to_list(5000)
     employees.sort(key=lambda e: (
@@ -1706,7 +1812,7 @@ async def recalculate_leave_balances(body: dict, current_user: dict = Depends(ge
             total, source = float(old.get("total") or 0), "existing"
         else:
             rows.append({"employee_id": emp_id,
-                         "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+                         "employee_name": full_name(e),
                          "department": e.get("department"), "skipped": True,
                          "used": round(used_by_emp.get(emp_id, 0), 1),
                          "note": "No policy assigned & no default total given"})
@@ -1717,7 +1823,7 @@ async def recalculate_leave_balances(body: dict, current_user: dict = Depends(ge
                    or old.get("used", 0) != used)
         rows.append({
             "employee_id": emp_id,
-            "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+            "employee_name": full_name(e),
             "department": e.get("department"),
             "old_total": old.get("total"), "old_balance": old.get("balance"),
             "used": used, "new_total": total, "new_balance": new_balance,
@@ -1773,7 +1879,7 @@ async def audit_leave_balances(entity_id: Optional[str] = None, year: Optional[s
         q["employee_id"] = employee_id
 
     employees = await db.employees.find(
-        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1,
             "department": 1, "is_active": 1}).to_list(10000)
     emp_map = {e["employee_id"]: e for e in employees}
     emp_ids = list(emp_map.keys())
@@ -1816,7 +1922,7 @@ async def audit_leave_balances(entity_id: Optional[str] = None, year: Optional[s
         e = emp_map[b["employee_id"]]
         rows.append({
             "employee_id": b["employee_id"],
-            "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+            "employee_name": full_name(e),
             "department": e.get("department"), "is_active": e.get("is_active", True),
             "leave_type": b.get("leave_type"), "total": total,
             "recorded_used": recorded_used, "actual_used": real_used,
@@ -1839,7 +1945,7 @@ async def audit_leave_balances(entity_id: Optional[str] = None, year: Optional[s
                       if lv["employee_id"] == emp and norm(lv.get("leave_type")) == lt_norm), lt_norm)
         rows.append({
             "employee_id": emp,
-            "employee_name": f"{e.get('first_name','')} {e.get('last_name','')}".strip(),
+            "employee_name": full_name(e),
             "department": e.get("department"), "is_active": e.get("is_active", True),
             "leave_type": label, "total": 0.0,
             "recorded_used": 0.0, "actual_used": used,
@@ -1865,7 +1971,7 @@ async def audit_leave_balances(entity_id: Optional[str] = None, year: Optional[s
             continue
         unconfigured.append({
             "employee_id": e["employee_id"],
-            "employee_name": f"{m.get('first_name','')} {m.get('last_name','')}".strip(),
+            "employee_name": full_name(m),
             "department": m.get("department"),
             "has_policy": bool(e.get("leave_policy_id")),
             "has_balance_rows": e["employee_id"] in with_rows,
@@ -2181,7 +2287,7 @@ async def comp_off_register(entity_id: Optional[str] = None,
         from helpers.entity_tree import get_descendant_entity_ids
         q["entity_id"] = {"$in": await get_descendant_entity_ids(scope_entity)}
     employees = await db.employees.find(
-        q, {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1, "department": 1,
+        q, {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1, "department": 1,
             "display_order": 1}).to_list(5000)
     emp_map = {e["employee_id"]: e for e in employees}
     emp_ids = list(emp_map.keys())
@@ -2245,7 +2351,7 @@ async def comp_off_register(entity_id: Optional[str] = None,
         active_credited = round(sum(c["remaining_days"] for c in emp_credits if c["status"] in ("active", "expiring_soon")), 1)
         rows.append({
             "employee_id": eid,
-            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or eid,
+            "employee_name": full_name(e) or eid,
             "department": e.get("department"),
             "display_order": e.get("display_order"),
             "credits": emp_credits,
@@ -2317,7 +2423,7 @@ async def leave_records_report(
     emp_ids = list({l.get("employee_id") for l in leaves})
     emps = {e["employee_id"]: e for e in await db.employees.find(
         {"employee_id": {"$in": emp_ids}},
-        {"_id": 0, "employee_id": 1, "first_name": 1, "last_name": 1,
+        {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1,
          "department": 1, "category": 1, "designation": 1}).to_list(len(emp_ids) + 5)}
     rows = []
     for l in leaves:
@@ -2331,7 +2437,7 @@ async def leave_records_report(
         rows.append({
             "leave_id": l.get("leave_id"),
             "employee_id": l.get("employee_id"),
-            "employee_name": f"{e.get('first_name', '')} {e.get('last_name', '')}".strip() or l.get("employee_name") or l.get("employee_id"),
+            "employee_name": full_name(e) or l.get("employee_name") or l.get("employee_id"),
             "department": dept, "category": cat, "designation": e.get("designation") or "",
             "leave_type": l.get("leave_type"), "start_date": l.get("start_date"),
             "end_date": l.get("end_date"), "days": l.get("days"),

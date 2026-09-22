@@ -1172,3 +1172,27 @@ approves them and blocks an empty rejection reason.
   leave → 200 (records set to present + hr_half_day, 2 regularization leaves created); re-deciding
   an already decided record returns it in `failed[]`. UI: select-all → "5 selected" → Approve
   Selected → dialog → all rows cleared from Pending.
+
+### Iteration 91 (Sep 22, 2026) — Correct "Used" leave days (allotted stays locked)
+Reported: Pratik Swami took 4 Casual Leaves but the system showed 4.5 used.
+- NEW `GET /api/leaves/balance/{employee_id}/used-breakdown?leave_type=&year=all` — returns
+  allotted, stored used, the system-computed used (sum of `leave_paid_days` over approved records),
+  the difference and every contributing record (dates, days, paid_days, half-day flag). In the test
+  case the 0.5 came from one half-day record, which is now visible to HR.
+- NEW `PUT /api/leaves/balance/{employee_id}/used` `{leave_type, used, reason}` — HR/Admin/Super
+  Admin. Sets ONLY `used`; `total` (allotted) is never touched; `balance = max(total - used, 0)`.
+  Validations: reason mandatory, used >= 0, used <= allotted. Writes a `leave_balance_logs` entry
+  (`action: used_correction`, old/new used, total, new balance, reason, who) + audit log. Comp-off
+  is allowed per user's instruction but returns a warning that a ledger resync will overwrite it.
+- Frontend `components/UsedDaysDialog.js`: Leave Policy select, Allotted (locked), Used (editable,
+  0.5 steps), live Balance, "System counted X from N records" box with a one-tap **Use this** and an
+  expandable record list, mandatory reason. Mounted in BOTH places as requested:
+  new **Leave Policy → Correct Used Days** tab (`tab-used-days`: columns Leave Policy | Staff Name |
+  Allotted | Used | Balance | Actions, with search + policy filter) and an inline **Used** button on
+  every row of the All Balances table (`bal-used-{employee_id}`).
+- Also switched the remaining leave-module name constructions to `full_name()` (middle names).
+- **Testing**: breakdown returned 4 full + 1 half = 4.5 with all 5 records; setting used=4 →
+  balance 8 of 12 with allotted unchanged; missing reason → 400; used > allotted → 400; negative →
+  400; audit log written. UI verified end to end (12 locked / 4.5 → 4 / balance 8, reason enforced,
+  record list showing the half-day). Regression: balances/all, audit, leaves, my-approvals,
+  analytics all 200 and names now include middle names.
