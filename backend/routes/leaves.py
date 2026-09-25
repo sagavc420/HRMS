@@ -1003,14 +1003,24 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
         if next_status == "approved":
             update_data["approved_by"] = current_user.get("user_id")
             total_days = leave_paid_days(leave)
-            # Partial approval: HR can pay only some days; the rest become without-pay (LOP)
-            paid_days = total_days
-            if action.paid_days is not None:
-                paid_days = max(0.0, min(float(action.paid_days), total_days))
+            # Leave Without Pay: the whole leave is unpaid — it comes off the monthly
+            # attendance / payable days only, and the leave balance is left untouched.
+            if action.lwp:
+                paid_days = 0.0
+            else:
+                # Partial approval: HR can pay only some days; the rest become without-pay (LOP)
+                paid_days = total_days
+                if action.paid_days is not None:
+                    paid_days = max(0.0, min(float(action.paid_days), total_days))
             unpaid_days = round(total_days - paid_days, 1)
             update_data["paid_days"] = paid_days
             update_data["unpaid_days"] = unpaid_days
-            if unpaid_days > 0:
+            update_data["lwp"] = bool(action.lwp)
+            if action.lwp:
+                approval_entry["comment"] = ((action.comment or "") +
+                    f" [LEAVE WITHOUT PAY — {total_days} day(s) deducted from attendance / payable days, "
+                    f"leave balance NOT deducted]").strip()
+            elif unpaid_days > 0:
                 update_data["partial_approval"] = True
                 approval_entry["comment"] = ((action.comment or "") +
                     f" [Approved {paid_days} day(s) paid, {unpaid_days} day(s) without pay]").strip()
@@ -1125,7 +1135,9 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
     try:
         if action.action == "approve" and next_status == "approved":
             extra = ""
-            if update_data.get("partial_approval"):
+            if update_data.get("lwp"):
+                extra = " as LEAVE WITHOUT PAY (no leave balance deducted; the day is unpaid in that month's salary)"
+            elif update_data.get("partial_approval"):
                 extra = f" ({update_data.get('paid_days')} paid / {update_data.get('unpaid_days')} without pay)"
             await push_notification(
                 title="✅ Leave Approved",

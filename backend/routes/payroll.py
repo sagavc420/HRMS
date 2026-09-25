@@ -51,6 +51,10 @@ async def _count_approved_leave_days(employee_id: str, month: str) -> float:
     for lv in leaves:
         if lv.get("leave_type") not in PAID_LEAVE_TYPES:
             continue
+        # Leave Without Pay: approved, but the day is NOT paid — it must not add to
+        # payable days (the balance was not deducted either).
+        if lv.get("lwp") or float(lv.get("paid_days") or 0) == 0 and lv.get("paid_days") is not None:
+            continue
         # If leave spans into adjacent months, prorate days that fall inside `month`
         s = max(lv["start_date"], month_start)
         e = min(lv["end_date"], next_month_first)
@@ -66,13 +70,37 @@ async def _count_approved_leave_days(employee_id: str, month: str) -> float:
             else:
                 days_in_month = (ed - sd).days + 1
             if lv.get("half_day"):
-                total_paid += 0.5
+                counted = 0.5
             else:
-                total_paid += max(0, days_in_month)
+                counted = max(0, days_in_month)
+            # A partially-paid approval (HR marked some days without pay) only
+            # contributes its PAID portion.
+            if lv.get("paid_days") is not None:
+                counted = min(counted, float(lv["paid_days"]))
+            total_paid += counted
         except Exception:
             # Fallback: trust the recorded `days` field
-            total_paid += float(lv.get("days") or 0)
+            total_paid += float(lv.get("paid_days") if lv.get("paid_days") is not None else lv.get("days") or 0)
     return round(total_paid, 1)
+
+
+async def _count_lwp_days(employee_id: str, month: str) -> float:
+    """Approved leave days in this month that were marked LEAVE WITHOUT PAY.
+    Shown on the attendance/payroll sheet; already excluded from payable days."""
+    month_start = f"{month}-01"
+    next_month_first = (f"{month[:4]}-{int(month[5:]) + 1:02d}-01" if int(month[5:]) < 12
+                        else f"{int(month[:4]) + 1}-01-01")
+    leaves = await db.leave_requests.find({
+        "employee_id": employee_id, "status": "approved",
+        "start_date": {"$lt": next_month_first}, "end_date": {"$gte": month_start},
+    }, {"_id": 0, "days": 1, "paid_days": 1, "unpaid_days": 1, "lwp": 1}).to_list(200)
+    total = 0.0
+    for lv in leaves:
+        if lv.get("lwp"):
+            total += float(lv.get("unpaid_days") if lv.get("unpaid_days") is not None else lv.get("days") or 0)
+        elif lv.get("unpaid_days"):
+            total += float(lv["unpaid_days"])
+    return round(total, 1)
 
 
 def _prorate(amount: float, payable_days: float, working_days: int) -> float:

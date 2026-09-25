@@ -12,6 +12,7 @@ const API_URL = process.env.REACT_APP_BACKEND_URL;
 const STATUS_COLOR = {
   P: 'text-slate-900', A: 'text-red-600', WO: 'text-slate-400',
   HO: 'text-indigo-600', L: 'text-amber-600', HD: 'text-emerald-600',
+  LWP: 'text-red-700 font-semibold',
 };
 
 const headers = () => {
@@ -193,7 +194,7 @@ export const MonthlyStatusReport = ({ entityId }) => {
                           <tr data-testid={`sr-emp-${emp.employee_id}`}>
                             <td className="emp" colSpan={(data.days || []).length + 1}>
                               Emp. Code: {emp.emp_code} &nbsp;&nbsp;&nbsp; Emp. Name: {emp.name}
-                              &nbsp;&nbsp;&nbsp;<span style={{ fontWeight: 400 }}>Total: {emp.summary.total_hours} · P {emp.summary.present} · A {emp.summary.absent} · L {emp.summary.leave}</span>
+                              &nbsp;&nbsp;&nbsp;<span style={{ fontWeight: 400 }}>Total: {emp.summary.total_hours} · P {emp.summary.present} · A {emp.summary.absent} · L {emp.summary.leave} · LWP {emp.summary.lwp || 0}</span>
                             </td>
                           </tr>
                           {[['Status', 'status'], ['InTime', 'in'], ['OutTime', 'out'], ['Total', 'total']].map(([label, key]) => (

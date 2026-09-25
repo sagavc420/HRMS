@@ -479,6 +479,9 @@ class LeaveApprovalAction(BaseModel):
     action: str
     comment: Optional[str] = None
     paid_days: Optional[float] = None  # HR partial approval: paid days; rest = without pay (LOP)
+    # Mark the WHOLE leave as Leave Without Pay: deducted from monthly attendance /
+    # payable days only, never from the leave balance
+    lwp: bool = False
     # HR / Super Admin only: grant an expired comp-off request as it is
     special_provision: bool = False
     special_remark: Optional[str] = None

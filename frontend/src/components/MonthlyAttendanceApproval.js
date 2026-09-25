@@ -627,6 +627,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
                   <TableHead className="text-center">Working</TableHead>
                   <TableHead className="text-center">Present</TableHead>
                   <TableHead className="text-center">Leaves</TableHead>
+                  <TableHead className="text-center">LWP</TableHead>
                   <TableHead className="text-center">Holidays</TableHead>
                   <TableHead className="text-center">Late (deduct)</TableHead>
                   <TableHead className="text-center">Payable</TableHead>
@@ -654,6 +655,11 @@ export function MonthlyAttendanceApproval({ entityId }) {
                     <TableCell className="text-center text-sm">{r.working_days}</TableCell>
                     <TableCell className="text-center text-sm font-semibold text-green-700">{r.present_days}</TableCell>
                     <TableCell className="text-center text-sm">{r.approved_leave_days}</TableCell>
+                    <TableCell className="text-center text-sm" data-testid={`lwp-days-${r.employee_id}`}>
+                      {r.lwp_days > 0 ? (
+                        <Badge className="bg-red-100 text-red-700 text-[10px]">{r.lwp_days}</Badge>
+                      ) : <span className="text-slate-400">0</span>}
+                    </TableCell>
                     <TableCell className="text-center text-sm">
                       {r.paid_holidays > 0 ? (
                         <Badge className="bg-blue-100 text-blue-700 text-[10px]">+{r.paid_holidays}</Badge>

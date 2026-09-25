@@ -1196,3 +1196,30 @@ Reported: Pratik Swami took 4 Casual Leaves but the system showed 4.5 used.
   400; audit log written. UI verified end to end (12 locked / 4.5 → 4 / balance 8, reason enforced,
   record list showing the half-day). Regression: balances/all, audit, leaves, my-approvals,
   analytics all 200 and names now include middle names.
+
+### Iteration 92 (Sep 25, 2026) — "Leave Without Pay (LWP)" approval option
+Requirement: while approving a leave, allow marking it LWP — deduct the day from the monthly
+attendance / payable days only, never from the leave balance, and show it as LWP so net payable
+days reduce accordingly.
+- `LeaveApprovalAction` gained `lwp: bool = False`. In `process_leave_action`, when `lwp` is set the
+  approval stores `paid_days = 0`, `unpaid_days = total`, `lwp = True`, appends
+  "[LEAVE WITHOUT PAY — … leave balance NOT deducted]" to the approval history and **skips all
+  balance / comp-off deduction**. Works for HR/HOD and for the Principal (whose `paid_days` and
+  `special_provision` are still forced off).
+- `payroll._count_approved_leave_days` now skips `lwp` records and caps every other record by its
+  `paid_days`, so unpaid days no longer inflate payable days. New `payroll._count_lwp_days()`.
+- `monthly_approval._build_snapshot` adds `lwp_days` per employee (display only — already excluded
+  from `payable_days = present + paid_leave + paid_holidays − late_deduction`).
+- Monthly Status Report: new **LWP** day code + legend entry + per-employee LWP count (screen,
+  print and Excel).
+- Frontend: third radio "Mark as Leave Without Pay (LWP)" in the standard approve dialog
+  (`approve-mode-lwp`), an LWP checkbox in the Principal's simple dialog (`final-lwp-checkbox`,
+  button becomes "Approve as LWP"), red **LWP** chip on leave rows, and an **LWP** column in the
+  Monthly Attendance Approval table (`lwp-days-{employee_id}`).
+- **Testing (live API)**: employee with CL 12/used 2, two 1-day leaves in May 2026, present all
+  other days. LWP approval → balance untouched (used stays 2.0), record `lwp: True, paid_days 0,
+  unpaid_days 1`; normal approval → used 3.0. Payroll counters: 1 paid leave day, 1 LWP day.
+  Monthly snapshot: working 31, present 29, paid leave 1, **LWP 1, payable 30** (salary prorated
+  30/31). Status report row shows `['P','LWP','L','P']` with `summary.lwp = 1` and the legend entry.
+  Principal approving with `lwp: true` → 200 and no balance deduction. UI verified: the LWP radio
+  renders in the approve dialog with the explanatory note.

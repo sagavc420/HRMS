@@ -21,7 +21,7 @@ from database import db
 from auth import get_current_user
 from helpers.audit import log_audit
 from models import MonthlyAttendanceApproval
-from routes.payroll import _count_approved_leave_days, PAID_LEAVE_TYPES  # noqa: E402
+from routes.payroll import _count_approved_leave_days, _count_lwp_days, PAID_LEAVE_TYPES  # noqa: E402
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -161,6 +161,8 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         half_days = 0.5 * len(half_dates)
         late_marks = len(late_dates)
         approved_leave_days = await _count_approved_leave_days(emp_id, month)
+        # Leave Without Pay days — excluded from payable days, shown for reference
+        lwp_days = await _count_lwp_days(emp_id, month)
 
         # Per-employee override (HR edits applied last)
         ov = overrides.get(emp_id, {})
@@ -187,6 +189,7 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             "late_marks": emp_late,
             "late_deduction": late_deduction,
             "approved_leave_days": emp_leaves,
+            "lwp_days": lwp_days,
             "paid_holidays": emp_paid_holidays,
             "payable_days": payable_days,
             "unapproved_absent_days": max(0, round(emp_working - payable_days, 1)),

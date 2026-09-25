@@ -1187,7 +1187,8 @@ async def monthly_status_report(
     leaves = await db.leave_requests.find(
         {"employee_id": {"$in": emp_ids}, "status": "approved",
          "start_date": {"$lte": m_end}, "end_date": {"$gte": m_start}},
-        {"_id": 0, "employee_id": 1, "start_date": 1, "end_date": 1, "days": 1}).to_list(20000)
+        {"_id": 0, "employee_id": 1, "start_date": 1, "end_date": 1, "days": 1,
+         "lwp": 1, "paid_days": 1}).to_list(20000)
     leave_by_emp = {}
     for lv in leaves:
         leave_by_emp.setdefault(lv["employee_id"], []).append(lv)
@@ -1209,7 +1210,8 @@ async def monthly_status_report(
     groups = {}
     for e in emps:
         rows = {"status": [], "in": [], "out": [], "total": []}
-        summary = {"present": 0, "absent": 0, "leave": 0, "week_off": 0, "holiday": 0, "half_day": 0, "hours": 0.0}
+        summary = {"present": 0, "absent": 0, "leave": 0, "lwp": 0, "week_off": 0,
+                   "holiday": 0, "half_day": 0, "hours": 0.0}
         emp_leaves = leave_by_emp.get(e["employee_id"], [])
         for d in range(1, last_day + 1):
             ds = f"{month}-{d:02d}"
@@ -1230,8 +1232,12 @@ async def monthly_status_report(
                 rows["total"].append(hm(rec.get("work_hours")))
                 continue
             if lv:
-                code = "HD" if float(lv.get("days") or 1) == 0.5 else "L"
-                summary["leave"] += 1
+                if lv.get("lwp"):
+                    code = "LWP"          # approved, but unpaid — hits payable days
+                    summary["lwp"] = summary.get("lwp", 0) + 1
+                else:
+                    code = "HD" if float(lv.get("days") or 1) == 0.5 else "L"
+                    summary["leave"] += 1
             elif ds in holidays:
                 code = "HO"
                 summary["holiday"] += 1
@@ -1262,7 +1268,7 @@ async def monthly_status_report(
         "printed_on": now_ist().strftime("%b %d %Y %H:%M"),
         "days": day_labels,
         "legend": {"P": "Present", "A": "Absent", "WO": "Weekly Off", "HO": "Holiday",
-                   "L": "On Leave", "HD": "Half Day"},
+                   "L": "On Leave", "LWP": "Leave Without Pay", "HD": "Half Day"},
         "departments": [{"name": k, "employees": v} for k, v in sorted(groups.items())],
     }
     if format == "excel":
@@ -1321,8 +1327,8 @@ def _status_report_excel(p: dict):
                 ws[f"A{ws.max_row}"].font = Font(size=8, bold=True)
             s = emp["summary"]
             ws.append([f"Present: {s['present']}", f"Half Day: {s['half_day']}", f"Leave: {s['leave']}",
-                       f"Absent: {s['absent']}", f"Weekly Off: {s['week_off']}", f"Holiday: {s['holiday']}",
-                       f"Total Duration: {s['total_hours']}"])
+                       f"LWP: {s.get('lwp', 0)}", f"Absent: {s['absent']}", f"Weekly Off: {s['week_off']}",
+                       f"Holiday: {s['holiday']}", f"Total Duration: {s['total_hours']}"])
             ws.append([])
 
     ws.column_dimensions["A"].width = 16

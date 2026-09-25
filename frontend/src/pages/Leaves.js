@@ -156,6 +156,7 @@ export default function Leaves() {
 
   const [approveDialog, setApproveDialog] = useState(null); // leave being approved by HR
   const [approveMode, setApproveMode] = useState('full');
+  const [lwp, setLwp] = useState(false);   // final-authority LWP toggle
   const [paidDaysInput, setPaidDaysInput] = useState('');
   const [approveBalances, setApproveBalances] = useState(null);
   const [specialProvision, setSpecialProvision] = useState(false);
@@ -194,6 +195,8 @@ export default function Leaves() {
   const isFinalAuthority = ['principal', 'dean', 'director'].includes(user?.role);
 
   const openApprove = (leave) => {
+    setLwp(false);
+    setApproveMode('full');
     if (isFinalAuthority) {
       setApproveDialog(leave);
       return;
@@ -224,7 +227,8 @@ export default function Leaves() {
 
   const confirmApprove = async () => {
     if (isFinalAuthority) {
-      await handleApprovalAction(approveDialog.leave_id, 'approve');
+      await handleApprovalAction(approveDialog.leave_id, 'approve', null,
+        lwp ? { lwp: true } : null);
       setApproveDialog(null);
       return;
     }
@@ -236,6 +240,12 @@ export default function Leaves() {
     }
     if (specialProvision && !specialRemark.trim()) {
       toast.error('Please add a short remark for the special provision');
+      return;
+    }
+    // Leave Without Pay overrides the paid/partial split entirely
+    if (approveMode === 'lwp') {
+      await handleApprovalAction(approveDialog.leave_id, 'approve', null, { lwp: true });
+      setApproveDialog(null);
       return;
     }
     await handleApprovalAction(approveDialog.leave_id, 'approve', paid,
@@ -1059,6 +1069,9 @@ export default function Leaves() {
                               data-testid={`bulk-check-${leave.leave_id}`} />
                             <User className="w-4 h-4 text-slate-500" />
                             <span className="font-semibold">{getEmployeeName(leave.employee_id, leave.employee_name)}</span>
+                            {leave.lwp && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-semibold" data-testid={`lwp-chip-${leave.leave_id}`}>LWP</span>
+                            )}
                             <Badge variant="outline">{leave.leave_type}</Badge>
                           </div>
                           <div className="text-sm text-slate-600">
@@ -1594,11 +1607,21 @@ export default function Leaves() {
             </DialogDescription>
           </DialogHeader>
           {isFinalAuthority ? (
-            <div className="flex justify-end gap-3 pt-2" data-testid="final-approve-actions">
+            <div className="space-y-3">
+              <label className="flex items-start gap-2 p-3 rounded-lg border border-amber-300 bg-amber-50 cursor-pointer">
+                <input type="checkbox" className="mt-0.5 w-4 h-4 accent-[#DC2626]" checked={lwp}
+                  onChange={e => setLwp(e.target.checked)} data-testid="final-lwp-checkbox" />
+                <span className="text-xs text-amber-900">
+                  <strong>Mark as Leave Without Pay (LWP)</strong> — the day is deducted from the
+                  monthly attendance / payable days only. Nothing is deducted from the leave balance.
+                </span>
+              </label>
+              <div className="flex justify-end gap-3" data-testid="final-approve-actions">
               <Button variant="outline" onClick={() => setApproveDialog(null)}>Cancel</Button>
               <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={confirmApprove} data-testid="confirm-approve-btn">
-                Approve
+                {lwp ? 'Approve as LWP' : 'Approve'}
               </Button>
+              </div>
             </div>
           ) : (
           <>
@@ -1686,6 +1709,16 @@ export default function Leaves() {
             <label className="flex items-center gap-2 text-sm cursor-pointer p-2 rounded border hover:bg-slate-50">
               <input type="radio" name="approve-mode" checked={approveMode === 'partial'} onChange={() => setApproveMode('partial')} data-testid="approve-mode-partial" />
               Approve partially — some days paid, remaining without pay
+            </label>
+            <label className="flex items-start gap-2 text-sm cursor-pointer p-2 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100">
+              <input type="radio" name="approve-mode" className="mt-1" checked={approveMode === 'lwp'} onChange={() => setApproveMode('lwp')} data-testid="approve-mode-lwp" />
+              <span className="text-amber-900">
+                <strong>Mark as Leave Without Pay (LWP)</strong>
+                <span className="block text-[11px]">
+                  All {approveDialog?.days} day(s) are deducted from the monthly attendance / payable
+                  days only. The leave balance is NOT touched.
+                </span>
+              </span>
             </label>
             {approveMode === 'partial' && (
               <div className="pl-6 space-y-1">
