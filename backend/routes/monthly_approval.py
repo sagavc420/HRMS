@@ -906,6 +906,9 @@ async def mark_days_leave_without_pay(
     emp = await db.employees.find_one({"employee_id": emp_id}, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
+    if emp.get("entity_id") != entity_id:
+        raise HTTPException(status_code=403,
+                            detail="That staff member does not belong to this institute / branch")
 
     locked = await db.monthly_attendance_approvals.find_one(
         {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0, "month": 1})

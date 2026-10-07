@@ -5,7 +5,7 @@
  * "does not match — reason & how to fix" block and the one-click fix actions only
  * appear when the days do NOT add up to the month.
  */
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { CheckCircle2, AlertTriangle, Wrench, CalendarDays, Loader2, RotateCcw } from 'lucide-react';
@@ -42,6 +42,11 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
   const [busy, setBusy] = useState(false);
   const [showDays, setShowDays] = useState(false);
   const [picked, setPicked] = useState(() => new Set(row.unexplained_dates || []));
+
+  // Keep the chip selection in sync when the snapshot refreshes or another row opens
+  useEffect(() => {
+    setPicked(new Set(row.unexplained_dates || []));
+  }, [row.employee_id, row.unexplained_dates]);
 
   const legacy = row.accounted_days === undefined || row.accounted_days === null;
   const codes = (row.day_codes || '').split('|').filter(Boolean);
@@ -179,7 +184,7 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
                   <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
                     {dates.map((d) => (
                       <button key={d} type="button" onClick={() => togglePick(d)}
-                        data-testid={`fix-date-${d}`}
+                        data-testid={`fix-date-${d}`} aria-pressed={picked.has(d)}
                         className={`px-2 py-0.5 rounded border text-[10px] font-mono transition-colors ${
                           picked.has(d)
                             ? 'bg-[#DC2626] border-[#DC2626] text-white'
