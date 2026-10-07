@@ -1223,3 +1223,36 @@ days reduce accordingly.
   30/31). Status report row shows `['P','LWP','L','P']` with `summary.lwp = 1` and the legend entry.
   Principal approving with `lwp: true` → 200 and no balance deduction. UI verified: the LWP radio
   renders in the approve dialog with the explanatory note.
+
+### Iteration 93 (Oct 7, 2026) — 0.5-day mismatch explained, monthly-approval decomposition, leave-allotment table
+Reported: "Avinash Patil (ITI) — Monthly Report tab shows 23 days present but Monthly Approval shows
+22.5, so 0.5 day missing" + decomposition/week-off/holiday separation + mismatch notification +
+"leave policy edits are not reflecting".
+1. **Root cause of 23 vs 22.5**: when a staff member works a day that ALSO has an approved HALF-DAY
+   leave, `_leave_fraction_by_date` caps attendance to 0.5 and the other 0.5 is counted as approved
+   leave — payable days stay correct (23) but the Present column reads 22.5 and nothing explained it.
+   A real inconsistency was also fixed: `payroll._count_approved_leave_days` detected half-days only
+   via the `half_day` flag while the capping helper also treated `days == 0.5` as half — now aligned
+   (flag OR days == 0.5, still capped by `paid_days`).
+2. **Snapshot decomposition** (`monthly_approval._build_snapshot`): new per-employee fields
+   `attendance_present_raw` (what the Monthly Report shows), `week_off_days` (Sundays not already
+   holidays), `leave_by_type` (new `_leave_days_by_type`, includes a "Leave Without Pay" bucket),
+   `absent_days`, `adjustments[{date, note}]`, `calc_note` and `report_match`.
+3. **Monthly Approval UI**: separate **LWP** and **Week Off** columns next to Holidays, an amber
+   notice above the table when any split day exists (`split-day-notice`), a `?` badge on affected
+   rows (`mismatch-badge-{id}`) and a click-to-expand breakdown on the payable number
+   (`why-btn-{id}` → `why-panel-{id}`) showing the full arithmetic, the leave-type split and the
+   exact date-wise reason.
+4. **Leave Policy → new "Leave Allotment" tab** (`components/PolicyQuotaTable.js`): one simple table
+   of every leave type with an Applicable switch + allotted days; **Save & Apply to All Staff** sends
+   `PUT /leave-policies/{id}` with `leave_quotas_replace` + `propagate: true`, which now updates
+   `leave_balances` for every employee on that policy (`total` changed, `used` preserved,
+   `balance` recomputed, removed types set to total 0 / `is_applicable: false`) and writes a
+   `leave_policy_logs` entry. `GET /leave-policies` now also returns `staff_count`.
+5. **Testing — testing_agent iteration_85.json: 12/12 backend pytest PASS + all 5 frontend flows
+   verified.** Snapshot for the seeded case returned present 22.5 / raw 23.0 / paid leave 0.5 /
+   payable 23.0 / report_match false / adjustment on 2026-09-15; policy propagation preserved `used`
+   and switched off removed types; regression smoke on leaves, balances, audit, payroll,
+   status-report, monthly-approval all 200. One LOW UI issue (nested `<p>` hydration warning in the
+   why-panel) was reported and **fixed** (changed to a flex `div`), plus singular/plural wording in
+   the notice. Seeded test employee EMP_TESTMIS removed afterwards.

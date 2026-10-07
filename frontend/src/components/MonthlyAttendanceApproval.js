@@ -623,7 +623,8 @@ export function MonthlyAttendanceApproval({ entityId }) {
             {filteredRows.some(r => r.report_match === false) && (
               <div className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900"
                 data-testid="split-day-notice">
-                <strong>{filteredRows.filter(r => r.report_match === false).length} staff member(s)</strong> have a day
+                <strong>{filteredRows.filter(r => r.report_match === false).length}</strong>{' '}
+                {filteredRows.filter(r => r.report_match === false).length === 1 ? 'staff member has' : 'staff members have'} a day
                 split between work and an approved half-day leave, so the Present column here reads lower than the
                 Monthly Report tab. Nothing is lost — tap the <strong>payable days</strong> number on that row to see the
                 exact date and the full breakdown.
@@ -733,12 +734,12 @@ export function MonthlyAttendanceApproval({ entityId }) {
                         <span>Working days: <strong>{r.working_days}</strong></span>
                       </div>
                       {r.leave_by_type && Object.keys(r.leave_by_type).length > 0 && (
-                        <p className="mt-2">
-                          Leave split:{' '}
+                        <div className="mt-2 flex flex-wrap items-center gap-1">
+                          <span>Leave split:</span>
                           {Object.entries(r.leave_by_type).map(([t, d]) => (
-                            <Badge key={t} variant="outline" className="mr-1 text-[10px]">{t}: {d}</Badge>
+                            <Badge key={t} variant="outline" className="text-[10px]">{t}: {d}</Badge>
                           ))}
-                        </p>
+                        </div>
                       )}
                       {r.report_match === false && (
                         <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">

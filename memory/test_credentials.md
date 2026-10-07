@@ -87,4 +87,5 @@
 - `EMP_TESTMIS` "Avinash Mismatch", dept ITI, entity_a1b1dc51 — 23 present days in Sep 2026,
   and Sep-15 ALSO has an approved HALF-DAY Casual Leave (leave_MISHALF).
   Expected: Monthly Report present = 23; Monthly Approval present = 22.5 + 0.5 paid leave
-  = payable 23. Delete with: `python3 /app/backend/scripts/_tmp_mismatch_test.py clean`
+  = payable 23. (This seeded data was DELETED after Iteration 93 testing — recreate it if the
+  split-day scenario needs retesting.)
