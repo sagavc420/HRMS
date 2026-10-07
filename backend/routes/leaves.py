@@ -1307,6 +1307,10 @@ async def get_leave_policies(entity_id: Optional[str] = None, include_inactive: 
         query["entity_id"] = current_user["entity_id"]
     
     policies = await db.leave_policies.find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
+    # How many staff are on each policy — shown next to the editable policy table
+    for p in policies:
+        p["staff_count"] = await db.employees.count_documents(
+            {"leave_policy_id": p["policy_id"], "is_active": {"$ne": False}})
     return policies
 
 @router.put("/leave-policies/{policy_id}")
@@ -1350,10 +1354,63 @@ async def update_leave_policy(
     # Enable/disable leave categories
     if "disabled_categories" in body:
         updates["disabled_categories"] = body["disabled_categories"]
-    
+
+    # Full quota replace (simple policy table: applicable on/off + allotted days)
+    if "leave_quotas_replace" in body and isinstance(body["leave_quotas_replace"], dict):
+        updates["leave_quotas"] = {k: float(v) for k, v in body["leave_quotas_replace"].items()}
+
     await db.leave_policies.update_one({"policy_id": policy_id}, {"$set": updates})
     updated = await db.leave_policies.find_one({"policy_id": policy_id}, {"_id": 0})
-    return updated
+
+    # Reflect the change on every staff member already on this policy. Without this the
+    # edited allotment only changed the template and "nothing happened" for staff.
+    propagated = 0
+    changes = []
+    if body.get("propagate"):
+        quotas = (updated or {}).get("leave_quotas", {}) or {}
+        emps = await db.employees.find({"leave_policy_id": policy_id, "is_active": {"$ne": False}},
+                                       {"_id": 0, "employee_id": 1, "first_name": 1,
+                                        "middle_name": 1, "last_name": 1}).to_list(5000)
+        for emp in emps:
+            emp_changed = False
+            for leave_type, total in quotas.items():
+                total = float(total or 0)
+                existing = await db.leave_balances.find_one(
+                    {"employee_id": emp["employee_id"], "leave_type": leave_type},
+                    {"_id": 0, "total": 1, "used": 1}) or {}
+                used = float(existing.get("used") or 0)
+                old_total = float(existing.get("total") or 0)
+                if round(old_total, 2) == round(total, 2) and existing:
+                    continue
+                await db.leave_balances.update_one(
+                    {"employee_id": emp["employee_id"], "leave_type": leave_type},
+                    {"$set": {"total": total, "balance": round(max(total - used, 0), 2),
+                              "is_applicable": total > 0}},
+                    upsert=True)
+                emp_changed = True
+                changes.append({"employee_id": emp["employee_id"], "leave_type": leave_type,
+                                "old_total": old_total, "new_total": total, "used": used})
+            if emp_changed:
+                propagated += 1
+        # Leave types removed from the policy are switched off (allotment 0, used retained)
+        if quotas:
+            await db.leave_balances.update_many(
+                {"employee_id": {"$in": [e["employee_id"] for e in emps]},
+                 "leave_type": {"$nin": list(quotas.keys())}},
+                {"$set": {"total": 0, "balance": 0, "is_applicable": False}})
+        await db.leave_policy_logs.insert_one({
+            "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
+            "action": "policy_updated_propagated", "policy_id": policy_id,
+            "policy_name": (updated or {}).get("name"),
+            "employees_updated": propagated, "changes": changes[:500],
+            "changed_by": current_user.get("user_id"),
+            "changed_by_name": current_user.get("name", ""),
+            "details": f"Policy edited and pushed to {propagated} staff member(s)",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        await log_audit(current_user, "update", "leave_policy", policy_id,
+                        f"Policy '{(updated or {}).get('name')}' updated and applied to {propagated} staff")
+    return {**(updated or {}), "employees_updated": propagated}
 
 @router.delete("/leave-policies/{policy_id}")
 async def delete_leave_policy(policy_id: str, current_user: dict = Depends(get_current_user)):

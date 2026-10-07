@@ -82,3 +82,9 @@
   Posting any of those three to `/api/attendance/face-geo-checkin` matches; a random vector is rejected (403).
 - `face_exempt` for this employee was set back to **False** so the face path is exercised.
 - Geofence for `entity_a1b1dc51`: lat 16.745, lng 74.3827, radius 300m (use for check-in tests).
+
+## Iter 93 test data (Sep 2026 mismatch scenario)
+- `EMP_TESTMIS` "Avinash Mismatch", dept ITI, entity_a1b1dc51 — 23 present days in Sep 2026,
+  and Sep-15 ALSO has an approved HALF-DAY Casual Leave (leave_MISHALF).
+  Expected: Monthly Report present = 23; Monthly Approval present = 22.5 + 0.5 paid leave
+  = payable 23. Delete with: `python3 /app/backend/scripts/_tmp_mismatch_test.py clean`

@@ -69,7 +69,9 @@ async def _count_approved_leave_days(employee_id: str, month: str) -> float:
                 days_in_month = (ed - sd).days
             else:
                 days_in_month = (ed - sd).days + 1
-            if lv.get("half_day"):
+            # Half-day must be detected the same way everywhere (flag OR days == 0.5),
+            # otherwise the Monthly Report and Monthly Approval tabs disagree by 0.5.
+            if lv.get("half_day") or float(lv.get("days") or 1) == 0.5:
                 counted = 0.5
             else:
                 counted = max(0, days_in_month)

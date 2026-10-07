@@ -24,6 +24,7 @@ import { toast } from 'sonner';
 import { RecalculateBalancesDialog } from '../components/RecalculateBalances';
 import { BalanceAuditDialog } from '../components/BalanceAudit';
 import { UsedDaysDialog } from '../components/UsedDaysDialog';
+import { PolicyQuotaTable } from '../components/PolicyQuotaTable';
 import { CompOffRegister } from '../components/CompOffRegister';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
@@ -1228,6 +1229,9 @@ export default function LeavePolicy() {
               <TabsTrigger value="balances" data-testid="tab-balances">
                 <FileText className="w-3.5 h-3.5 mr-1.5" />All Balances
               </TabsTrigger>
+              <TabsTrigger value="allotment" data-testid="tab-allotment">
+                <Shield className="w-3.5 h-3.5 mr-1.5" />Leave Allotment
+              </TabsTrigger>
               <TabsTrigger value="used-days" data-testid="tab-used-days">
                 <Edit className="w-3.5 h-3.5 mr-1.5" />Correct Used Days
               </TabsTrigger>
@@ -1249,6 +1253,9 @@ export default function LeavePolicy() {
         </TabsContent>
         <TabsContent value="balances">
           <AllBalancesTab selectedEntity={selectedEntity} />
+        </TabsContent>
+        <TabsContent value="allotment">
+          <PolicyQuotaTable />
         </TabsContent>
         <TabsContent value="used-days">
           <CorrectUsedTab selectedEntity={selectedEntity} />

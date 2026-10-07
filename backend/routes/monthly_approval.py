@@ -100,6 +100,51 @@ async def _leave_fraction_by_date(emp_id: str, month_start: str, month_end: str)
     return frac
 
 
+async def _leave_days_by_type(emp_id: str, month_start: str, month_end: str, month: str) -> dict:
+    """Approved leave days in the month split BY LEAVE TYPE (paid types only, plus an
+    explicit 'Leave Without Pay' bucket) so HR can see the decomposition."""
+    from datetime import date as _date, timedelta as _td
+    leaves = await db.leave_requests.find({
+        "employee_id": emp_id, "status": "approved",
+        "start_date": {"$lte": month_end}, "end_date": {"$gte": month_start},
+    }, {"_id": 0, "leave_type": 1, "start_date": 1, "end_date": 1, "days": 1,
+        "half_day": 1, "paid_days": 1, "unpaid_days": 1, "lwp": 1}).to_list(300)
+    out: dict = {}
+    for lv in leaves:
+        try:
+            cur = _date.fromisoformat(max(lv["start_date"], month_start))
+            end = _date.fromisoformat(min(lv["end_date"], month_end))
+            dates_in_month = (end - cur).days + 1
+        except (ValueError, KeyError):
+            dates_in_month = float(lv.get("days") or 0)
+        if lv.get("half_day") or float(lv.get("days") or 1) == 0.5:
+            days = 0.5
+        else:
+            days = max(0, dates_in_month)
+        if lv.get("lwp"):
+            out["Leave Without Pay"] = round(out.get("Leave Without Pay", 0) + days, 1)
+            continue
+        if lv.get("paid_days") is not None:
+            days = min(days, float(lv["paid_days"]))
+        if days <= 0:
+            continue
+        lt = lv.get("leave_type") or "Leave"
+        out[lt] = round(out.get(lt, 0) + days, 1)
+    return out
+
+
+def _week_off_count(month: str, holidays: set) -> int:
+    """Sundays in the month that are not already counted as a declared holiday."""
+    import calendar as _cal
+    year, mon = int(month[:4]), int(month[5:7])
+    n = 0
+    for d in range(1, _cal.monthrange(year, mon)[1] + 1):
+        ds = f"{month}-{d:02d}"
+        if _cal.weekday(year, mon, d) == 6 and ds not in holidays:
+            n += 1
+    return n
+
+
 async def _build_snapshot(entity_id: str, month: str, working_days: int, overrides: dict = None):
     """Build attendance snapshot for ALL active employees of an entity for the given month.
 
@@ -155,6 +200,7 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         # A date can total at most 1.0 across attendance + approved leave:
         # worked half day + approved half-day leave = 0.5 present + 0.5 leave.
         leave_frac = await _leave_fraction_by_date(emp_id, month_start, month_end)
+        raw_per_date = dict(per_date)   # before the same-day leave capping (Monthly Report view)
         for d in list(per_date.keys()):
             per_date[d] = min(per_date[d], max(0.0, 1.0 - leave_frac.get(d, 0.0)))
         present_days = round(sum(per_date.values()), 1)
@@ -163,6 +209,24 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         approved_leave_days = await _count_approved_leave_days(emp_id, month)
         # Leave Without Pay days — excluded from payable days, shown for reference
         lwp_days = await _count_lwp_days(emp_id, month)
+
+        # ---- Decomposition + "why does this differ from the Monthly Report?" notes ----
+        # raw_present = what the Monthly Report tab shows (one day per attendance record,
+        # uncapped). Here a day shared with a half-day leave is split 0.5 worked + 0.5 leave,
+        # which is why the two tabs can read 23 vs 22.5 for the SAME total payable day.
+        raw_present = round(sum(raw_per_date.values()), 1)
+        adjustments = []
+        for d, v in sorted(raw_per_date.items()):
+            capped = per_date.get(d, 0.0)
+            if round(capped, 2) != round(v, 2):
+                lf = leave_frac.get(d, 0.0)
+                adjustments.append({
+                    "date": d,
+                    "note": (f"Worked {v} day but a {lf} day approved leave also falls on this date — "
+                             f"counted as {capped} present + {lf} leave (total 1 payable day)"),
+                })
+        leave_by_type = await _leave_days_by_type(emp_id, month_start, month_end, month)
+        week_off_days = _week_off_count(month, paid_holidays)
 
         # Per-employee override (HR edits applied last)
         ov = overrides.get(emp_id, {})
@@ -194,6 +258,17 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             "payable_days": payable_days,
             "unapproved_absent_days": max(0, round(emp_working - payable_days, 1)),
             "has_override": bool(ov),
+            # ---- transparency block ----
+            "attendance_present_raw": raw_present,
+            "week_off_days": week_off_days,
+            "leave_by_type": leave_by_type,
+            "absent_days": max(0.0, round(emp_working - emp_present - emp_leaves - lwp_days - emp_paid_holidays, 1)),
+            "adjustments": adjustments,
+            "calc_note": (f"{emp_present} present + {emp_leaves} approved leave + {emp_paid_holidays} paid holiday"
+                          f"{f' − {late_deduction} late deduction' if late_deduction else ''}"
+                          f" = {payable_days} payable day(s) of {emp_working}"
+                          + (f"; {lwp_days} day(s) leave without pay (unpaid)" if lwp_days else "")),
+            "report_match": round(raw_present, 1) == round(emp_present, 1),
         })
     return snapshot
 

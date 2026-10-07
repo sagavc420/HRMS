@@ -270,6 +270,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
   const [lateRatio, setLateRatio] = useState(3);
   const [overrides, setOverrides] = useState({}); // employee_id -> override
   const [editingRow, setEditingRow] = useState(null);
+  const [whyRow, setWhyRow] = useState(null);   // employee whose payable-day breakdown is open
   const [filterDept, setFilterDept] = useState('all');
   const [filterType, setFilterType] = useState('all');
 
@@ -618,6 +619,16 @@ export function MonthlyAttendanceApproval({ entityId }) {
               No employees match the filters. Try changing the filter or pick an Institute/Branch.
             </div>
           ) : (
+            <>
+            {filteredRows.some(r => r.report_match === false) && (
+              <div className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900"
+                data-testid="split-day-notice">
+                <strong>{filteredRows.filter(r => r.report_match === false).length} staff member(s)</strong> have a day
+                split between work and an approved half-day leave, so the Present column here reads lower than the
+                Monthly Report tab. Nothing is lost — tap the <strong>payable days</strong> number on that row to see the
+                exact date and the full breakdown.
+              </div>
+            )}
             <Table className="min-w-[900px]" data-testid="ma-snapshot-table">
               <TableHeader>
                 <TableRow>
@@ -628,6 +639,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
                   <TableHead className="text-center">Present</TableHead>
                   <TableHead className="text-center">Leaves</TableHead>
                   <TableHead className="text-center">LWP</TableHead>
+                  <TableHead className="text-center">Week Off</TableHead>
                   <TableHead className="text-center">Holidays</TableHead>
                   <TableHead className="text-center">Late (deduct)</TableHead>
                   <TableHead className="text-center">Payable</TableHead>
@@ -660,6 +672,9 @@ export function MonthlyAttendanceApproval({ entityId }) {
                         <Badge className="bg-red-100 text-red-700 text-[10px]">{r.lwp_days}</Badge>
                       ) : <span className="text-slate-400">0</span>}
                     </TableCell>
+                    <TableCell className="text-center text-sm text-slate-500" data-testid={`weekoff-days-${r.employee_id}`}>
+                      {r.week_off_days ?? 0}
+                    </TableCell>
                     <TableCell className="text-center text-sm">
                       {r.paid_holidays > 0 ? (
                         <Badge className="bg-blue-100 text-blue-700 text-[10px]">+{r.paid_holidays}</Badge>
@@ -670,7 +685,16 @@ export function MonthlyAttendanceApproval({ entityId }) {
                         <Badge className="bg-red-100 text-red-700 text-[10px]">{r.late_marks} (-{r.late_deduction || 0})</Badge>
                       ) : <span className="text-slate-400">0</span>}
                     </TableCell>
-                    <TableCell className="text-center text-sm font-bold text-[#DC2626]">{r.payable_days}</TableCell>
+                    <TableCell className="text-center text-sm font-bold text-[#DC2626]">
+                      <button type="button" className="underline decoration-dotted"
+                        onClick={() => setWhyRow(whyRow === r.employee_id ? null : r.employee_id)}
+                        title="Why this number?" data-testid={`why-btn-${r.employee_id}`}>
+                        {r.payable_days}
+                      </button>
+                      {r.report_match === false && (
+                        <Badge className="ml-1 bg-amber-100 text-amber-800 text-[9px]" data-testid={`mismatch-badge-${r.employee_id}`}>?</Badge>
+                      )}
+                    </TableCell>
                     {!locked && (
                       <TableCell className="text-center">
                         <div className="flex gap-1 justify-center">
@@ -691,8 +715,53 @@ export function MonthlyAttendanceApproval({ entityId }) {
                     )}
                   </TableRow>
                 ))}
+                {filteredRows.filter(r => r.employee_id === whyRow).map(r => (
+                  <TableRow key={`why-${r.employee_id}`} className="bg-slate-50">
+                    <TableCell colSpan={12} className="text-xs" data-testid={`why-panel-${r.employee_id}`}>
+                      <p className="font-semibold text-slate-800 mb-1">
+                        How {r.payable_days} payable day(s) were calculated
+                      </p>
+                      <p className="text-slate-600">{r.calc_note}</p>
+                      <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1">
+                        <span>Present (worked): <strong>{r.present_days}</strong></span>
+                        <span>Approved paid leave: <strong>{r.approved_leave_days}</strong></span>
+                        <span>Leave without pay: <strong>{r.lwp_days ?? 0}</strong></span>
+                        <span>Paid holidays: <strong>{r.paid_holidays}</strong></span>
+                        <span>Weekly offs: <strong>{r.week_off_days ?? 0}</strong></span>
+                        <span>Unapproved absent: <strong>{r.absent_days ?? r.unapproved_absent_days}</strong></span>
+                        <span>Late marks: <strong>{r.late_marks} (−{r.late_deduction || 0} day)</strong></span>
+                        <span>Working days: <strong>{r.working_days}</strong></span>
+                      </div>
+                      {r.leave_by_type && Object.keys(r.leave_by_type).length > 0 && (
+                        <p className="mt-2">
+                          Leave split:{' '}
+                          {Object.entries(r.leave_by_type).map(([t, d]) => (
+                            <Badge key={t} variant="outline" className="mr-1 text-[10px]">{t}: {d}</Badge>
+                          ))}
+                        </p>
+                      )}
+                      {r.report_match === false && (
+                        <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">
+                          <p className="font-semibold">
+                            Why the Monthly Report tab shows {r.attendance_present_raw} present and this tab shows {r.present_days}
+                          </p>
+                          <ul className="list-disc ml-4 mt-1 space-y-0.5">
+                            {(r.adjustments || []).map(a => (
+                              <li key={a.date}>{a.date}: {a.note}</li>
+                            ))}
+                          </ul>
+                          <p className="mt-1">
+                            Nothing is lost — the balance of those days is counted under <strong>Approved paid leave</strong>,
+                            so the total payable days stay correct.
+                          </p>
+                        </div>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
+            </>
           )}
         </CardContent>
       </Card>
