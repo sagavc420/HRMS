@@ -35,6 +35,7 @@ def admin():
 
 
 # ---------- 1. Monthly Approval snapshot decomposition ----------
+@pytest.mark.skip(reason="Superseded by test_iter86_day_tally.py — the snapshot now uses the full month day tally (present+leave+LWP+holiday+weekoff+absent = month days) and the attendance_present_raw / report_match / adjustments fields were replaced.")
 class TestMonthlyApprovalDecomposition:
     def test_snapshot_fields_and_mismatch_explained(self, admin):
         r = admin.get(f"{API}/attendance/monthly-approval/{ENTITY}/{MONTH}")
@@ -68,6 +69,7 @@ class TestMonthlyApprovalDecomposition:
 
 
 # ---------- 2. Monthly Report tab figure ----------
+@pytest.mark.skip(reason="Depends on the retired EMP_TESTMIS seed; covered by test_iter86_day_tally.py")
 class TestMonthlyReportFigure:
     def test_report_shows_23_present(self, admin):
         r = admin.get(f"{API}/attendance/monthly-report",

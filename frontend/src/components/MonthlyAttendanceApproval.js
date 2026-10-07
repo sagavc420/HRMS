@@ -30,6 +30,9 @@ import {
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
+import { MonthTallySummary } from './MonthTallySummary';
+import { WeeklyOffPolicyCard } from './WeeklyOffPolicyCard';
+import { PayableTallyPanel } from './PayableTallyPanel';
 
 const headers = () => {
   const t = localStorage.getItem('hrms-token');
@@ -41,14 +44,8 @@ const currentMonth = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 
-const fmtDate = (iso) => {
-  if (!iso) return '';
-  const [y, m, d] = iso.split('-');
-  return `${d}/${m}/${y}`;
-};
-
 // ---------------- Holiday Calendar ----------------
-function HolidayCalendar({ entityId, month, holidays, onChange, disabled }) {
+function HolidayCalendar({ entityId, month, holidays, weekOffDates = [], onChange, disabled }) {
   // Build a list of date cells for the chosen month
   const [busy, setBusy] = useState(false);
   const cells = useMemo(() => {
@@ -71,6 +68,8 @@ function HolidayCalendar({ entityId, month, holidays, onChange, disabled }) {
     holidays.forEach(h => { m[h.date] = h; });
     return m;
   }, [holidays]);
+
+  const weekOffSet = useMemo(() => new Set(weekOffDates), [weekOffDates]);
 
   const toggle = async (iso) => {
     if (!entityId || disabled || busy) return;
@@ -123,7 +122,7 @@ function HolidayCalendar({ entityId, month, holidays, onChange, disabled }) {
       <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
         <CardTitle className="text-sm flex items-center gap-2">
           <CalendarDays className="w-4 h-4 text-[#DC2626]" />
-          Holiday Calendar — click a date to toggle (paid holidays add to Payable Days)
+          Holiday Calendar — click a date to declare it a PAID holiday (weekly offs come from the policy above)
         </CardTitle>
         <Button
           variant="outline"
@@ -144,6 +143,7 @@ function HolidayCalendar({ entityId, month, holidays, onChange, disabled }) {
             if (!c) return <div key={`pad-${i}`} className="h-9" />;
             const h = holidayMap[c.iso];
             const isHoliday = !!h;
+            const isWeekOff = weekOffSet.has(c.iso);
             return (
               <button
                 key={c.iso}
@@ -151,15 +151,13 @@ function HolidayCalendar({ entityId, month, holidays, onChange, disabled }) {
                 disabled={disabled || busy}
                 onClick={() => toggle(c.iso)}
                 className={`relative h-9 rounded-md border text-xs font-medium transition-all ${
-                  isHoliday
-                    ? (h.holiday_type === 'weekly_off'
-                        ? 'bg-blue-100 border-blue-300 text-blue-800'
-                        : 'bg-red-100 border-red-300 text-red-800')
-                    : (c.dow === 0
-                        ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-blue-50 hover:border-blue-200'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-300')
+                  isHoliday && h.holiday_type !== 'weekly_off'
+                    ? 'bg-red-100 border-red-300 text-red-800'
+                    : isWeekOff
+                      ? 'bg-blue-100 border-blue-300 text-blue-800'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-300'
                 }`}
-                title={isHoliday ? `${h.label} (click to remove)` : 'Click to mark as holiday'}
+                title={isHoliday ? `${h.label} (click to remove)` : (isWeekOff ? 'Weekly off (paid)' : 'Click to mark as holiday')}
                 data-testid={`cal-day-${c.iso}`}
               >
                 {c.day}
@@ -171,9 +169,9 @@ function HolidayCalendar({ entityId, month, holidays, onChange, disabled }) {
           })}
         </div>
         <div className="mt-2 flex items-center gap-3 text-[10px] text-slate-500">
-          <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-blue-100 border border-blue-300" /> Sunday / weekly off</span>
-          <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-red-100 border border-red-300" /> Public / Institute holiday</span>
-          <span className="ml-auto">{holidays.length} holiday(s) for {month}</span>
+          <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-blue-100 border border-blue-300" /> Weekly off (paid, from policy)</span>
+          <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-red-100 border border-red-300" /> Declared holiday (paid)</span>
+          <span className="ml-auto">{holidays.length} marked date(s) · {weekOffDates.length} weekly off(s) in {month}</span>
         </div>
       </CardContent>
     </Card>
@@ -184,35 +182,44 @@ function HolidayCalendar({ entityId, month, holidays, onChange, disabled }) {
 function EditEmployeeDialog({ row, onClose, onSave }) {
   const [present, setPresent] = useState(row?.present_days ?? 0);
   const [leaves, setLeaves] = useState(row?.approved_leave_days ?? 0);
+  const [lwp, setLwp] = useState(row?.lwp_days ?? 0);
   const [late, setLate] = useState(row?.late_marks ?? 0);
   const [paidH, setPaidH] = useState(row?.paid_holidays ?? 0);
-  const [workDays, setWorkDays] = useState(row?.working_days ?? 0);
+  const [weekOff, setWeekOff] = useState(row?.week_off_days ?? 0);
 
   useEffect(() => {
     if (row) {
       setPresent(row.present_days ?? 0);
       setLeaves(row.approved_leave_days ?? 0);
+      setLwp(row.lwp_days ?? 0);
       setLate(row.late_marks ?? 0);
       setPaidH(row.paid_holidays ?? 0);
-      setWorkDays(row.working_days ?? 0);
+      setWeekOff(row.week_off_days ?? 0);
     }
   }, [row]);
 
   if (!row) return null;
+  const md = Number(row.month_days || row.working_days || 30);
+  const used = Number(present) + Number(leaves) + Number(lwp) + Number(paidH) + Number(weekOff);
+  const absent = Math.max(0, Math.round((md - used) * 10) / 10);
+  const over = used > md;
+
   const save = () => {
     onSave({
       employee_id: row.employee_id,
       present_days: Number(present),
       approved_leave_days: Number(leaves),
+      lwp_days: Number(lwp),
       late_marks: Number(late),
       paid_holidays: Number(paidH),
-      working_days: Number(workDays),
+      week_off_days: Number(weekOff),
+      working_days: Number(row.working_days),
     });
   };
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-md" data-testid="ma-edit-dialog">
+      <DialogContent className="max-w-lg" data-testid="ma-edit-dialog">
         <DialogHeader>
           <DialogTitle>Edit attendance — {row.employee_name}</DialogTitle>
           <p className="text-xs text-slate-500">{row.designation} · {row.department}</p>
@@ -220,36 +227,51 @@ function EditEmployeeDialog({ row, onClose, onSave }) {
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label className="text-xs">Working Days</Label>
-              <Input type="number" min="0" max="31" value={workDays}
-                onChange={(e) => setWorkDays(e.target.value)} data-testid="ma-edit-working" />
-            </div>
-            <div className="space-y-1">
               <Label className="text-xs">Present Days</Label>
               <Input type="number" step="0.5" min="0" max="31" value={present}
                 onChange={(e) => setPresent(e.target.value)} data-testid="ma-edit-present" />
               <p className="text-[10px] text-slate-500">Half-days allowed — e.g. 24.5</p>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">Approved Leaves</Label>
+              <Label className="text-xs">Approved Paid Leaves</Label>
               <Input type="number" step="0.5" min="0" value={leaves}
                 onChange={(e) => setLeaves(e.target.value)} data-testid="ma-edit-leaves" />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">Paid Holidays</Label>
+              <Label className="text-xs">Leave Without Pay</Label>
+              <Input type="number" step="0.5" min="0" value={lwp}
+                onChange={(e) => setLwp(e.target.value)} data-testid="ma-edit-lwp" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Holidays (paid)</Label>
               <Input type="number" min="0" max="31" value={paidH}
                 onChange={(e) => setPaidH(e.target.value)} data-testid="ma-edit-paid-holidays" />
             </div>
-            <div className="space-y-1 col-span-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Weekly Offs</Label>
+              <Input type="number" min="0" max="31" value={weekOff}
+                onChange={(e) => setWeekOff(e.target.value)} data-testid="ma-edit-weekoff" />
+            </div>
+            <div className="space-y-1">
               <Label className="text-xs">Late Marks</Label>
               <Input type="number" min="0" value={late}
                 onChange={(e) => setLate(e.target.value)} data-testid="ma-edit-late" />
-              <p className="text-[10px] text-slate-500">Late-marks deduction applied per entity policy.</p>
+              <p className="text-[10px] text-slate-500">Deduction applied per entity policy.</p>
             </div>
+          </div>
+          <div className={`rounded-md border p-2 text-xs ${over ? 'bg-red-50 border-red-300 text-red-800' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+            data-testid="ma-edit-tally">
+            {over ? (
+              <>These numbers add up to <strong>{used}</strong>, more than the <strong>{md}</strong> days
+                in this month. Reduce one of them so the total is {md} or less.</>
+            ) : (
+              <>{present || 0} present + {leaves || 0} leave + {lwp || 0} LWP + {paidH || 0} holiday + {weekOff || 0} weekly off
+                + <strong>{absent} absent</strong> = {md} days. Absent is filled in automatically.</>
+            )}
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={onClose} data-testid="ma-edit-cancel">Cancel</Button>
-            <Button onClick={save} className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" data-testid="ma-edit-save">
+            <Button onClick={save} disabled={over} className="bg-[#DC2626] hover:bg-[#B91C1C] text-white" data-testid="ma-edit-save">
               Save
             </Button>
           </div>
@@ -410,32 +432,52 @@ export function MonthlyAttendanceApproval({ entityId }) {
   const locked = data?.locked && data.locked.locked;
   const baseRows = locked ? (data?.locked?.employees_snapshot || []) : (data?.preview || []);
 
-  // Apply local pending overrides on top so the preview reflects unsaved edits
+  // Apply local pending overrides on top so the preview reflects unsaved edits.
+  // Mirrors the backend: absent is the balancing figure, payable = month − LWP − absent − late.
   const rows = useMemo(() => {
     return baseRows.map(r => {
       const ov = overrides[r.employee_id];
       if (!ov) return r;
+      const md = Number(r.month_days || data?.month_days || r.working_days || 30);
       const wd = Number(ov.working_days ?? r.working_days);
       const p = Number(ov.present_days ?? r.present_days);
       const l = Number(ov.approved_leave_days ?? r.approved_leave_days);
+      const u = Number(ov.lwp_days ?? r.lwp_days ?? 0);
       const lm = Number(ov.late_marks ?? r.late_marks);
       const ph = Number(ov.paid_holidays ?? r.paid_holidays);
+      const wo = Number(ov.week_off_days ?? r.week_off_days ?? 0);
       const ld = Math.floor(lm / Math.max(1, lateRatio));
-      const pay = Math.max(0, p + l + ph - ld);
+      const ab = Math.max(0, Math.round((md - p - l - u - ph - wo) * 10) / 10);
+      const acc = Math.round((p + l + u + ph + wo + ab) * 10) / 10;
+      const pay = Math.max(0, Math.round((md - u - ab - ld) * 10) / 10);
+      const reasons = [];
+      if (acc !== md) reasons.push(`The day counts add up to ${acc}, but this month has ${md} days.`);
+      if (ab > 0) reasons.push(`${ab} day(s) have no attendance, no approved leave, and are neither a declared holiday nor a weekly off.`);
+      if (ld) reasons.push(`${lm} late marks → ${ld} day deducted (every ${lateRatio} late marks = 1 day).`);
       return {
         ...r,
+        month_days: md,
         working_days: wd,
         present_days: p,
         approved_leave_days: l,
+        lwp_days: u,
         late_marks: lm,
         paid_holidays: ph,
+        week_off_days: wo,
         late_deduction: ld,
+        absent_days: ab,
+        accounted_days: acc,
         payable_days: pay,
-        unapproved_absent_days: Math.max(0, wd - pay),
+        unapproved_absent_days: ab,
+        tally_ok: acc === md && ab === 0,
+        tally_equation: `${md} days = ${p} present + ${l} paid leave + ${u} LWP + ${ph} holiday + ${wo} weekly off + ${ab} absent`,
+        payable_equation: `${md} days − ${u} LWP − ${ab} absent${ld ? ` − ${ld} late` : ''} = ${pay} net payable days`,
+        mismatch_reasons: reasons,
+        fix_steps: r.fix_steps || [],
         has_override: true,
       };
     });
-  }, [baseRows, overrides, lateRatio]);
+  }, [baseRows, overrides, lateRatio, data]);
 
   const departments = useMemo(() => {
     const s = new Set(rows.map(r => r.department).filter(Boolean));
@@ -482,7 +524,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
                 disabled={locked}
               />
               <p className="text-[10px] text-slate-500">
-                Default = Calendar Days ({data?.calendar_days || '—'}) − Approved Holidays ({holidays.length}) = {data?.default_working_days || '—'}
+                Default = Month Days ({data?.month_days || '—'}) − Weekly Offs ({data?.week_off_count ?? '—'}) − Holidays ({data?.holiday_count ?? 0}) = {data?.default_working_days || '—'}
               </p>
             </div>
             <div className="space-y-1">
@@ -502,7 +544,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
               </div>
               <p className="text-[10px] text-slate-500">Every {lateRatio} late marks = 1 day deduction.</p>
             </div>
-            <div className="space-y-1 flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-2">
               <Button variant="outline" onClick={refresh} disabled={loading || acting} data-testid="ma-refresh-btn">
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Refresh'}
               </Button>
@@ -572,24 +614,34 @@ export function MonthlyAttendanceApproval({ entityId }) {
         </CardContent>
       </Card>
 
+      <MonthTallySummary data={data} month={month} />
+
+      <WeeklyOffPolicyCard
+        entityId={entityId}
+        policy={data?.weekly_off_policy}
+        disabled={locked}
+        onSaved={refresh}
+      />
+
       <HolidayCalendar
         entityId={entityId}
         month={month}
         holidays={holidays}
+        weekOffDates={data?.week_off_dates || []}
         onChange={refresh}
         disabled={locked}
       />
 
       <Card>
-        <CardHeader className="pb-3 flex flex-row items-center justify-between space-y-0">
+        <CardHeader className="pb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between space-y-0">
           <CardTitle className="text-sm flex items-center gap-2">
             <Users className="w-4 h-4" />
             {locked ? 'Locked Snapshot' : 'Live Preview'} ({filteredRows.length} of {rows.length})
           </CardTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <Filter className="w-3 h-3 text-slate-400" />
             <Select value={filterDept} onValueChange={setFilterDept}>
-              <SelectTrigger className="h-8 w-44" data-testid="ma-filter-department">
+              <SelectTrigger className="h-8 w-36 sm:w-44" data-testid="ma-filter-department">
                 <SelectValue placeholder="All departments" />
               </SelectTrigger>
               <SelectContent>
@@ -598,7 +650,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
               </SelectContent>
             </Select>
             <Select value={filterType} onValueChange={setFilterType}>
-              <SelectTrigger className="h-8 w-40" data-testid="ma-filter-type">
+              <SelectTrigger className="h-8 w-32 sm:w-40" data-testid="ma-filter-type">
                 <SelectValue placeholder="All types" />
               </SelectTrigger>
               <SelectContent>
@@ -620,30 +672,31 @@ export function MonthlyAttendanceApproval({ entityId }) {
             </div>
           ) : (
             <>
-            {filteredRows.some(r => r.report_match === false) && (
-              <div className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900"
-                data-testid="split-day-notice">
-                <strong>{filteredRows.filter(r => r.report_match === false).length}</strong>{' '}
-                {filteredRows.filter(r => r.report_match === false).length === 1 ? 'staff member has' : 'staff members have'} a day
-                split between work and an approved half-day leave, so the Present column here reads lower than the
-                Monthly Report tab. Nothing is lost — tap the <strong>payable days</strong> number on that row to see the
-                exact date and the full breakdown.
+            {filteredRows.some(r => r.tally_ok === false) && (
+              <div className="mb-3 rounded-md border border-red-300 bg-red-50 p-2.5 text-xs text-red-900"
+                data-testid="tally-mismatch-notice">
+                <strong>{filteredRows.filter(r => r.tally_ok === false).length}</strong>{' '}
+                {filteredRows.filter(r => r.tally_ok === false).length === 1 ? 'staff member does' : 'staff members do'} not
+                tally to {data?.month_days || '—'} days for {month} — their net payable days are reduced.
+                Click the red <strong>payable days</strong> number on those rows to see the exact dates, the reason,
+                and one-click fixes (Mark Holiday / Weekly Off / LWP).
               </div>
             )}
-            <Table className="min-w-[900px]" data-testid="ma-snapshot-table">
+            <Table className="min-w-[1000px]" data-testid="ma-snapshot-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>Employee</TableHead>
                   <TableHead>Designation</TableHead>
                   <TableHead className="text-center">Type</TableHead>
-                  <TableHead className="text-center">Working</TableHead>
+                  <TableHead className="text-center">Month Days</TableHead>
                   <TableHead className="text-center">Present</TableHead>
                   <TableHead className="text-center">Leaves</TableHead>
                   <TableHead className="text-center">LWP</TableHead>
                   <TableHead className="text-center">Week Off</TableHead>
                   <TableHead className="text-center">Holidays</TableHead>
+                  <TableHead className="text-center">Absent</TableHead>
                   <TableHead className="text-center">Late (deduct)</TableHead>
-                  <TableHead className="text-center">Payable</TableHead>
+                  <TableHead className="text-center">Net Payable</TableHead>
                   {!locked && <TableHead className="text-center">Edit</TableHead>}
                 </TableRow>
               </TableHeader>
@@ -665,7 +718,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
                         {r.salary_type === 'consolidated' ? 'Cons' : 'Brk'}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-center text-sm">{r.working_days}</TableCell>
+                    <TableCell className="text-center text-sm">{r.month_days ?? r.working_days}</TableCell>
                     <TableCell className="text-center text-sm font-semibold text-green-700">{r.present_days}</TableCell>
                     <TableCell className="text-center text-sm">{r.approved_leave_days}</TableCell>
                     <TableCell className="text-center text-sm" data-testid={`lwp-days-${r.employee_id}`}>
@@ -681,6 +734,11 @@ export function MonthlyAttendanceApproval({ entityId }) {
                         <Badge className="bg-blue-100 text-blue-700 text-[10px]">+{r.paid_holidays}</Badge>
                       ) : '0'}
                     </TableCell>
+                    <TableCell className="text-center text-sm" data-testid={`absent-days-${r.employee_id}`}>
+                      {r.absent_days > 0 ? (
+                        <Badge className="bg-rose-200 text-rose-900 text-[10px]">{r.absent_days}</Badge>
+                      ) : <span className="text-slate-400">0</span>}
+                    </TableCell>
                     <TableCell className="text-center text-sm">
                       {r.late_marks > 0 ? (
                         <Badge className="bg-red-100 text-red-700 text-[10px]">{r.late_marks} (-{r.late_deduction || 0})</Badge>
@@ -689,11 +747,11 @@ export function MonthlyAttendanceApproval({ entityId }) {
                     <TableCell className="text-center text-sm font-bold text-[#DC2626]">
                       <button type="button" className="underline decoration-dotted"
                         onClick={() => setWhyRow(whyRow === r.employee_id ? null : r.employee_id)}
-                        title="Why this number?" data-testid={`why-btn-${r.employee_id}`}>
+                        title="Click to see the full day tally" data-testid={`why-btn-${r.employee_id}`}>
                         {r.payable_days}
                       </button>
-                      {r.report_match === false && (
-                        <Badge className="ml-1 bg-amber-100 text-amber-800 text-[9px]" data-testid={`mismatch-badge-${r.employee_id}`}>?</Badge>
+                      {r.tally_ok === false && (
+                        <Badge className="ml-1 bg-red-100 text-red-800 text-[9px]" data-testid={`mismatch-badge-${r.employee_id}`}>!</Badge>
                       )}
                     </TableCell>
                     {!locked && (
@@ -716,56 +774,26 @@ export function MonthlyAttendanceApproval({ entityId }) {
                     )}
                   </TableRow>
                 ))}
-                {filteredRows.filter(r => r.employee_id === whyRow).map(r => (
-                  <TableRow key={`why-${r.employee_id}`} className="bg-slate-50">
-                    <TableCell colSpan={12} className="text-xs" data-testid={`why-panel-${r.employee_id}`}>
-                      <p className="font-semibold text-slate-800 mb-1">
-                        How {r.payable_days} payable day(s) were calculated
-                      </p>
-                      <p className="text-slate-600">{r.calc_note}</p>
-                      <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1">
-                        <span>Present (worked): <strong>{r.present_days}</strong></span>
-                        <span>Approved paid leave: <strong>{r.approved_leave_days}</strong></span>
-                        <span>Leave without pay: <strong>{r.lwp_days ?? 0}</strong></span>
-                        <span>Paid holidays: <strong>{r.paid_holidays}</strong></span>
-                        <span>Weekly offs: <strong>{r.week_off_days ?? 0}</strong></span>
-                        <span>Unapproved absent: <strong>{r.absent_days ?? r.unapproved_absent_days}</strong></span>
-                        <span>Late marks: <strong>{r.late_marks} (−{r.late_deduction || 0} day)</strong></span>
-                        <span>Working days: <strong>{r.working_days}</strong></span>
-                      </div>
-                      {r.leave_by_type && Object.keys(r.leave_by_type).length > 0 && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1">
-                          <span>Leave split:</span>
-                          {Object.entries(r.leave_by_type).map(([t, d]) => (
-                            <Badge key={t} variant="outline" className="text-[10px]">{t}: {d}</Badge>
-                          ))}
-                        </div>
-                      )}
-                      {r.report_match === false && (
-                        <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">
-                          <p className="font-semibold">
-                            Why the Monthly Report tab shows {r.attendance_present_raw} present and this tab shows {r.present_days}
-                          </p>
-                          <ul className="list-disc ml-4 mt-1 space-y-0.5">
-                            {(r.adjustments || []).map(a => (
-                              <li key={a.date}>{a.date}: {a.note}</li>
-                            ))}
-                          </ul>
-                          <p className="mt-1">
-                            Nothing is lost — the balance of those days is counted under <strong>Approved paid leave</strong>,
-                            so the total payable days stay correct.
-                          </p>
-                        </div>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
               </TableBody>
             </Table>
             </>
           )}
         </CardContent>
       </Card>
+
+      {whyRow && filteredRows.filter(r => r.employee_id === whyRow).map(r => (
+        <Card key={`tally-${r.employee_id}`} className="border-slate-300 bg-slate-50">
+          <CardContent className="p-4 text-xs" data-testid={`why-panel-${r.employee_id}`}>
+            <PayableTallyPanel
+              row={r}
+              entityId={entityId}
+              month={month}
+              locked={locked}
+              onChanged={refresh}
+            />
+          </CardContent>
+        </Card>
+      ))}
 
       {locked && (
         <Card className="bg-blue-50 border-blue-200">

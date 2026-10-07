@@ -10,6 +10,7 @@ from auth import get_current_user, require_permission, check_permission
 from helpers.entity_tree import get_descendant_entity_ids, find_effective_geofence
 from helpers.audit import log_audit
 from helpers.names import full_name
+from helpers.calendar_policy import month_calendar
 
 
 async def _hod_departments(current_user: dict) -> list:
@@ -1007,8 +1008,9 @@ async def monthly_attendance_report(
     leaves = await db.leave_requests.find(
         {"employee_id": employee_id, "status": "approved",
          "start_date": {"$lte": m_end}, "end_date": {"$gte": m_start}}, {"_id": 0}).to_list(100)
-    holidays = {h.get("date"): h for h in await db.holidays.find(
-        {"date": {"$gte": m_start, "$lte": m_end}}, {"_id": 0}).to_list(50)}
+    # Single source of truth: HR's Monthly Approval holiday calendar + weekly-off policy
+    cal = await month_calendar(emp.get("entity_id"), month)
+    holiday_dates, week_off_dates, holiday_labels = cal["holiday_dates"], cal["week_off_dates"], cal["labels"]
 
     gf = await db.geofence_configs.find_one({"entity_id": emp.get("entity_id")}, {"_id": 0}) or {}
     late_after = emp.get("late_check_in_after") or gf.get("late_mark_after", "09:15")
@@ -1071,11 +1073,11 @@ async def monthly_attendance_report(
                 extra = " (Half Day)" if float(lv.get("days") or 1) == 0.5 else ""
                 row["reason"] = f"{lv.get('leave_type', 'Leave')}{extra} — approved"
                 summary["on_leave"] += 1
-            elif d in holidays:
+            elif d in holiday_dates:
                 row["status"] = "Holiday"
-                row["reason"] = holidays[d].get("name", "Holiday")
+                row["reason"] = holiday_labels.get(d, "Holiday")
                 summary["holiday"] += 1
-            elif weekday == "Sunday":
+            elif d in week_off_dates:
                 row["status"] = "Week Off"
                 summary["week_off"] += 1
             else:
@@ -1192,8 +1194,9 @@ async def monthly_status_report(
     leave_by_emp = {}
     for lv in leaves:
         leave_by_emp.setdefault(lv["employee_id"], []).append(lv)
-    holidays = {h.get("date") for h in await db.holidays.find(
-        {"date": {"$gte": m_start, "$lte": m_end}}, {"_id": 0, "date": 1}).to_list(60)}
+    holiday_cals = {}
+    for _eid in {e.get("entity_id") for e in emps}:
+        holiday_cals[_eid] = await month_calendar(_eid, month)
 
     def hm(hours) -> str:
         try:
@@ -1213,11 +1216,23 @@ async def monthly_status_report(
         summary = {"present": 0, "absent": 0, "leave": 0, "lwp": 0, "week_off": 0,
                    "holiday": 0, "half_day": 0, "hours": 0.0}
         emp_leaves = leave_by_emp.get(e["employee_id"], [])
+        ecal = holiday_cals.get(e.get("entity_id")) or {"holiday_dates": set(), "week_off_dates": set()}
         for d in range(1, last_day + 1):
             ds = f"{month}-{d:02d}"
             rec = att.get((e["employee_id"], ds))
-            weekday = _cal.day_name[_cal.weekday(year, mon, d)]
             lv = next((x for x in emp_leaves if x.get("start_date", "") <= ds <= x.get("end_date", "")), None)
+            # Weekly off / declared holiday always wins — these are paid days and must
+            # read the same here as in the Monthly Approval tally.
+            if ds in ecal["holiday_dates"] or ds in ecal["week_off_dates"]:
+                is_hol = ds in ecal["holiday_dates"]
+                summary["holiday" if is_hol else "week_off"] += 1
+                rows["status"].append("HO" if is_hol else "WO")
+                rows["in"].append((rec.get("check_in") or "")[:5] if rec else "")
+                rows["out"].append((rec.get("check_out") or "")[:5] if rec else "")
+                rows["total"].append(hm(rec.get("work_hours")) if rec else "00:00")
+                if rec:
+                    summary["hours"] += float(rec.get("work_hours") or 0)
+                continue
             if rec:
                 half = "half" in (rec.get("status") or "").lower()
                 code = "HD" if half else "P"
@@ -1238,12 +1253,6 @@ async def monthly_status_report(
                 else:
                     code = "HD" if float(lv.get("days") or 1) == 0.5 else "L"
                     summary["leave"] += 1
-            elif ds in holidays:
-                code = "HO"
-                summary["holiday"] += 1
-            elif weekday == "Sunday":
-                code = "WO"
-                summary["week_off"] += 1
             else:
                 code = "A"
                 summary["absent"] += 1

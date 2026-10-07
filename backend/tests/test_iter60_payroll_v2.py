@@ -301,8 +301,8 @@ class TestConsolidatedPayroll:
         assert rec["da"] == 0
         assert rec["hra"] == 0
         assert rec["cla"] == 0
-        snap_present = rec.get("present_days", 0)
-        expected_gross = round(45000 * snap_present / 31.0, 2)
+        # Iter86: earnings are prorated on payable days (= month days - LWP - absent - late)
+        expected_gross = round(45000 * float(rec.get("payable_days") or 0) / 31.0, 2)
         assert abs(rec["gross_salary"] - expected_gross) < 1, f"got {rec['gross_salary']} expected {expected_gross}"
         # PT slab: 200 if gross > 15000, else 0 (consolidated has no employer-stored PT here)
         if rec["gross_salary"] > 15000:

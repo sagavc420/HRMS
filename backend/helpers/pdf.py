@@ -60,7 +60,7 @@ def generate_salary_slip_pdf(employee: dict, payroll: dict, entity: dict) -> io.
             ['EARNINGS', '', 'DEDUCTIONS', ''],
             ['Pay (CTC)', _fmt(payroll.get('consolidated_salary') or payroll.get('pay')),
                 'Profession Tax', _fmt(payroll.get('professional_tax'))],
-            ['Present Days', f"{payroll.get('present_days', 0)}/{payroll.get('working_days', 0)}",
+            ['Payable Days', f"{payroll.get('payable_days', 0)}/{payroll.get('month_days') or payroll.get('working_days', 0)}",
                 'TDS', _fmt(payroll.get('tds'))],
             ['Basic (Earned)', _fmt(payroll.get('basic_salary')),
                 'Advance', _fmt(payroll.get('advance'))],
@@ -128,7 +128,10 @@ def generate_salary_slip_pdf(employee: dict, payroll: dict, entity: dict) -> io.
     # Attendance Summary
     att_data = [
         ['ATTENDANCE SUMMARY', '', '', ''],
-        ['Working Days', str(payroll.get('working_days', 0)), 'Present Days', str(payroll.get('present_days', 0))],
+        ['Days in Month', str(payroll.get('month_days') or payroll.get('working_days', 0)),
+         'Present Days', str(payroll.get('present_days', 0))],
+        ['Payable Days', str(payroll.get('payable_days', 0)),
+         'Unpaid Days (LWP/Absent)', str(payroll.get('unapproved_absent_days', 0))],
         ['Attendance %', f"{payroll.get('attendance_percentage', 0):.1f}%", 'Processed Date', payroll.get('processed_date', 'N/A')],
     ]
     att_table = Table(att_data, colWidths=[130, 120, 130, 120])

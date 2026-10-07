@@ -187,16 +187,22 @@ class TestPreviewWithHolidays:
         d = r.json()
         assert d["calendar_days"] == 30, d  # November
         assert d["approved_holiday_count"] >= 5
-        # default_working_days = 30 - holiday_count
-        assert d["default_working_days"] == d["calendar_days"] - d["approved_holiday_count"]
+        # Iter86: working days = month days - weekly offs - declared holidays. Sundays marked
+        # via mark-sundays are classified as weekly offs, not holidays, so they are not
+        # double-counted.
+        assert d["week_off_count"] >= 5, d
+        assert d["default_working_days"] == d["month_days"] - d["week_off_count"] - d["holiday_count"]
         assert d["late_to_day_ratio"] >= 1
         assert isinstance(d["preview"], list)
-        if d["preview"]:
-            row = d["preview"][0]
+        row = next((x for x in d["preview"] if not x.get("has_override")), None)
+        if row:
             for k in ("paid_holidays", "payable_days", "present_days", "approved_leave_days", "late_deduction"):
                 assert k in row, f"missing {k}"
-            # paid_holidays should equal approved_holiday_count for default (no override)
-            assert row["paid_holidays"] == d["approved_holiday_count"]
+            # paid_holidays = declared holidays only; Sundays land in week_off_days
+            assert row["paid_holidays"] == d["holiday_count"]
+            assert row["week_off_days"] == d["week_off_count"]
+            # every calendar day lands in exactly one bucket
+            assert row["accounted_days"] == row["month_days"], row
 
 
 # ============== OVERRIDES ==============
@@ -213,7 +219,9 @@ class TestOverrides:
         if not d0["preview"]:
             pytest.skip("No employees in preview")
         emp_id = d0["preview"][0]["employee_id"]
-        holiday_count = d0["approved_holiday_count"]
+        holiday_count = d0["holiday_count"]
+        week_offs = d0["week_off_count"]
+        month_days = d0["month_days"]
         # Ensure late ratio = 3
         requests.put(f"{BASE_URL}/api/attendance/late-mark-policy/{ENTITY_ID}",
                      params={"ratio": 3}, headers=super_headers, timeout=15)
@@ -231,8 +239,10 @@ class TestOverrides:
         assert row["has_override"] is True, row
         assert row["present_days"] == 25
         assert row["late_marks"] == 9
-        # payable = 25 + 0 + holiday_count - (9 // 3) = 25 + h - 3
-        expected = 25 + 0 + holiday_count - 3
+        # Iter86: absent is the balancing figure, payable = month_days - LWP - absent - late
+        absent = max(0, month_days - 25 - 0 - 0 - holiday_count - week_offs)
+        expected = max(0, month_days - 0 - absent - 3)
+        assert row["absent_days"] == absent, row
         assert row["payable_days"] == expected, f"got {row['payable_days']} expected {expected}"
 
     def test_approve_without_body_still_works(self, super_headers):
