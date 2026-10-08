@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from helpers.audit import log_audit
 from helpers.names import full_name
 from helpers.salary_master import compute_master_salary
+from helpers.master_data import enforce_and_normalize, get_master_map
 from helpers import objstore
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,14 @@ async def create_employee(emp_data: EmployeeCreate, current_user: dict = Depends
     # Normalize email to lowercase so login matching never breaks on case mismatch
     if emp_dict.get("email"):
         emp_dict["email"] = emp_dict["email"].strip().lower()
+
+    # Enforce campus master data — Department / Designation / Category / Appointment Type
+    # must come from the configured master list for this institute (when one exists).
+    mv_updates, mv_errors = await enforce_and_normalize(emp_dict.get("entity_id") or "", emp_dict)
+    if mv_errors:
+        raise HTTPException(status_code=400, detail=" ".join(mv_errors))
+    emp_dict.update(mv_updates)
+
     await db.employees.insert_one(emp_dict)
 
     # ---- Auto-create linked user account ----
@@ -578,6 +587,11 @@ async def get_master_grid(
     ))
     rows = [{**e, "calc": compute_master_salary(e)} for e in emps]
     lock = await _master_lock(scope) if scope else {"locked": False}
+    md = await get_master_map(scope) if scope else {}
+
+    def _merge(key, existing):
+        return sorted({*(md.get(key) or []), *existing})
+
     return {
         "entity_id": scope,
         "count": len(rows),
@@ -585,14 +599,15 @@ async def get_master_grid(
         "lock": lock,
         "can_edit": await check_permission(current_user, "employees.edit"),
         "can_edit_salary": await check_permission(current_user, "employees.edit_salary"),
+        "master_data": md,
         "options": {
-            "categories": sorted({e.get("category") for e in emps if e.get("category")}),
-            "departments": sorted({e.get("department") for e in emps if e.get("department")}),
-            "designations": sorted({e.get("designation") for e in emps if e.get("designation")}),
-            "appointment_types": sorted({e.get("appointment_type") for e in emps if e.get("appointment_type")}),
-            "pay_scales": sorted({e.get("pay_scale") for e in emps if e.get("pay_scale")}),
-            "qualifications": sorted({e.get("highest_qualification") for e in emps if e.get("highest_qualification")}),
-            "banks": sorted({e.get("bank_name") for e in emps if e.get("bank_name")}),
+            "categories": _merge("category", {e.get("category") for e in emps if e.get("category")}),
+            "departments": _merge("department", {e.get("department") for e in emps if e.get("department")}),
+            "designations": _merge("designation", {e.get("designation") for e in emps if e.get("designation")}),
+            "appointment_types": _merge("appointment_type", {e.get("appointment_type") for e in emps if e.get("appointment_type")}),
+            "pay_scales": _merge("pay_scale", {e.get("pay_scale") for e in emps if e.get("pay_scale")}),
+            "qualifications": _merge("qualification", {e.get("highest_qualification") for e in emps if e.get("highest_qualification")}),
+            "banks": _merge("bank", {e.get("bank_name") for e in emps if e.get("bank_name")}),
         },
     }
 
@@ -647,6 +662,17 @@ async def save_master_grid(body: dict, current_user: dict = Depends(require_perm
                 failed.append({"employee_id": emp_id, "name": full_name(emp),
                                "reason": f"Not allowed to edit: {', '.join(rejected)}"})
             continue
+
+        # Enforce master data on any changed Department / Designation / Category /
+        # Appointment Type — keeps every staff record consistent with the master lists.
+        if any(k in payload for k in ("department", "designation", "category", "appointment_type")):
+            mv_updates, mv_errors = await enforce_and_normalize(
+                emp.get("entity_id") or "", {**emp, **payload})
+            if mv_errors:
+                failed.append({"employee_id": emp_id, "name": full_name(emp),
+                               "reason": " ".join(mv_errors)})
+                continue
+            payload.update(mv_updates)
 
         if payload.get("email") and payload["email"] != emp.get("email"):
             clash = await db.employees.find_one(
@@ -1449,6 +1475,13 @@ async def bulk_upload_employees(
                     "ifsc_code": str(row.get('ifsc_code', '')).strip() if pd.notna(row.get('ifsc_code')) else None,
                 }
                 
+                mv_updates, mv_errors = await enforce_and_normalize(row_entity_id, emp_data)
+                if mv_errors:
+                    results["errors"].append({"row": idx + 2, "email": str(row.get('email', '')),
+                                              "error": " ".join(mv_errors)})
+                    continue
+                emp_data.update(mv_updates)
+
                 emp = Employee(**emp_data)
                 emp_dict = emp.model_dump()
                 emp_dict["created_at"] = emp_dict["created_at"].isoformat()

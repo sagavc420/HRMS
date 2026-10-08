@@ -23,12 +23,13 @@ import {
   Users, Plus, Search, Filter, MoreVertical, Eye, Edit, Trash2,
   Download, Upload, Mail, Phone, Building2, GraduationCap, FileSpreadsheet,
   CheckCircle, XCircle, AlertTriangle, UserX, Loader2, KeyRound, Copy, ShieldAlert,
-  ArrowUp, ArrowDown, ListOrdered, Table2
+  ArrowUp, ArrowDown, ListOrdered, Table2, ListChecks
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { EmployeeMasterGrid } from '../components/master/EmployeeMasterGrid';
+import { MasterDataManager } from '../components/master/MasterDataManager';
 import { computeMaster } from '../lib/salaryCalc';
 const EMPLOYEE_CATEGORIES = [
   "Professor", "Associate Professor", "Assistant Professor",
@@ -825,6 +826,17 @@ export default function Employees() {
     );
   }
 
+  if (viewMode === 'masterData') {
+    return (
+      <div className="space-y-6 animate-fade-in" data-testid="employees-masterdata-page">
+        <MasterDataManager
+          entityId={selectedEntity?.entity_id}
+          onBack={() => { setViewMode('directory'); fetchEmployees(); }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-fade-in" data-testid="employees-page">
       {/* Header */}
@@ -845,6 +857,15 @@ export default function Employees() {
           data-testid="open-master-grid-btn"
         >
           <Table2 className="w-4 h-4 mr-1.5" /> Master Data (Editable)
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => setViewMode('masterData')}
+          disabled={!selectedEntity?.entity_id}
+          title={selectedEntity?.entity_id ? 'Manage Department / Designation / Category lists' : 'Select an institute / branch first'}
+          data-testid="open-master-data-btn"
+        >
+          <ListChecks className="w-4 h-4 mr-1.5" /> Manage Master Data
         </Button>
         {canAddEmployee && (
           <div className="flex gap-2 flex-wrap">

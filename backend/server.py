@@ -34,6 +34,7 @@ from routes.employee_corrections import router as employee_corrections_router
 from routes.data_integrity import router as data_integrity_router
 from routes.branches import router as branches_router
 from routes.master_directory import router as master_directory_router
+from routes.master_data import router as master_data_router
 from routes.system_settings import router as system_settings_router
 from routes.notifications import router as notifications_router, daily_jobs_loop
 from routes.backup import router as backup_router
@@ -80,6 +81,7 @@ api_router.include_router(employee_corrections_router)
 api_router.include_router(data_integrity_router)
 api_router.include_router(branches_router)
 api_router.include_router(master_directory_router)
+api_router.include_router(master_data_router)
 api_router.include_router(system_settings_router)
 api_router.include_router(backup_router)
 api_router.include_router(notifications_router)

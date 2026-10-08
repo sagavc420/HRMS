@@ -39,7 +39,8 @@ const CODE_STYLE = {
 
 const ACTIONS = [
   { key: 'present', label: 'Full-day Present', cls: 'border-emerald-400 text-emerald-800 hover:bg-emerald-50' },
-  { key: 'half_day', label: 'Half Day', cls: 'border-blue-400 text-blue-800 hover:bg-blue-50' },
+  { key: 'half_day', label: 'Half Day (paid leave)', cls: 'border-blue-400 text-blue-800 hover:bg-blue-50' },
+  { key: 'half_day_lwp', label: 'Half Work + Half LWP', cls: 'border-orange-400 text-orange-800 hover:bg-orange-50' },
   { key: 'lwp', label: 'Leave Without Pay', cls: 'border-red-400 text-red-800 hover:bg-red-50' },
   { key: 'absent', label: 'Absent (unpaid)', cls: 'border-rose-400 text-rose-800 hover:bg-rose-50' },
   { key: 'holiday', label: 'Holiday', cls: 'border-amber-400 text-amber-800 hover:bg-amber-50' },
@@ -277,10 +278,11 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
                     data-testid={`day-action-reason-${row.employee_id}`} />
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  Full-day Present adds the day with no leave deducted · Half Day = 0.5 present + 0.5 paid
-                  leave off the balance · LWP and Absent stay out of net payable days · Holiday and Weekly
-                  Off apply to the whole institute · Reset undoes an earlier manual decision and gives the
-                  leave balance back.
+                  Full-day Present adds the day with no leave deducted · Half Day (paid leave) = 0.5
+                  present + 0.5 paid leave off the balance · Half Work + Half LWP = 0.5 present (paid)
+                  + 0.5 Leave Without Pay (unpaid, no balance touched) · LWP and Absent stay out of net
+                  payable days · Holiday and Weekly Off apply to the whole institute · Reset undoes an
+                  earlier manual decision and gives the leave balance back.
                 </p>
               </>
             )}

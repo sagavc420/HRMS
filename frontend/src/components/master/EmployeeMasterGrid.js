@@ -9,7 +9,7 @@ import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Input } from '../ui/input';
 import {
-  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+  TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '../ui/table';
 import {
   Save, Lock, Unlock, Loader2, ArrowLeft, Search, RotateCcw, ArrowDownToLine,
@@ -396,8 +396,9 @@ export function EmployeeMasterGrid({ entityId, onBack }) {
               {[...Array(6)].map((_, i) => <div key={i} className="h-8 bg-slate-100 rounded animate-pulse" />)}
             </div>
           ) : (
-            <div className="overflow-auto max-h-[65vh] border border-slate-200 rounded">
-              <Table className="text-[11px]">
+            <div className="overflow-auto max-h-[70vh] border border-slate-200 rounded"
+              data-testid="master-grid-scroll">
+              <table className="text-[11px] w-max">
                 <TableHeader className="sticky top-0 z-20 bg-slate-100">
                   <TableRow>
                     <TableHead className="w-8 sticky left-0 bg-slate-100 z-30">
@@ -467,7 +468,7 @@ export function EmployeeMasterGrid({ entityId, onBack }) {
                     );
                   })}
                 </TableBody>
-              </Table>
+              </table>
             </div>
           )}
           <p className="text-[10px] text-slate-500">

@@ -509,7 +509,6 @@ export function MonthlyAttendanceApproval({ entityId }) {
                 <Input
                   type="number"
                   min="1"
-                  max="10"
                   value={lateRatio}
                   onChange={(e) => setLateRatio(e.target.value)}
                   data-testid="ma-late-ratio"

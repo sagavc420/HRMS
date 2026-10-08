@@ -197,7 +197,16 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
                 late_dates.add(d)
             if r.get("half_day"):
                 half_dates.add(d)
-            if r.get("status") != "present":
+            st = (r.get("status") or "").lower()
+            # A real check-in means the staff physically worked that day — even when the
+            # punch is still flagged "pending_approval" for a timing review (late in /
+            # early out / outside window). Only an explicit absent / on-leave is NOT worked.
+            # (Fixes staff who checked in & out fine still showing under Unaccounted/Absent.)
+            is_worked = (
+                st in ("present", "pending_approval", "half_day", "present_half")
+                or (bool(r.get("check_in")) and st not in ("absent", "on_leave", "leave", "lwp"))
+            )
+            if not is_worked:
                 continue
             worked[d] = max(worked.get(d, 0.0), 0.5 if r.get("half_day") else 1.0)
 
@@ -805,12 +814,14 @@ async def set_late_mark_policy(
     entity_id: str, ratio: int,
     current_user: dict = Depends(get_current_user),
 ):
-    """Set how many late marks equal one day's deduction (1-10). Stored on the
-    dedicated `entity_payroll_policy` collection (previously stored on geofence_configs)."""
+    """Set how many late marks equal one day's deduction (1 or more — no upper limit).
+    Stored on the dedicated `entity_payroll_policy` collection (previously on geofence_configs)."""
     if not _is_hr(current_user):
         raise HTTPException(status_code=403, detail="Only HR / Admin can edit late-mark policy")
-    if ratio < 1 or ratio > 10:
-        raise HTTPException(status_code=400, detail="ratio must be between 1 and 10")
+    if ratio < 1:
+        raise HTTPException(status_code=400, detail="ratio must be at least 1")
+    if ratio > 365:
+        raise HTTPException(status_code=400, detail="ratio is too large")
 
     await db.entity_payroll_policy.update_one(
         {"entity_id": entity_id},
@@ -904,7 +915,7 @@ async def set_weekly_off_policy_route(
 # declare the date a holiday / weekly off. Whatever HR decides, the month still tallies:
 # month days = present + paid leave + LWP + holidays + weekly offs + absent.
 
-DAY_ACTIONS = ("present", "half_day", "lwp", "absent", "holiday", "weekly_off", "working_day", "clear")
+DAY_ACTIONS = ("present", "half_day", "half_day_lwp", "lwp", "absent", "holiday", "weekly_off", "working_day", "clear")
 ENTITY_WIDE_ACTIONS = ("holiday", "weekly_off", "working_day")
 MANUAL_REASON = "Decided by HR from Monthly Approval"
 
@@ -1107,6 +1118,12 @@ async def decide_unaccounted_days(
                                       action, current_user, reason)
             await _create_manual_leave(entity_id, emp, iso, leave_type, 0.5, False,
                                        current_user, reason)
+        elif action == "half_day_lwp":
+            # Half the day worked (paid) + half the day Leave Without Pay (unpaid).
+            await _set_day_attendance(entity_id, emp_id, iso, "present", True,
+                                      action, current_user, reason)
+            await _create_manual_leave(entity_id, emp, iso, "Leave Without Pay", 0.5, True,
+                                       current_user, reason)
         elif action == "lwp":
             await _create_manual_leave(entity_id, emp, iso, "Leave Without Pay", 1.0, True,
                                        current_user, reason)
@@ -1117,6 +1134,7 @@ async def decide_unaccounted_days(
 
     verb = {"present": "marked full-day present",
             "half_day": f"marked half day (0.5 deducted from {leave_type})",
+            "half_day_lwp": "marked half day worked + half day Leave Without Pay",
             "lwp": "marked Leave Without Pay",
             "absent": "marked absent (unpaid)",
             "clear": "reset to the system calculation"}[action]
