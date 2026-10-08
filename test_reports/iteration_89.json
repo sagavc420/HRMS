@@ -1,0 +1,43 @@
+{
+  "summary": "Iter89 (6 Req) frontend verification against entity_a1b1dc51 as super_admin. All 6 requested UI changes render & drive correctly. Backend was already fully curl-verified by main agent. Discovered one UNRELATED but HIGH severity existing bug: Add Employee dialog crashes the whole page with 'Objects are not valid as a React child' when backend returns a 422 (Pydantic validation) response — toast.error(error.detail) tries to render the array of validation objects.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Employees.js handleCreateEmployee (line 352) + bulk-upload / exit / correction / download handlers",
+        "issue": "toast.error(error.detail || 'Failed to add employee') — when FastAPI returns 422, `detail` is a list of {type, loc, msg, input, url} objects. Passing it to toast.error causes React to try to render the object array as children, which throws 'Objects are not valid as a React child' and shows the full-screen red error overlay (CRA dev). Reproduce: open Add Employee, submit with any missing/invalid-typed required field -> page crashes.",
+        "selector": "[data-testid=submit-employee-btn]",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Add Employee dialog", "issues": ["The 'Category' <Select> in the dialog shows designation-like values (Professor / Associate Professor / Lecturer / ...). This dropdown is NOT bound to the per-entity master `category` list (which has 7 entries for entity_a1b1dc51). Enforcement for Category happens only on the free-text `department`/`designation` inputs + `appointment_type` select — but since Category comes from a hardcoded list the user cannot violate it from the UI. Clarify whether the 'Category' column should be driven by master-data for consistency with Req 6."]}
+    ]
+  },
+  "verified_scenarios": {
+    "req6_master_data_manager": "open-master-data-btn opens MasterDataManager. All 8 type pills render with counts (Department 9, Designation 12, Category 7, Appointment Type 3, Pay Scale 0, Bank 1, Qualification 1, Blood Group 0). The 4 enforced pills (department, designation, category, appointment_type) show a lock icon. 'Required list' banner (masterdata-enforce-banner) is visible. Add 'TESTDEPT_<ts>' via masterdata-new-input + masterdata-add-btn -> appears in masterdata-list-department. Pencil (masterdata-edit-<id>) + rename to '..._RENAMED' + masterdata-edit-save-<id> -> row text updates. masterdata-delete-<id> + confirm -> row gone, toast \"Department 'TESTDEPT_..._RENAMED' deleted\". masterdata-import-btn -> toast 'Imported 0 value(s) from existing staff'.",
+    "req6_enforcement": "NOT DRIVEN FROM UI because an unrelated 422 crash blocks the Add dialog flow (see HIGH bug above). Backend enforcement already verified by main agent via curl (strict block with 'is not in the master list' message).",
+    "req5_grid_scroll": "open-master-grid-btn opens EmployeeMasterGrid. master-group-all tab active. master-grid-scroll container measured: clientW=1572 scrollW=10738 (hScroll YES), clientH=754 scrollH=2140 (vScroll YES). Scrolled to scrollLeft=9166, scrollTop=100 — thead position=sticky, first <th> position=sticky, both stay in place.",
+    "req1_late_ratio": "On /attendance -> tab-monthly-approval, ma-late-ratio input currently has no max attribute (previously capped at 10). Filled 15 + ma-late-save -> toast 'Late-mark policy updated: every 15 late marks = 1 day deducted'. Input value persists as 15.",
+    "req2_half_day_lwp": "why-btn-EMPA7AD269E opens PayableTallyPanel. Selected day-cell-2026-10-01. day-action-half_day_lwp-EMPA7AD269E present (text 'Half Work + Half LWP', not disabled) alongside day-action-half_day-EMPA7AD269E ('Half Day (paid leave)').",
+    "req4_pending_present": "Not re-verified in UI; main agent already backend-verified via pytest /app/backend/tests/test_pending_and_hlwp.py."
+  },
+  "test_report_links": [],
+  "action_items": [
+    "HIGH: Fix Employees.js submit error-handling (and the bulk-upload / exit / correction / download handlers) so toast.error receives a string, not a Pydantic 422 `detail` array. Suggestion: const msg = Array.isArray(error.detail) ? error.detail.map(e=>`${(e.loc||[]).slice(-1)[0]||'field'}: ${e.msg}`).join('; ') : (error.detail || 'Failed to add employee'); toast.error(msg);",
+    "LOW: Consider wiring the Add Employee 'Category' <Select> to the master `category` list for entity_a1b1dc51 instead of the hardcoded Professor/Lecturer/... list — otherwise Req 6 enforcement of Category can only be hit via bulk upload or master-grid save."
+  ],
+  "critical_code_review_comments": [
+    "Employees.js is 2172 lines — well over the 700-line guideline. The Add dialog, bulk upload, correction, master-grid open logic should be split into components/hooks.",
+    "Error-detail handling for 422 responses is missing uniformly across Employees.js (6 toast.error calls that pass error.detail directly)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (trusted main agent curl verification)", "frontend": "5/6 UI flows PASS; 1 flow (Add Employee enforcement) blocked by unrelated 422 crash"},
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (super_admin). Verified from /app/memory/test_credentials.md.",
+  "seed_data_creation": "None. Used existing entity_a1b1dc51 Junior College data.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Entity entity_a1b1dc51 (Sanjay Ghodawat Junior College) is the primary test institute — 50 staff, master data configured for all 4 enforced types. The Add Employee dialog has a Pydantic 422 crash issue that blocks UI-based master-list enforcement verification; backend path works per curl. Late-mark ratio for entity_a1b1dc51 is now 15 (changed from 3 during this test) — reset if needed.",
+  "rca of the issue": "React crash 'Objects are not valid as a React child (found: object with keys {type, loc, msg, input, url})' at Employees.js:352. FastAPI returns 422 with detail=[{type, loc, msg, input, url}, ...] when request body fails Pydantic validation. The code does `toast.error(error.detail || 'Failed to add employee')`, passing the array to Sonner which eventually hands it to React as a child -> throwOnInvalidObjectType. Fix: coerce `detail` to a string when it is an array."
+}

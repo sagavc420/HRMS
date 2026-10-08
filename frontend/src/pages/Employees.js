@@ -28,6 +28,7 @@ import {
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { errorMessage } from '../lib/errorMessage';
 import { EmployeeMasterGrid } from '../components/master/EmployeeMasterGrid';
 import { MasterDataManager } from '../components/master/MasterDataManager';
 import { computeMaster } from '../lib/salaryCalc';
@@ -98,6 +99,7 @@ export default function Employees() {
   const [bulkDesigData, setBulkDesigData] = useState({ employee_ids: [], designation: '' });
   const [selectedRows, setSelectedRows] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [addMasterLists, setAddMasterLists] = useState({});
 
   // Password reset — dialog for single or multi employees, inline JSON for single, Excel for multi
   const [resetOpen, setResetOpen] = useState(false);
@@ -122,6 +124,29 @@ export default function Employees() {
   useEffect(() => {
     fetchEmployees();
   }, [selectedEntity, categoryFilter]);
+
+  // Load the campus master lists for the Add-Employee dialog so Department / Designation /
+  // Category / Appointment Type offer only approved values (single source of truth, Req 6).
+  useEffect(() => {
+    const ent = formData.entity_id || selectedEntity?.entity_id;
+    if (!isDialogOpen || !ent) return;
+    (async () => {
+      try {
+        const token = localStorage.getItem('hrms-token');
+        const res = await fetch(`${API_URL}/api/master-data?entity_id=${ent}`, {
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {}, credentials: 'include',
+        });
+        if (!res.ok) { setAddMasterLists({}); return; }
+        const d = await res.json();
+        const e = d.entries || {};
+        const vals = (t) => (e[t] || []).filter(x => x.active !== false).map(x => x.value);
+        setAddMasterLists({
+          department: vals('department'), designation: vals('designation'),
+          category: vals('category'), appointment_type: vals('appointment_type'),
+        });
+      } catch { setAddMasterLists({}); }
+    })();
+  }, [isDialogOpen, formData.entity_id, selectedEntity]);
 
   const fetchEmployees = async () => {
     setLoading(true);
@@ -349,7 +374,7 @@ export default function Employees() {
         fetchEmployees();
       } else {
         const error = await response.json();
-        toast.error(error.detail || 'Failed to add employee');
+        toast.error(errorMessage(error.detail, 'Failed to add employee'));
       }
     } catch (error) {
       toast.error('Failed to add employee');
@@ -378,7 +403,7 @@ export default function Employees() {
         fetchEmployees();
       } else {
         const err = await response.json().catch(() => ({}));
-        toast.error(err.detail || 'Failed to delete employee');
+        toast.error(errorMessage(err.detail, 'Failed to delete employee'));
       }
     } catch (error) {
       toast.error('Failed to delete employee');
@@ -405,7 +430,7 @@ export default function Employees() {
         fetchEmployees();
       } else {
         const err = await res.json();
-        toast.error(err.detail || 'Failed to process exit');
+        toast.error(errorMessage(err.detail, 'Failed to process exit'));
       }
     } catch { toast.error('Failed to process exit'); }
   };
@@ -636,7 +661,7 @@ export default function Employees() {
         fetchEmployees();
       } else {
         setUploadProgress('error');
-        toast.error(result.detail || 'Upload failed');
+        toast.error(errorMessage(result.detail, 'Upload failed'));
       }
     } catch (error) {
       setUploadProgress('error');
@@ -671,7 +696,7 @@ export default function Employees() {
         }
         fetchEmployees();
       } else {
-        toast.error(result.detail || 'Correction failed');
+        toast.error(errorMessage(result.detail, 'Correction failed'));
       }
     } catch (err) {
       toast.error('Failed to correct dates');
@@ -1137,11 +1162,14 @@ export default function Employees() {
                         <SelectValue placeholder="Select category" />
                       </SelectTrigger>
                       <SelectContent>
-                        {EMPLOYEE_CATEGORIES.map(cat => (
+                        {(addMasterLists.category?.length ? addMasterLists.category : EMPLOYEE_CATEGORIES).map(cat => (
                           <SelectItem key={cat} value={cat}>{cat}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
+                    {addMasterLists.category?.length > 0 && (
+                      <p className="text-[10px] text-slate-400">From this institute's master list</p>
+                    )}
                   </div>
                 </div>
 
@@ -1208,11 +1236,29 @@ export default function Employees() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label>Department *</Label>
-                      <Input value={formData.department} onChange={(e) => setFormData({ ...formData, department: e.target.value })} placeholder="e.g., Computer Science" required data-testid="department-input" />
+                      {addMasterLists.department?.length ? (
+                        <Select value={formData.department} onValueChange={(v) => setFormData({ ...formData, department: v })}>
+                          <SelectTrigger data-testid="department-input"><SelectValue placeholder="Select department" /></SelectTrigger>
+                          <SelectContent>
+                            {addMasterLists.department.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Input value={formData.department} onChange={(e) => setFormData({ ...formData, department: e.target.value })} placeholder="e.g., Computer Science" required data-testid="department-input" />
+                      )}
                     </div>
                     <div className="space-y-1">
                       <Label>Designation *</Label>
-                      <Input value={formData.designation} onChange={(e) => setFormData({ ...formData, designation: e.target.value })} placeholder="e.g., Senior Professor" required data-testid="designation-input" />
+                      {addMasterLists.designation?.length ? (
+                        <Select value={formData.designation} onValueChange={(v) => setFormData({ ...formData, designation: v })}>
+                          <SelectTrigger data-testid="designation-input"><SelectValue placeholder="Select designation" /></SelectTrigger>
+                          <SelectContent>
+                            {addMasterLists.designation.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Input value={formData.designation} onChange={(e) => setFormData({ ...formData, designation: e.target.value })} placeholder="e.g., Senior Professor" required data-testid="designation-input" />
+                      )}
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
@@ -1225,7 +1271,7 @@ export default function Employees() {
                       <Select value={formData.appointment_type} onValueChange={(value) => setFormData({ ...formData, appointment_type: value })}>
                         <SelectTrigger data-testid="appointment-type-select"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {APPOINTMENT_TYPES.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}
+                          {(addMasterLists.appointment_type?.length ? addMasterLists.appointment_type : APPOINTMENT_TYPES).map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>
