@@ -53,16 +53,21 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - `SAAS_PLAN.md` — multi-tenant SaaS plan.
 - `test_credentials.md` — logins for testing.
 
-## Core attendance / payroll day model (authoritative, Iter 87)
+## Core attendance / payroll day model (authoritative, Iter 87-88)
 Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 
     month_days = present + approved paid leave + LWP + declared holidays + weekly offs + absent
     net payable days = month_days − LWP − absent − late-mark deduction
 
 - Weekly offs are configurable per entity (`entity_payroll_policy.weekly_off_days` 0=Mon..6=Sun +
-  `saturday_rule` none|all|2_4|1_3) and are PAID.
-- Declared holidays come from `month_holidays` (HR's Monthly Approval holiday calendar) and are PAID.
-- Dates marked `holiday_type='weekly_off'` count as weekly offs (never double-counted).
+  `saturday_rule` none|all|2_4|1_3) and are PAID. HR can also mark extra weekly offs by hand, or
+  cancel a policy off for one month (`month_holidays.holiday_type='working_day'`).
+- Declared holidays come from `month_holidays` (HR's Holiday calendar) and are PAID.
+- EVERY approved leave is PAID leave (Medical, On-Duty, Academic, Study, Vacation, Comp-Off …)
+  unless HR ticked Leave Without Pay, the type name says without-pay, or `paid_days` was set.
+  See `helpers/leave_pay.py` — never reintroduce a paid-leave whitelist.
+- HR decides unjudgeable days from the day-by-day grid (`day-action` endpoint): full-day present,
+  half day (0.5 off the chosen leave balance), LWP, absent, or reset.
 - Payroll prorates every earning by `payable_days / month_days`.
 - Single source of truth helper: `backend/helpers/calendar_policy.py :: month_calendar()`.
 

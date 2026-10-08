@@ -1265,3 +1265,50 @@ Sunday as a "holiday" the month was permanently short by 4-5 days, and the Month
    mobile 390x844 verified. Obsolete Iter-85 assertions (attendance_present_raw / report_match /
    adjustments) skipped; Iter-60 and Iter-62 expectations updated to the new formula.
    Demo seeder: `python /app/backend/tests/seed_tally86.py seed|wipe` (wiped after the run).
+
+### Iteration 88 (Oct 8, 2026) — All leave types paid · separate Weekly-Off calendar · HR decides any day
+**User report**: "to mark weekly off give option same as holiday calendar, both should be separate …
+you are not considering duty leave, medical leave — for Virat Giri you marked LWP for 26/09 but his
+leave was approved as Duty Leave, for Shubhangi Patil you did not consider her Medical leaves … some
+staff miss marking attendance, went half day; HR must decide: consider full day present, consider
+half day, or disapprove and mark LWP — half day deducts from the leave balance, full-day present
+deducts nothing, disapprove = absent … day-by-day view is the best place to select a date and apply
+these options … final output: total month days = tally of all days (30=30 / 31=31) and total payable
+days must be correct because it is very important for salary."
+
+1. **ROOT CAUSE of the missing leaves** — `payroll.PAID_LEAVE_TYPES` was a hard-coded whitelist
+   (CL/SL/EL/CompOff/Half Day/Maternity/Paternity/Bereavement). The campus actually uses **Medical
+   Leave, On-Duty, Academic Leave, Study Leave, Vacation Leave**, none of which were on it — so those
+   approved leaves were silently bucketed as unpaid/LWP and cut the staff member's payable days.
+   **NEW `backend/helpers/leave_pay.py`** inverts the rule: EVERY approved leave is paid unless
+   (a) HR ticked Leave Without Pay at approval, (b) the type name itself is without-pay
+   (LWP / LOP / Unpaid / Loss of Pay / No pay), or (c) the approver set `paid_days` (partially paid).
+   Used by `monthly_approval._leave_map` and `payroll._count_approved_leave_days`.
+2. **Separate Weekly Off calendar** (`frontend/src/components/WeeklyOffCalendar.js`) beside the Holiday
+   calendar; the old "Mark all Sundays" shortcut is gone. Policy days (Sun + Saturday rule) are
+   pre-filled light blue, HR-added offs are solid blue, and clicking a policy day creates a
+   **working-day exception** for that month only (dashed amber) — stored as
+   `month_holidays.holiday_type='working_day'` and subtracted in `month_calendar`, which now also
+   returns `policy_week_off_dates`, `marked_week_off_dates` and `working_day_dates`.
+   The Holiday calendar now lists declared holidays only.
+3. **NEW `POST /api/attendance/monthly-approval/{entity}/{month}/day-action`** — HR's authority over
+   the cases the system cannot judge. Actions: `present` (full day, nothing deducted), `half_day`
+   (0.5 present + 0.5 approved paid leave deducted from the leave type HR picks), `lwp`,
+   `absent`, `clear` (undo a manual decision and **give the leave balance back**), plus the
+   institute-wide `holiday` / `weekly_off` / `working_day`. Everything it creates is tagged
+   (`leave_requests.manual_day_action`, `attendance.hr_day_action` with the previous status for a
+   clean undo), audit-logged, blocked on a locked month (409), outside-the-month dates (400),
+   cross-entity staff (403) and on dates that already carry a normally-approved leave (reported back
+   per date so HR knows to fix the leave instead).
+4. **Day-by-day grid is now interactive** (`PayableTallyPanel.js`): tap ANY day (or the unaccounted
+   chips, or "select all"), then apply one action to the whole selection, with a leave-type picker
+   showing live balances and an optional reason. Days HR decided by hand are flagged with a dot.
+   The snapshot returns `manual_dates` for this.
+5. **Invariant held everywhere**: after every action the row still satisfies
+   `month_days = present + paid leave + LWP + holidays + weekly offs + absent` and
+   `net payable = month_days − LWP − absent − late deduction` — asserted after EVERY mutation in
+   `tests/test_iter88_day_actions.py`.
+6. **Testing**: 14/14 new pytest (`test_iter88_day_actions.py`), 72 passed across iter-60/62/71/86/88,
+   testing-agent `iteration_87.json` **100% backend + 100% frontend** (8 interactive scenarios,
+   desktop + 390px mobile). Demo seeder `tests/seed_tally86.py` now includes the On-Duty and Medical
+   demo leaves.

@@ -1,0 +1,40 @@
+{
+  "summary": "End-to-end tested iter-88 monthly approval day-actions, separate weekly-off/holiday calendars, and paid-leave treatment of ALL approved leave types. Backend: 36/36 pytest cases pass (test_iter88_day_actions + test_iter86_day_tally + test_iter86_supplemental). Frontend: all 8 interactive scenarios in the review request passed with the critical 30-day tally invariant holding at every step. Starting demo state (seed_tally86 + manual On-Duty/Medical 16/17) and ending state preserved for the main agent.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter88_day_actions.py",
+    "/app/backend/tests/test_iter86_day_tally.py",
+    "/app/backend/tests/test_iter86_supplemental.py"
+  ],
+  "action_items": [
+    "seed_tally86.py does NOT insert the extra On-Duty (2026-04-16) and Medical (2026-04-17) demo leaves that the UI story depends on. I inserted them manually via an ad-hoc script so the preview reads '17.5 present + 3.5 paid leave + 1.0 LWP + 1 holiday + 6 WO + 1 absent'. Consider adding both leave_requests to seed_tally86.py so the demo state is reproducible without manual steps."
+  ],
+  "critical_code_review_comments": [
+    "monthly_approval.py is now ~1180 lines — approaching the 'split into modules' threshold. Consider extracting day-action helpers (_restore_manual_day / _normal_approved_leave / _set_day_attendance / _create_manual_leave / _upsert_calendar_date) into a separate helpers/day_actions.py.",
+    "No new critical bugs found; data-testid coverage on PayableTallyPanel and WeeklyOffCalendar is excellent."
+  ],
+  "verified_scenarios": {
+    "paid_leave_badges": "3.5 total = Casual 1 + Half Day 0.5 + On-Duty 1 + Medical 1 (LWP shown separately as 1). On-Duty & Medical no longer land in LWP column.",
+    "two_calendars": "weekly-off-calendar + holiday-calendar render side-by-side; 'Mark all Sundays' button removed; policy days (4 Sun + 2nd/4th Sat) show 'From policy' blue.",
+    "weekly_off_add_working_day": "Click weekoff-cal-day-2026-04-21 -> WO 6->7, Present 17.5->16.5, total still 30. Click again -> reverts.",
+    "weekly_off_cancel_policy_day": "Click weekoff-cal-day-2026-04-19 (policy Sun) -> WO 6->5, Absent 1->2, total 30. Click again -> restored.",
+    "half_day_deducts_balance": "Click day-cell-2026-04-22 then day-action-half_day-EMP_TALLY86 with Casual Leave -> cell becomes 'HP+HL', Present 17.5->17.0, Paid Leaves 3.5->4.0, total 30. Covered by backend pytest leave-balance-give-back assertion.",
+    "full_day_present_unaccounted": "day-cell-2026-04-24 + day-action-present -> Absent 1->0, Net Payable 28->29, tally-ok-EMP_TALLY86 appears.",
+    "reset_to_system": "day-action-clear restores the system calculation; backend test test_iter88_day_actions verifies leave-balance is given back.",
+    "cannot_override_approved_leave": "day-action-present on 2026-04-16 (On-Duty) -> toast '2026-04-16: Already has an approved On-Duty leave - change or cancel that leave first'. Tally numbers unchanged.",
+    "invariant_30_days": "Present + Paid Leaves + LWP + Holidays + Weekly Offs + Absent = 30 verified after EVERY action.",
+    "mobile_390x844": "Weekly-off and Holiday calendars both render on mobile, tab navigation works."
+  },
+  "updated_files": [],
+  "success_rate": { "backend": "100%", "frontend": "100%" },
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (super_admin)",
+  "seed_data_creation": "Ran python /app/backend/tests/seed_tally86.py seed, then manually inserted lv86_od (On-Duty 2026-04-16) and lv86_med (Medical 2026-04-17) approved leave_requests to match the expected 3.5 paid-leave demo state. Did NOT delete entity_tally86 as instructed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Starting state for 2026-04 / EMP_TALLY86 is restored: 17.5P + 3.5PL + 1 LWP + 1 HO + 6 WO + 1 A = 30, net payable 28, unexplained date 2026-04-24. seed_tally86.py MUST be followed by adding On-Duty (2026-04-16) and Medical Leave (2026-04-17) approved leave_requests to reproduce it. All 36 iter-86 + iter-88 backend pytest pass in 5s. All 8 frontend scenarios in the review request pass with the 30-day invariant holding."
+}

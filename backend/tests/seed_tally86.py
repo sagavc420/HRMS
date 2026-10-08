@@ -36,7 +36,15 @@ db.leave_requests.insert_many([
     {"leave_id": "lv86_lwp", "employee_id": EMP, "entity_id": ENTITY, "leave_type": "Casual Leave",
      "start_date": f"{MONTH}-{LWP_DATE}", "end_date": f"{MONTH}-{LWP_DATE}", "days": 1.0,
      "status": "approved", "reason": "demo", "lwp": True, "paid_days": 0.0, "unpaid_days": 1.0},
+    # leave types that the retired PAID_LEAVE_TYPES whitelist used to treat as unpaid
+    {"leave_id": "lv86_duty", "employee_id": EMP, "entity_id": ENTITY, "leave_type": "On-Duty",
+     "start_date": f"{MONTH}-16", "end_date": f"{MONTH}-16", "days": 1.0,
+     "status": "approved", "reason": "demo seminar"},
+    {"leave_id": "lv86_med", "employee_id": EMP, "entity_id": ENTITY, "leave_type": "Medical Leave",
+     "start_date": f"{MONTH}-17", "end_date": f"{MONTH}-17", "days": 1.0,
+     "status": "approved", "reason": "demo fever"},
 ])
+db.attendance.delete_many({"employee_id": EMP, "date": {"$in": [f"{MONTH}-16", f"{MONTH}-17"]}})
 db.month_holidays.insert_one({"holiday_id": "hol86", "entity_id": ENTITY,
                               "date": f"{MONTH}-{HOLIDAY}", "label": "Institute Day",
                               "holiday_type": "institute"})
