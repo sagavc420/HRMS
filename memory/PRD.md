@@ -79,3 +79,26 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 - Two locks: `employee_master_locks` (whole table per entity) and `employees.master_locked`
   (per row). Both are enforced by the grid save AND the single-employee PUT.
 
+## Master Data governance (authoritative, Iter 90)
+- Campus reference lists live on `master_data_entries` `{entry_id, type, value, entity_id, active,
+  display_order}`, scoped PER institute/branch. Types: department, designation, category,
+  appointment_type, pay_scale, bank, qualification, blood_group (`helpers/master_data.MASTER_TYPES`).
+- The 4 ENFORCED types (department, designation, category, appointment_type) BLOCK employee
+  create / bulk-upload / master-grid save when the value isn't in the list — matched
+  case-insensitively and normalised to the stored casing. Enforcement is SKIPPED when the list
+  for that (type, entity) is empty (not configured yet). Single source of truth:
+  `helpers/master_data.enforce_and_normalize()`. Never bypass it on a staff write path.
+- Renaming a value cascades to every staff record of that entity; a value still in use can't be
+  deleted without `force=true`. `POST /api/master-data/import-existing` bootstraps the lists from
+  the distinct values already on staff records. UI: Employees → "Manage Master Data"
+  (`components/master/MasterDataManager.js`); the Add-Employee dialog's 4 enforced fields render as
+  dropdowns driven by these lists.
+
+## Attendance worked-status rule (authoritative, Iter 90)
+- In `monthly_approval._build_snapshot`, a day counts as PRESENT when the record has a real
+  check-in OR status in (present, pending_approval, half_day) — only explicit absent/on-leave is
+  NOT worked. This fixes staff who punched in & out fine but whose record was still
+  `pending_approval` (late/outside-window) showing under Unaccounted/Absent.
+- Front-end & API: `toast.error` must never receive a raw FastAPI 422 `detail` array — route it
+  through `lib/errorMessage.js` (coerces arrays/objects to a string).
+

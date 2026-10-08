@@ -35,3 +35,10 @@ _Last reviewed: 8 Oct 2026 (after Iter 89 — editable Employee Master grid)._
 - Iter 89: the editable Employee Master grid (every field, live salary calculations, individual +
   bulk edit, per-row padlock and whole-table Save & Lock). Tested by the agent (12/12 pytest +
   testing-agent iteration_88 at 100%), awaiting the user's own check and a redeploy.
+- Iter 90: Monthly Approval — late-mark ratio uncapped, new "Half Work + Half LWP" day action,
+  and the fix for staff who punched in/out but showed as Absent (pending_approval now counts as
+  Present). Employee Master grid now scrolls both axes. NEW Master Data module (Employees →
+  "Manage Master Data") with per-institute lists for 8 types; the 4 core types strictly block
+  Add/Upload of staff whose value isn't on the list. Tested by the agent (curl + testing-agent
+  iteration_89 & 90 at 100%), **awaiting the user's own check — and a redeploy to
+  `hrms.sginstitute.in`, since all of this is currently in PREVIEW only.**

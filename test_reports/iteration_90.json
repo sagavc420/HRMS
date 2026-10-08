@@ -1,0 +1,33 @@
+{
+  "summary": "Retest of iteration_89 HIGH bug: Employees Add dialog 422 crash fix + master-driven dropdowns (Req 6). All 3 primary flows passed. No React error overlay/crash on validation errors; errorMessage() correctly coerces 422 detail arrays into clean toast strings. Category/Department/Designation/AppointmentType are populated from the per-entity master lists on entity_a1b1dc51 and are selectable. Full happy path create -> success toast -> cleanup delete all worked end-to-end.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Add Employee dialog (Breakdown salary mode)", "issues": ["With default Salary Type = 'Breakdown (Basic + DA + HRA)', submitting without filling consolidated_salary returns a backend 422: 'consolidated_salary: Input should be a valid number, unable to parse string as a number'. Toast renders correctly (no crash) but UX is confusing because the dialog does not expose a consolidated_salary field in breakdown mode. Suggest sending null/0 for consolidated_salary when Salary Type = breakdown, or omit it from payload. Workaround: switch Salary Type to Consolidated and fill consolidated-salary-input."]}
+    ]
+  },
+  "test_results": {
+    "test_1_empty_submit_no_crash": "PASS - toast shown: 'email: value is not a valid email address: An email address must have an @-sign.; consolidated_salary: Input should be a valid number, unable to parse string as a number'. No React error overlay. Dialog remained open as expected.",
+    "test_2_master_dropdowns": "PASS - On entity_a1b1dc51: Category options include Teaching/Non-Teaching/Faculty/etc; Department options include CSE/Computer Science/Computer Engineering/CS/General/TEST; Designation options include Lecturer/Professor/Assistant Professor/HOD/Senior Teacher; Appointment Type options include Permanent/Regular/contractual. All selectable.",
+    "test_3_valid_create_and_delete": "PASS - Created employee with Category=Teaching, Department=CSE, Designation=Lecturer, AppointmentType=Permanent, Salary Type=Consolidated(50000). Success toast: 'Employee added! Login: iter90okahrjg7@example.com · Temp password: iter7C5C'. Employee ID EMPD21A7C5C appeared in list. Deleted via row actions -> Delete; row count after delete = 0.",
+    "test_4_enforcement_error_path": "SKIPPED - entity_a1b1dc51 has master lists so dropdowns are enforced; invalid-value injection via UI not feasible (dropdown-only). Backend enforcement already curl-verified per agent note."
+  },
+  "test_report_links": [],
+  "action_items": [
+    "(Optional UX) When Salary Type = Breakdown, do not require consolidated_salary at the API layer or send it as 0/null from the frontend to avoid the misleading 'consolidated_salary: Input should be a valid number' validation error on the happy path."
+  ],
+  "critical_code_review_comments": [
+    "errorMessage() util correctly handles FastAPI 422 detail arrays (shows field: msg joined by ;). Good.",
+    "addMasterLists state wiring in Employees.js correctly binds Category/Department/Designation/AppointmentType to the selected entity's master data."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (frontend-only)", "frontend": "100% (3/3 testable flows)"},
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (Super Admin). Entity entity_a1b1dc51 (Sanjay Ghodawat Junior College).",
+  "seed_data_creation": "Created EMPD21A7C5C (iter90okahrjg7@example.com) and deleted it in the same run; no residual test data.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "iteration_89 HIGH bug (422 crash) is resolved. Master-driven dropdowns verified. The only remaining nit is the UX of Breakdown salary mode requiring consolidated_salary at the backend; this is a separate validation issue, not a crash.",
+  "rca of the issue": "N/A - fix verified. Original crash was caused by rendering FastAPI 422 detail array directly as a React child; now routed through errorMessage() which coerces to a string before passing to toast."
+}

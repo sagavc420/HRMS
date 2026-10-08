@@ -328,6 +328,7 @@ export default function Employees() {
         },
         body: JSON.stringify({
           ...formData,
+          consolidated_salary: parseFloat(formData.consolidated_salary) || 0,
           basic_salary: parseFloat(formData.basic_salary) || 0,
           gross_salary: parseFloat(formData.gross_salary) || 0,
           agp: parseFloat(formData.agp) || 0,
