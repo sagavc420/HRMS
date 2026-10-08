@@ -14,6 +14,7 @@ from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
 from helpers.leave_pay import is_unpaid_leave
+from helpers.salary_master import round_half, compute_pf_slab, compute_profession_tax_slab
 from models import PayrollCreate, PayrollRecord
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -132,34 +133,11 @@ async def _resolve_default_cla(entity_id: str, designation: str) -> float:
     return float(cfg.get("cla", 0)) if cfg else 0
 
 
-def _round_half(amount: float) -> float:
-    """Standard rounding to nearest rupee: ₹112.49 → ₹112, ₹112.50 → ₹113."""
-    return float(math.floor(amount + 0.5))
-
-
-def _compute_pf_slab(basic_plus_da: float) -> float:
-    """PF: 12% of (Gross Basic + DA) capped at wage ceiling ₹15,000, standard-rounded."""
-    if basic_plus_da <= 0:
-        return 0
-    return _round_half(min(basic_plus_da, 15000.0) * 0.12)
-
-
-def _compute_profession_tax_slab(gross_salary: float, gender: Optional[str] = None, month: Optional[str] = None) -> float:
-    """Maharashtra Profession Tax slabs (gender-based).
-       Male:   ≤7500 → 0 | 7501–10000 → 175 | >10000 → 200 (February → 300)
-       Female: ≤25000 → 0 | >25000 → 200 (February → 300)
-    """
-    is_feb = bool(month and str(month).endswith("-02"))
-    g = (gender or "male").strip().lower()
-    if g == "female":
-        if gross_salary <= 25000:
-            return 0
-        return 300.0 if is_feb else 200.0
-    if gross_salary > 10000:
-        return 300.0 if is_feb else 200.0
-    if 7501 <= gross_salary <= 10000:
-        return 175.0
-    return 0
+# Single definition of these rules lives in helpers/salary_master.py so the editable
+# Employee Master grid and payroll can never drift apart.
+_round_half = round_half
+_compute_pf_slab = compute_pf_slab
+_compute_profession_tax_slab = compute_profession_tax_slab
 
 
 async def _compute_payroll_for_employee(

@@ -23,11 +23,13 @@ import {
   Users, Plus, Search, Filter, MoreVertical, Eye, Edit, Trash2,
   Download, Upload, Mail, Phone, Building2, GraduationCap, FileSpreadsheet,
   CheckCircle, XCircle, AlertTriangle, UserX, Loader2, KeyRound, Copy, ShieldAlert,
-  ArrowUp, ArrowDown, ListOrdered
+  ArrowUp, ArrowDown, ListOrdered, Table2
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { API_BASE as API_URL } from '../lib/apiBase';
+import { EmployeeMasterGrid } from '../components/master/EmployeeMasterGrid';
+import { computeMaster } from '../lib/salaryCalc';
 const EMPLOYEE_CATEGORIES = [
   "Professor", "Associate Professor", "Assistant Professor",
   "Lecturer", "Visiting Faculty", "School Teacher",
@@ -37,29 +39,18 @@ const EMPLOYEE_CATEGORIES = [
 
 const APPOINTMENT_TYPES = ["Permanent", "Contract", "Adhoc", "Guest"];
 
-const num = (v) => parseFloat(v) || 0;
 const StatutoryPreview = ({ f }) => {
   if ((f.salary_type || 'breakdown') === 'consolidated') return null;
-  const gb = num(f.basic_salary) + num(f.agp);
-  const pct = num(f.da_percentage);
-  const da = pct > 0 ? Math.round(gb * pct / 100 * 100) / 100 : num(f.da);
-  const hra = pct > 0 ? Math.round(gb * 0.10 * 100) / 100 : num(f.hra);
-  const cla = (f.category || '').toLowerCase().includes('non') ? 400 : 800;
-  const gross = gb + da + hra + cla + num(f.hod_allowance) + num(f.special_allowance) + num(f.other_allowance);
-  const pf = f.pf_applicable === false ? 0 : Math.floor(Math.min(gb + da, 15000) * 0.12 + 0.5);
-  let pt = 0;
-  const g = (f.gender || 'male').toLowerCase();
-  if (f.is_handicapped === true || f.is_senior_citizen === true || f.pt_applicable === false) pt = 0;
-  else if (g === 'female') pt = gross > 25000 ? 200 : 0;
-  else pt = gross > 10000 ? 200 : (gross >= 7501 ? 175 : 0);
-  const esic = num(f.esic) > 0 ? num(f.esic) : (f.esic_applicable === true && gross <= 21000 ? Math.ceil(gross * 0.0075) : 0);
-  const rows = [['DA', da], ['HRA', hra], ['CLA (fixed)', cla], ['GROSS', gross], ['PF (12%)', pf], ['Prof. Tax', pt], ['ESIC', esic]];
+  const c = computeMaster(f);
+  const rows = [['DA', c.da_amount], ['HRA', c.hra_amount], ['CLA (fixed)', c.cla_amount],
+    ['GROSS', c.gross_salary], ['PF (12%)', c.pf_amount], ['Prof. Tax', c.profession_tax_amount],
+    ['ESIC', c.esic_amount], ['Total Deductions', c.total_deductions], ['NET', c.net_salary]];
   return (
     <div className="rounded-md border border-indigo-200 bg-indigo-50/50 p-2.5" data-testid="statutory-preview">
       <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-500 mb-1.5">Auto-Calculation Preview (live)</p>
       <div className="flex flex-wrap gap-2">
         {rows.map(([l, v]) => (
-          <div key={l} className={`px-2 py-1 rounded bg-white border text-xs ${l === 'GROSS' ? 'border-indigo-400 font-bold' : 'border-slate-200'}`}>
+          <div key={l} className={`px-2 py-1 rounded bg-white border text-xs ${(l === 'GROSS' || l === 'NET') ? 'border-indigo-400 font-bold' : 'border-slate-200'}`}>
             <span className="text-slate-500">{l}:</span> <span className="font-mono">₹{Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
           </div>
         ))}
@@ -73,6 +64,7 @@ export default function Employees() {
   const { selectedEntity, entities } = useOutletContext() || {};
   const { user } = useAuth();
   const [employees, setEmployees] = useState([]);
+  const [viewMode, setViewMode] = useState('directory');
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -822,6 +814,17 @@ export default function Employees() {
     return colors[category] || 'bg-slate-100 text-slate-800';
   };
 
+  if (viewMode === 'master') {
+    return (
+      <div className="space-y-6 animate-fade-in" data-testid="employees-master-page">
+        <EmployeeMasterGrid
+          entityId={selectedEntity?.entity_id}
+          onBack={() => { setViewMode('directory'); fetchEmployees(); }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-fade-in" data-testid="employees-page">
       {/* Header */}
@@ -834,6 +837,15 @@ export default function Employees() {
             Manage faculty and staff across all entities
           </p>
         </div>
+        <Button
+          variant="outline"
+          onClick={() => setViewMode('master')}
+          disabled={!selectedEntity?.entity_id}
+          title={selectedEntity?.entity_id ? 'Open the editable master data table' : 'Select an institute / branch first'}
+          data-testid="open-master-grid-btn"
+        >
+          <Table2 className="w-4 h-4 mr-1.5" /> Master Data (Editable)
+        </Button>
         {canAddEmployee && (
           <div className="flex gap-2 flex-wrap">
             {selectedRows.length > 0 && (

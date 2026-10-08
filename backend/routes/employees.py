@@ -21,6 +21,8 @@ from config import LEAVE_TYPES
 from models import Employee, EmployeeCreate
 from pydantic import BaseModel
 from helpers.audit import log_audit
+from helpers.names import full_name
+from helpers.salary_master import compute_master_salary
 from helpers import objstore
 
 logger = logging.getLogger(__name__)
@@ -470,6 +472,276 @@ async def reorder_employees(body: dict, current_user: dict = Depends(require_per
             upsert=True)
     return {"updated": updated, "locked": bool(seq_entity)}
 
+# ==================== EDITABLE EMPLOYEE MASTER GRID ====================
+#
+# One spreadsheet-style table where HR can edit every master field, see the salary
+# calculations update live (same formulas as payroll) and then Save & Lock.
+# Two levels of lock: the whole table per institute, and a padlock per employee row.
+
+# Fields the grid may write. employee_id / user_id / entity_id / photos stay out.
+MASTER_NUMERIC = {
+    "basic_salary", "gross_salary", "agp", "da", "hra", "cla", "hod_allowance",
+    "special_allowance", "other_allowance", "consolidated_salary", "provident_fund",
+    "esic", "profession_tax", "bus", "accommodation", "tds", "localmart",
+    "other_deduction", "da_percentage", "experience_years", "api_score",
+    "face_match_tolerance",
+}
+MASTER_INT = {"display_order"}
+MASTER_BOOL = {
+    "pf_applicable", "pt_applicable", "local_mart_applicable", "esic_applicable",
+    "is_handicapped", "is_senior_citizen", "is_active",
+}
+MASTER_TEXT = {
+    "first_name", "middle_name", "last_name", "email", "phone", "date_of_birth",
+    "gender", "address", "aadhaar_number", "aadhar_number", "pan_number", "category",
+    "department", "designation", "date_of_joining", "appointment_type", "pay_scale",
+    "salary_type", "highest_qualification", "specialization", "ugc_approval_status",
+    "aicte_approval_status", "bank_name", "bank_account", "ifsc_code", "reports_to",
+    "emergency_contact", "blood_group", "late_check_in_after", "morning_half_day_after",
+}
+MASTER_EDITABLE = MASTER_NUMERIC | MASTER_INT | MASTER_BOOL | MASTER_TEXT
+MASTER_SALARY_FIELDS = {
+    "basic_salary", "pay_scale", "gross_salary", "agp", "da", "hra", "cla",
+    "hod_allowance", "special_allowance", "other_allowance", "consolidated_salary",
+    "provident_fund", "profession_tax", "bus", "accommodation", "tds", "localmart",
+    "other_deduction", "esic", "da_percentage", "salary_type",
+    "pf_applicable", "pt_applicable", "local_mart_applicable", "esic_applicable",
+}
+
+
+def _is_hr_role(current_user: dict) -> bool:
+    return current_user.get("role") in ("super_admin", "admin", "hr", "branch_admin")
+
+
+async def _master_lock(entity_id: str) -> dict:
+    doc = await db.employee_master_locks.find_one({"entity_id": entity_id}, {"_id": 0})
+    return doc or {"entity_id": entity_id, "locked": False}
+
+
+async def _assert_master_unlocked(emp: dict, changes: dict):
+    """Raise 409 when the row or the whole table is locked. `changes` may unlock a row."""
+    if set(changes or {}) <= {"master_locked", "updated_at", "gross_salary"}:
+        return
+    if emp.get("master_locked"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip()
+                   + " is locked. Unlock that row before editing.")
+    lock = await _master_lock(emp.get("entity_id") or "")
+    if lock.get("locked"):
+        raise HTTPException(
+            status_code=409,
+            detail="The employee master table is LOCKED"
+                   + (f" by {lock.get('locked_by_name')}" if lock.get("locked_by_name") else "")
+                   + ". Unlock it to make changes.")
+
+
+def _coerce_master_value(field: str, value):
+    if field in MASTER_BOOL:
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes", "y")
+        return bool(value)
+    if field in MASTER_INT:
+        if value in (None, ""):
+            return None
+        return int(float(value))
+    if field in MASTER_NUMERIC:
+        if value in (None, ""):
+            return 0.0
+        return float(value)
+    if value is None:
+        return None
+    return str(value).strip()
+
+
+@router.get("/employees/master-grid")
+async def get_master_grid(
+    entity_id: Optional[str] = None,
+    include_inactive: bool = False,
+    current_user: dict = Depends(require_permission("employees.view")),
+):
+    """Every master field of every employee + the live salary calculation + lock state."""
+    q = {}
+    scope = entity_id or current_user.get("entity_id")
+    if scope:
+        ent_ids = await get_descendant_entity_ids(scope)
+        q["entity_id"] = {"$in": ent_ids} if ent_ids else scope
+    elif current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=400, detail="Select an institute / branch first")
+    if not include_inactive:
+        q["is_active"] = {"$ne": False}
+
+    emps = await db.employees.find(q, {"_id": 0, "profile_picture": 0}).to_list(5000)
+    emps.sort(key=lambda e: (
+        e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
+        (e.get("first_name") or "").lower(),
+    ))
+    rows = [{**e, "calc": compute_master_salary(e)} for e in emps]
+    lock = await _master_lock(scope) if scope else {"locked": False}
+    return {
+        "entity_id": scope,
+        "count": len(rows),
+        "rows": rows,
+        "lock": lock,
+        "can_edit": await check_permission(current_user, "employees.edit"),
+        "can_edit_salary": await check_permission(current_user, "employees.edit_salary"),
+        "options": {
+            "categories": sorted({e.get("category") for e in emps if e.get("category")}),
+            "departments": sorted({e.get("department") for e in emps if e.get("department")}),
+            "designations": sorted({e.get("designation") for e in emps if e.get("designation")}),
+            "appointment_types": sorted({e.get("appointment_type") for e in emps if e.get("appointment_type")}),
+            "pay_scales": sorted({e.get("pay_scale") for e in emps if e.get("pay_scale")}),
+            "qualifications": sorted({e.get("highest_qualification") for e in emps if e.get("highest_qualification")}),
+            "banks": sorted({e.get("bank_name") for e in emps if e.get("bank_name")}),
+        },
+    }
+
+
+@router.post("/employees/master-grid/save")
+async def save_master_grid(body: dict, current_user: dict = Depends(require_permission("employees.edit"))):
+    """Save every edited cell in one request.
+
+    Body: {"changes": [{"employee_id": "...", "fields": {...}}, ...], "lock_after": false}
+    Only changed fields are sent. `gross_salary` is always recomputed from the saved
+    values so the master never disagrees with payroll.
+    """
+    changes = body.get("changes") or []
+    if not isinstance(changes, list) or not changes:
+        raise HTTPException(status_code=400, detail="Nothing to save")
+    can_salary = await check_permission(current_user, "employees.edit_salary")
+
+    updated, failed, touched_entities = 0, [], set()
+    for item in changes:
+        emp_id = (item or {}).get("employee_id")
+        fields = (item or {}).get("fields") or {}
+        if not emp_id or not isinstance(fields, dict) or not fields:
+            continue
+        emp = await db.employees.find_one({"employee_id": emp_id}, {"_id": 0})
+        if not emp:
+            failed.append({"employee_id": emp_id, "reason": "Employee not found"})
+            continue
+        try:
+            await _assert_employee_in_scope(current_user, emp_id)
+            await _assert_master_unlocked(emp, fields)
+        except HTTPException as e:
+            failed.append({"employee_id": emp_id, "name": full_name(emp), "reason": e.detail})
+            continue
+
+        payload, rejected = {}, []
+        for k, v in fields.items():
+            if k not in MASTER_EDITABLE:
+                rejected.append(k)
+                continue
+            if k in MASTER_SALARY_FIELDS and not can_salary:
+                rejected.append(k)
+                continue
+            try:
+                payload[k] = _coerce_master_value(k, v)
+            except (TypeError, ValueError):
+                failed.append({"employee_id": emp_id, "name": full_name(emp),
+                               "reason": f"{k}: '{v}' is not a valid value"})
+                payload = {}
+                break
+        if not payload:
+            if rejected and not any(f["employee_id"] == emp_id for f in failed):
+                failed.append({"employee_id": emp_id, "name": full_name(emp),
+                               "reason": f"Not allowed to edit: {', '.join(rejected)}"})
+            continue
+
+        if payload.get("email") and payload["email"] != emp.get("email"):
+            clash = await db.employees.find_one(
+                {"email": payload["email"], "employee_id": {"$ne": emp_id}}, {"_id": 0, "employee_id": 1})
+            if clash:
+                failed.append({"employee_id": emp_id, "name": full_name(emp),
+                               "reason": f"Email {payload['email']} already belongs to another employee"})
+                continue
+            await db.users.update_one({"email": emp["email"]}, {"$set": {"email": payload["email"]}})
+
+        merged = {**emp, **payload}
+        payload["gross_salary"] = compute_master_salary(merged)["gross_salary"]
+        payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+        await db.employees.update_one({"employee_id": emp_id}, {"$set": payload})
+        updated += 1
+        touched_entities.add(emp.get("entity_id"))
+        diff = "; ".join(
+            f"{k}: {emp.get(k)} → {v}" for k, v in payload.items()
+            if k not in ("updated_at",) and emp.get(k) != v)
+        await log_audit(current_user, "master_grid_update", "employee", emp_id,
+                        f"{full_name(emp)} — {diff}" if diff else f"{full_name(emp)} — no change")
+
+    if body.get("lock_after") and updated and not failed:
+        for ent in touched_entities:
+            if ent:
+                await db.employee_master_locks.update_one(
+                    {"entity_id": ent},
+                    {"$set": {"entity_id": ent, "locked": True,
+                              "locked_by": current_user.get("user_id"),
+                              "locked_by_name": current_user.get("name"),
+                              "locked_at": datetime.now(timezone.utc).isoformat()}},
+                    upsert=True)
+        await log_audit(current_user, "lock", "employee_master", ",".join(sorted(filter(None, touched_entities))),
+                        "Employee master table locked after save")
+
+    msg = f"{updated} employee(s) saved"
+    if failed:
+        msg += f", {len(failed)} could not be saved"
+    if body.get("lock_after") and updated and not failed:
+        msg += " and the table is now LOCKED"
+    return {"message": msg, "updated": updated, "failed": failed,
+            "locked": bool(body.get("lock_after") and updated and not failed)}
+
+
+@router.get("/employees/master-lock")
+async def get_master_lock(entity_id: str, current_user: dict = Depends(require_permission("employees.view"))):
+    return await _master_lock(entity_id)
+
+
+@router.post("/employees/master-lock")
+async def set_master_lock(body: dict, current_user: dict = Depends(get_current_user)):
+    """Lock / unlock the whole employee master table. Body: {entity_id, action: lock|unlock}"""
+    if not _is_hr_role(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can lock the employee master")
+    entity_id = body.get("entity_id")
+    action = (body.get("action") or "lock").lower()
+    if not entity_id:
+        raise HTTPException(status_code=400, detail="entity_id is required")
+    if action not in ("lock", "unlock"):
+        raise HTTPException(status_code=400, detail="action must be 'lock' or 'unlock'")
+    await db.employee_master_locks.update_one(
+        {"entity_id": entity_id},
+        {"$set": {"entity_id": entity_id, "locked": action == "lock",
+                  "locked_by": current_user.get("user_id"),
+                  "locked_by_name": current_user.get("name"),
+                  "locked_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True)
+    await log_audit(current_user, action, "employee_master", entity_id,
+                    f"Employee master table {action}ed for {entity_id}")
+    return {"message": f"Employee master table {'LOCKED' if action == 'lock' else 'unlocked'}",
+            "locked": action == "lock"}
+
+
+@router.post("/employees/{employee_id}/row-lock")
+async def set_employee_row_lock(employee_id: str, body: dict,
+                                current_user: dict = Depends(get_current_user)):
+    """Lock / unlock ONE employee's master record. Body: {locked: true|false}"""
+    if not _is_hr_role(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can lock an employee record")
+    await _assert_employee_in_scope(current_user, employee_id)
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    locked = bool(body.get("locked", True))
+    await db.employees.update_one(
+        {"employee_id": employee_id},
+        {"$set": {"master_locked": locked,
+                  "master_locked_by": current_user.get("name") if locked else None,
+                  "master_locked_at": datetime.now(timezone.utc).isoformat() if locked else None,
+                  "updated_at": datetime.now(timezone.utc).isoformat()}})
+    await log_audit(current_user, "row_lock" if locked else "row_unlock", "employee", employee_id,
+                    f"{full_name(emp)} master record {'locked' if locked else 'unlocked'}")
+    return {"message": f"{full_name(emp)} {'locked' if locked else 'unlocked'}", "locked": locked}
+
+
 @router.get("/employees/{employee_id}")
 async def get_employee(employee_id: str, current_user: dict = Depends(require_permission("employees.view"))):
     await _assert_employee_in_scope(current_user, employee_id)
@@ -481,6 +753,10 @@ async def get_employee(employee_id: str, current_user: dict = Depends(require_pe
 @router.put("/employees/{employee_id}")
 async def update_employee(employee_id: str, emp_data: dict, current_user: dict = Depends(require_permission("employees.edit"))):
     await _assert_employee_in_scope(current_user, employee_id)
+    existing = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    await _assert_master_unlocked(existing, emp_data)
     # Check salary edit permission if ANY salary/deduction field is being modified
     salary_fields = [
         "basic_salary", "pay_scale", "gross_salary", "agp", "da", "hra", "cla",
@@ -493,8 +769,9 @@ async def update_employee(employee_id: str, emp_data: dict, current_user: dict =
     if any(f in emp_data for f in salary_fields):
         if not await check_permission(current_user, "employees.edit_salary"):
             raise HTTPException(status_code=403, detail="Cannot modify salary fields")
-    
+
     emp_data["updated_at"] = datetime.now(timezone.utc).isoformat()
+    emp_data["gross_salary"] = compute_master_salary({**existing, **emp_data})["gross_salary"]
     result = await db.employees.update_one({"employee_id": employee_id}, {"$set": emp_data})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Employee not found")
