@@ -45,8 +45,7 @@ Build a comprehensive HRMS for Sanjay Ghodawat Institute's educational campus. M
 - **server.py refactor health-check** - DONE: server.py is now a clean 80-line orchestrator wiring 21 modular routers
 - **Dead code cleanup** - Removed unused `ESSLDeviceManagement` React component (~528 lines) from `Attendance.js`
 
-## Where things live (memory docs)
-- `PRD.md` (this file) — problem statement, tech stack, core requirements, key collections.
+## Where things live (memory docs)- `PRD.md` (this file) — problem statement, tech stack, core requirements, key collections.
 - `CHANGELOG.md` — every iteration's implementation log, newest entries appended at the end.
 - `ROADMAP.md` — prioritised backlog (P0/P1/P2) of what is still open.
 - `COMMERCIAL_COSTING.md` — development / AMC quotation for selling the system.
@@ -70,4 +69,13 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   half day (0.5 off the chosen leave balance), LWP, absent, or reset.
 - Payroll prorates every earning by `payable_days / month_days`.
 - Single source of truth helper: `backend/helpers/calendar_policy.py :: month_calendar()`.
+
+## Employee Master (authoritative, Iter 89)
+- Every master field is editable from the **Employees → Master Data (Editable)** grid; salary
+  columns are calculated live by `frontend/src/lib/salaryCalc.js`, mirroring
+  `backend/helpers/salary_master.py :: compute_master_salary()` — which `routes/payroll.py` also
+  imports its slab helpers from. Never duplicate a salary rule anywhere else.
+- `gross_salary` on the employee record is always recomputed on save; it is derived, never typed.
+- Two locks: `employee_master_locks` (whole table per entity) and `employees.master_locked`
+  (per row). Both are enforced by the grid save AND the single-employee PUT.
 

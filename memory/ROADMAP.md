@@ -1,5 +1,5 @@
 # SGI HRMS — Roadmap / Open Backlog
-_Last reviewed: 8 Oct 2026 (after Iter 88 — all leave types paid, weekly-off calendar, HR day actions)._
+_Last reviewed: 8 Oct 2026 (after Iter 89 — editable Employee Master grid)._
 
 ## P1
 - **Data-wipe guard** — force an Excel backup download before "Clear All Leaves" / bulk delete
@@ -21,9 +21,17 @@ _Last reviewed: 8 Oct 2026 (after Iter 88 — all leave types paid, weekly-off c
 ## P3
 - Optionally remove `routes/essl.py` + the ESSL section of the user manual if ESSL is fully retired.
 
+## P2 (new)
+- Export the Employee Master grid to Excel and allow an Excel round-trip (edit offline → re-upload).
+- Change history per employee (the master grid already audit-logs an old → new diff; surface it in
+  the UI as a per-row “history” popover).
+
 ## Verification pending by the user
 - Iter 87 + 88: full month day tally, configurable weekly-off policy, separate Weekly Off and Holiday
   calendars with working-day exceptions, ALL approved leave types counted as paid, and HR day actions
   (present / half day / LWP / absent / reset) from the day-by-day grid. Tested by the agent
   (72 pytest + testing-agent iteration_86 & 87 at 100%), **awaiting the user's own check — and a
   redeploy to `hrms.sginstitute.in`, since all of this is currently in PREVIEW only.**
+- Iter 89: the editable Employee Master grid (every field, live salary calculations, individual +
+  bulk edit, per-row padlock and whole-table Save & Lock). Tested by the agent (12/12 pytest +
+  testing-agent iteration_88 at 100%), awaiting the user's own check and a redeploy.

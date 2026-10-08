@@ -1,0 +1,29 @@
+{
+  "summary": "Iter89 Employee Master editable Grid — full backend (pytest 12/12) and frontend end-to-end verification. Entity entity_mg89 was missing in the dev DB on this preview environment, so re-ran /app/backend/tests/seed_master89.py seed to restore demo data before UI tests. All auto-calculation values, live recalc, amber dirty highlighting, dirty counter, bulk fill, copy-down availability, discard, per-row lock + unlock, table lock banner + disabling, and Save flow all passed. 'Master Grid Institute' is correctly listed in the entity selector and the open-master-grid-btn opens the grid with 3/3 staff.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "EmployeeMasterGrid", "issues": ["React console warnings: hydration error '<span> cannot be a child of <select>' and '<span> cannot be a child of <option>' — the ve-dynamic marker <span> is being injected inside native <select>/<option> elements (master-dept-filter and master-bulk-field). Does not break functionality but should be cleaned so React 18+ doesn't downgrade to client render. Also multiple duplicate-key warnings 'Encountered two children with the same key' on the datalist/combo options for employees list (likely because combo options for reports_to are keyed by display name and the SGI DB has duplicate names like 'Bulk Test', 'T BD', 'T CONS', 'Iter59 Scope'). Use employee_id as key."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter89_master_grid.py", "/app/backend/tests/seed_master89.py"],
+  "action_items": [
+    "(Low) Fix React hydration warning: Vite/visual-editor ve-dynamic <span> markers are rendered inside <select>/<option>; wrap or skip those elements for native select children in EmployeeMasterGrid.",
+    "(Low) In EDITABLE_FIELDS datalist/combo for reports_to, key the <option> list by employee_id (currently keyed by name, causing duplicate-key console warnings when two employees share the same display name).",
+    "(Info) seed_master89.py had not been applied to this environment — demo entity_mg89 was absent until the testing agent seeded it. Main agent may want to add idempotent seeding on startup or document the manual seed step."
+  ],
+  "critical_code_review_comments": [
+    "salary_master.compute_master_salary is the single source of truth for both backend and routes/payroll — good DRY.",
+    "Frontend computeMaster mirrors the Python; both tested and produce identical values (16/16 calc cells matched)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (12/12 pytest)", "frontend": "100% on tested master-grid flows"},
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (super_admin). Verified from /app/memory/test_credentials.md.",
+  "seed_data_creation": "Re-ran `python /app/backend/tests/seed_master89.py seed` — restored entity_mg89 (Master Grid Institute) and employees EMP_MG89A/B/C. Also saved+reverted middle_name='TestMid' on EMP_MG89A to exercise Save path; final state restored.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "entity_mg89 may need re-seeding each environment; grid, bulk fill, live calc, locks, save all green.",
+  "rca of the issue": "n/a — no blocking issue. Seed data missing on this preview DB (re-seeded)."
+}

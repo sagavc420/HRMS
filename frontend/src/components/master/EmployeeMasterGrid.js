@@ -110,7 +110,7 @@ export function EmployeeMasterGrid({ entityId, onBack }) {
       setRows(d.rows || []);
       setOptions(mergeOptions({
         ...(d.options || {}),
-        reports_to: (d.rows || []).map((r) => fullName(r)).filter(Boolean).sort(),
+        reports_to: [...new Set((d.rows || []).map((r) => fullName(r)).filter(Boolean))].sort(),
         specializations: [...new Set((d.rows || []).map((r) => r.specialization).filter(Boolean))].sort(),
       }));
       setLock(d.lock || { locked: false });

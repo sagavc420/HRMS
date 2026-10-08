@@ -1312,3 +1312,48 @@ days must be correct because it is very important for salary."
    testing-agent `iteration_87.json` **100% backend + 100% frontend** (8 interactive scenarios,
    desktop + 390px mobile). Demo seeder `tests/seed_tally86.py` now includes the On-Duty and Medical
    demo leaves.
+
+### Iteration 89 (Oct 8, 2026) — Editable Employee Master grid (spreadsheet mode)
+**User ask**: "want all employee master data table editable mode in employee tab to edit each and
+every field if required and save and lock, also in that all calculation set automatically which is
+also implemented in that table, allow individual as well as bulk edit … add all available master
+data to edit like category, designation, appointment type — all master data."
+
+1. **NEW `backend/helpers/salary_master.py`** — `compute_master_salary()` returns the full-month
+   (un-prorated) figures: Gross Basic (Basic+AGP), DA (Basic×DA% or the stored amount), HRA (10% of
+   Gross Basic in the DA% regime), CLA (₹800 Teaching / ₹400 Non-Teaching), GROSS, PF (12% of
+   Basic+DA capped at the ₹15,000 ceiling → max ₹1,800), PF Employer (13%), Prof. Tax (gender slab,
+   ₹300 in February, NIL for handicapped / senior citizen), ESIC (0.75% of gross when applicable and
+   gross ≤ ₹21,000), Total Deductions and NET. `routes/payroll.py` now imports `round_half`,
+   `compute_pf_slab` and `compute_profession_tax_slab` from here, so there is exactly ONE definition
+   of every rule and the grid can never drift from payroll.
+2. **New endpoints in `routes/employees.py`**
+   - `GET /api/employees/master-grid?entity_id=&include_inactive=` — every master field of every
+     employee + a live `calc` block + the lock state + the master option lists (categories,
+     departments, designations, appointment types, pay scales, qualifications, banks).
+   - `POST /api/employees/master-grid/save` — saves every edited cell of every row in ONE request
+     (`{changes:[{employee_id, fields}], lock_after}`), coerces types, refuses non-editable fields
+     (employee_id / entity_id / photos), refuses duplicate emails, keeps the linked user account's
+     email in sync, recomputes and stores `gross_salary`, audit-logs an old → new diff per employee
+     and reports per-row failures instead of failing the whole batch.
+   - `GET/POST /api/employees/master-lock` — whole-table lock per institute (HR/Admin only).
+   - `POST /api/employees/{id}/row-lock` — per-employee padlock.
+   - `update_employee` (the normal PUT) now enforces both locks (409) and recomputes `gross_salary`.
+3. **NEW `frontend/src/components/master/EmployeeMasterGrid.js`** (+ `masterFields.js`,
+   `lib/salaryCalc.js`) — reached from a new **“Master Data (Editable)”** button in the Employees
+   header. ~55 fields in 8 group tabs (Identity · Job & Pay Scale · Salary (auto-calc) · Statutory &
+   Flags · Bank · Qualification · Attendance Settings · All Fields), frozen employee column, amber
+   dirty-cell highlighting with an unsaved counter, Discard, Save, **Save & Lock**, a per-row padlock
+   and a table-lock banner. The 11 ƒ columns recalculate live as HR types (JS mirror of the Python).
+   Master lists (category / designation / appointment type / pay scale / bank / qualification /
+   specialization / reports-to) are **combo** inputs: pick a known value from the datalist OR type a
+   brand-new one. Salary columns are hidden behind the `employees.edit_salary` permission.
+4. **Bulk editing inside the grid** — tick rows → “Apply to N selected”: choose any field + value to
+   fill every ticked row, or **Copy down from first row** (one field, or every field of the active
+   tab). Nothing is written until Save.
+5. The Add/Edit employee dialog's live “Auto-Calculation Preview” now uses the same `computeMaster()`
+   helper and additionally shows Total Deductions and NET.
+6. **Testing**: 12/12 new pytest (`tests/test_iter89_master_grid.py`), 48 passed across
+   iter-86/88/89, testing-agent `iteration_88.json` **100% backend + 100% frontend** (calc values,
+   live recalc, bulk fill, copy-down, discard, both locks, Save & Lock, group tabs; desktop + mobile).
+   Demo seeder: `python /app/backend/tests/seed_master89.py seed|wipe` (wiped after the run).
