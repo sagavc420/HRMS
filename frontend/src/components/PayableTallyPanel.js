@@ -1,14 +1,20 @@
 /**
  * Payable-day tally panel — opens when HR clicks a Payable Days number.
  *
- * Always shows the full month tally (every bucket + both equations). The red
- * "does not match — reason & how to fix" block and the one-click fix actions only
- * appear when the days do NOT add up to the month.
+ * Always shows the full month tally (every bucket + both equations) and the day-by-day grid.
+ * The red "does not match — reason & how to fix" block appears ONLY when the days do not add
+ * up to the month. HR can select ANY day (grid cell or unaccounted chip) and decide what it
+ * means: full-day present, half day (0.5 off the leave balance), LWP, absent, holiday or
+ * weekly off — so even the cases the system cannot judge end up accounted for.
  */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
-import { CheckCircle2, AlertTriangle, Wrench, CalendarDays, Loader2, RotateCcw } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import { Input } from './ui/input';
+import {
+  CheckCircle2, AlertTriangle, Wrench, CalendarDays, Loader2, RotateCcw, MousePointerClick,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
@@ -31,6 +37,16 @@ const CODE_STYLE = {
   HA: 'bg-rose-100 text-rose-800 border-rose-200',
 };
 
+const ACTIONS = [
+  { key: 'present', label: 'Full-day Present', cls: 'border-emerald-400 text-emerald-800 hover:bg-emerald-50' },
+  { key: 'half_day', label: 'Half Day', cls: 'border-blue-400 text-blue-800 hover:bg-blue-50' },
+  { key: 'lwp', label: 'Leave Without Pay', cls: 'border-red-400 text-red-800 hover:bg-red-50' },
+  { key: 'absent', label: 'Absent (unpaid)', cls: 'border-rose-400 text-rose-800 hover:bg-rose-50' },
+  { key: 'holiday', label: 'Holiday', cls: 'border-amber-400 text-amber-800 hover:bg-amber-50' },
+  { key: 'weekly_off', label: 'Weekly Off', cls: 'border-slate-400 text-slate-700 hover:bg-slate-100' },
+  { key: 'clear', label: 'Reset to system', cls: 'border-slate-300 text-slate-600 hover:bg-slate-100' },
+];
+
 const Cell = ({ label, value, tone = 'text-slate-800' }) => (
   <div className="flex items-baseline gap-1">
     <span className="text-slate-500">{label}:</span>
@@ -40,57 +56,67 @@ const Cell = ({ label, value, tone = 'text-slate-800' }) => (
 
 export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
   const [busy, setBusy] = useState(false);
-  const [showDays, setShowDays] = useState(false);
-  const [picked, setPicked] = useState(() => new Set(row.unexplained_dates || []));
-
-  // Keep the chip selection in sync when the snapshot refreshes or another row opens
-  useEffect(() => {
-    setPicked(new Set(row.unexplained_dates || []));
-  }, [row.employee_id, row.unexplained_dates]);
+  const [showDays, setShowDays] = useState(true);
+  const [selected, setSelected] = useState(() => new Set());
+  const [leaveTypes, setLeaveTypes] = useState([]);
+  const [leaveType, setLeaveType] = useState('Casual Leave');
+  const [reason, setReason] = useState('');
 
   const legacy = row.accounted_days === undefined || row.accounted_days === null;
-  const codes = (row.day_codes || '').split('|').filter(Boolean);
+  const codes = useMemo(() => (row.day_codes || '').split('|').filter(Boolean), [row.day_codes]);
   const dates = row.unexplained_dates || [];
-  const selected = dates.filter((d) => picked.has(d));
+  const manual = useMemo(() => new Set(row.manual_dates || []), [row.manual_dates]);
 
-  const togglePick = (d) => {
-    setPicked((prev) => {
+  useEffect(() => { setSelected(new Set()); }, [row.employee_id, month]);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/leaves/balance/${row.employee_id}`,
+          { headers: headers(), credentials: 'include' });
+        const d = await safeJson(res);
+        if (!alive || !Array.isArray(d)) return;
+        setLeaveTypes(d);
+        if (!d.some(b => b.leave_type === 'Casual Leave') && d.length) setLeaveType(d[0].leave_type);
+      } catch { /* the dialog still works with the default type */ }
+    })();
+    return () => { alive = false; };
+  }, [row.employee_id]);
+
+  const toggle = useCallback((iso) => {
+    setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(d)) next.delete(d); else next.add(d);
+      if (next.has(iso)) next.delete(iso); else next.add(iso);
       return next;
     });
-  };
+  }, []);
 
-  const run = async (kind) => {
-    if (!selected.length) {
-      toast.error('Select at least one date first.');
+  const run = async (action) => {
+    const list = [...selected].sort();
+    if (!list.length) {
+      toast.error('Select the date(s) first — tap them in the day-by-day grid.');
+      return;
+    }
+    if (action === 'half_day' && !leaveType) {
+      toast.error('Pick the leave type the half day should be deducted from.');
       return;
     }
     setBusy(true);
     try {
-      if (kind === 'lwp') {
-        const res = await fetch(
-          `${API_URL}/api/attendance/monthly-approval/${entityId}/${month}/mark-lwp`,
-          { method: 'POST', headers: headers(), credentials: 'include',
-            body: JSON.stringify({ employee_id: row.employee_id, dates: selected }) });
-        const d = await safeJson(res);
-        if (!res.ok) throw new Error(d.detail || 'Failed to mark Leave Without Pay');
-        toast.success(d.message);
-      } else {
-        const type = kind === 'weekoff' ? 'weekly_off' : 'institute';
-        const label = kind === 'weekoff' ? 'Weekly Off' : 'Holiday';
-        for (const d of selected) {
-          const res = await fetch(
-            `${API_URL}/api/attendance/holidays?entity_id=${entityId}&holiday_date=${d}`
-            + `&label=${encodeURIComponent(label)}&holiday_type=${type}`,
-            { method: 'POST', headers: headers(), credentials: 'include' });
-          if (!res.ok) {
-            const e = await safeJson(res);
-            throw new Error(e.detail || `Failed to mark ${d}`);
-          }
-        }
-        toast.success(`${selected.length} date(s) marked as ${label} for the whole institute`);
-      }
+      const res = await fetch(`${API_URL}/api/attendance/monthly-approval/${entityId}/${month}/day-action`, {
+        method: 'POST', headers: headers(), credentials: 'include',
+        body: JSON.stringify({
+          action, dates: list, employee_id: row.employee_id,
+          leave_type: leaveType, reason: reason.trim() || undefined,
+        }),
+      });
+      const d = await safeJson(res);
+      if (!res.ok) throw new Error(d.detail || 'Could not save the decision');
+      toast.success(d.message);
+      (d.blocked || []).forEach(b => toast.error(`${b.date}: ${b.reason}`));
+      setSelected(new Set());
+      setReason('');
       onChanged?.();
     } catch (e) {
       toast.error(e.message);
@@ -174,55 +200,91 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
                   </ol>
                 </>
               )}
-
-              {dates.length > 0 && !locked && (
-                <div className="bg-white/70 rounded border border-red-200 p-2 space-y-2">
+              {dates.length > 0 && (
+                <div className="bg-white/70 rounded border border-red-200 p-2 space-y-1.5">
                   <p className="text-[11px] text-slate-600">
-                    Unaccounted dates — tap to select, then apply a fix
-                    ({selected.length} of {dates.length} selected):
+                    Unaccounted dates — tap to select, then choose an action below:
                   </p>
-                  <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
                     {dates.map((d) => (
-                      <button key={d} type="button" onClick={() => togglePick(d)}
-                        data-testid={`fix-date-${d}`} aria-pressed={picked.has(d)}
+                      <button key={d} type="button" onClick={() => toggle(d)}
+                        data-testid={`fix-date-${d}`} aria-pressed={selected.has(d)}
                         className={`px-2 py-0.5 rounded border text-[10px] font-mono transition-colors ${
-                          picked.has(d)
+                          selected.has(d)
                             ? 'bg-[#DC2626] border-[#DC2626] text-white'
                             : 'bg-white border-slate-300 text-slate-600 hover:border-[#DC2626]'
                         }`}>
                         {d.slice(8)}/{d.slice(5, 7)}
                       </button>
                     ))}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => run('holiday')}
-                      className="h-7 text-[11px] border-amber-400 text-amber-800 hover:bg-amber-50"
-                      data-testid={`fix-mark-holiday-${row.employee_id}`}>
-                      {busy ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : null} Mark Holiday
-                    </Button>
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => run('weekoff')}
-                      className="h-7 text-[11px] border-blue-400 text-blue-800 hover:bg-blue-50"
-                      data-testid={`fix-mark-weekoff-${row.employee_id}`}>
-                      Mark Weekly Off
-                    </Button>
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => run('lwp')}
-                      className="h-7 text-[11px] border-red-400 text-red-800 hover:bg-red-50"
-                      data-testid={`fix-mark-lwp-${row.employee_id}`}>
-                      Mark LWP (unpaid)
-                    </Button>
-                    <span className="text-[10px] text-slate-500 self-center">
-                      Holiday / Weekly Off apply to the whole institute · LWP applies to this staff member only
-                    </span>
+                    {dates.length > 1 && (
+                      <button type="button" onClick={() => setSelected(new Set(dates))}
+                        data-testid={`select-all-unaccounted-${row.employee_id}`}
+                        className="px-2 py-0.5 rounded border border-slate-400 text-[10px] text-slate-700 hover:bg-slate-100">
+                        select all {dates.length}
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
-              {locked && (
-                <p className="text-[11px] flex items-center gap-1">
-                  <RotateCcw className="w-3 h-3" /> Unlock the month to apply any fix.
-                </p>
-              )}
             </div>
           )}
+
+          {/* ---- HR decision bar: works for ANY selected day ---- */}
+          <div className="rounded-md border border-slate-300 bg-white p-2.5 space-y-2"
+            data-testid={`day-action-bar-${row.employee_id}`}>
+            <p className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
+              <MousePointerClick className="w-3.5 h-3.5 text-[#DC2626]" />
+              HR decision — {selected.size} day(s) selected
+              {selected.size > 0 && (
+                <button type="button" className="ml-1 underline text-slate-500 font-normal"
+                  onClick={() => setSelected(new Set())} data-testid={`clear-selection-${row.employee_id}`}>
+                  clear selection
+                </button>
+              )}
+            </p>
+            {locked ? (
+              <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                <RotateCcw className="w-3 h-3" /> Unlock the month to change any day.
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  {ACTIONS.map(a => (
+                    <Button key={a.key} size="sm" variant="outline" disabled={busy || !selected.size}
+                      onClick={() => run(a.key)} className={`h-7 text-[11px] ${a.cls}`}
+                      data-testid={`day-action-${a.key}-${row.employee_id}`}>
+                      {busy ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : null}{a.label}
+                    </Button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] text-slate-500">Half day deducts 0.5 from</span>
+                  <Select value={leaveType} onValueChange={setLeaveType}>
+                    <SelectTrigger className="h-7 w-52 text-[11px]" data-testid={`day-action-leave-type-${row.employee_id}`}>
+                      <SelectValue placeholder="Leave type" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(leaveTypes.length ? leaveTypes : [{ leave_type: 'Casual Leave', balance: '—' }]).map(b => (
+                        <SelectItem key={b.leave_type} value={b.leave_type}>
+                          {b.leave_type} {b.balance !== undefined ? `(bal ${b.balance})` : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Input value={reason} onChange={(e) => setReason(e.target.value)}
+                    placeholder="Reason / note (optional)" className="h-7 w-64 text-[11px]"
+                    data-testid={`day-action-reason-${row.employee_id}`} />
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Full-day Present adds the day with no leave deducted · Half Day = 0.5 present + 0.5 paid
+                  leave off the balance · LWP and Absent stay out of net payable days · Holiday and Weekly
+                  Off apply to the whole institute · Reset undoes an earlier manual decision and gives the
+                  leave balance back.
+                </p>
+              </>
+            )}
+          </div>
 
           <div>
             <Button size="sm" variant="ghost" className="h-7 text-[11px]"
@@ -233,18 +295,28 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
             {showDays && (
               <div className="mt-2 space-y-2" data-testid={`day-grid-${row.employee_id}`}>
                 <div className="flex flex-wrap gap-1">
-                  {codes.map((c, i) => (
-                    <div key={i}
-                      className={`w-10 rounded border text-center py-0.5 text-[9px] font-semibold ${CODE_STYLE[c.split('+')[0]] || 'bg-white border-slate-200'}`}
-                      title={`${month}-${String(i + 1).padStart(2, '0')} → ${c}`}>
-                      <div className="text-[9px] opacity-70">{i + 1}</div>
-                      <div>{c}</div>
-                    </div>
-                  ))}
+                  {codes.map((c, i) => {
+                    const iso = `${month}-${String(i + 1).padStart(2, '0')}`;
+                    const on = selected.has(iso);
+                    return (
+                      <button key={iso} type="button" onClick={() => toggle(iso)}
+                        data-testid={`day-cell-${iso}`} aria-pressed={on}
+                        title={`${iso} → ${c}${manual.has(iso) ? ' (decided by HR)' : ''} — click to select`}
+                        className={`w-11 rounded border text-center py-0.5 text-[9px] font-semibold transition-all ${
+                          CODE_STYLE[c.split('+')[0]] || 'bg-white border-slate-200'
+                        } ${on ? 'ring-2 ring-[#DC2626] ring-offset-1' : 'hover:opacity-80'}`}>
+                        <div className="text-[9px] opacity-70">
+                          {i + 1}{manual.has(iso) ? ' •' : ''}
+                        </div>
+                        <div>{c}</div>
+                      </button>
+                    );
+                  })}
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  P Present · HP Half Present · L Paid Leave · HL Half Leave · LWP Leave Without Pay ·
-                  WO Weekly Off · HO Holiday · A Absent
+                  Tap any day to select it, then pick an action above. P Present · HP Half Present ·
+                  L Paid Leave · HL Half Leave · LWP Leave Without Pay · WO Weekly Off · HO Holiday ·
+                  A Absent · <strong>•</strong> decided by HR
                 </p>
               </div>
             )}

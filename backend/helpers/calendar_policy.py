@@ -77,20 +77,26 @@ def weekly_off_dates(month: str, policy: dict) -> set:
 async def month_calendar(entity_id: str, month: str) -> dict:
     """Resolve the month into weekly offs / declared holidays / working days.
 
-    A date marked by HR with holiday_type='weekly_off' is folded into week_off_dates so
-    it is never double-counted as both a holiday and a weekly off.
+    `month_holidays` rows carry a `holiday_type`:
+      * 'weekly_off'  → an extra weekly off HR marked by hand
+      * 'working_day' → an exception: a policy weekly off that IS a working day this month
+      * anything else → a declared paid holiday
+    A date is never counted in two buckets.
     """
     policy = await get_weekly_off_policy(entity_id)
     rows = await db.month_holidays.find(
         {"entity_id": entity_id,
          "date": {"$gte": f"{month}-01", "$lte": f"{month}-{calendar_days(month):02d}"}},
         {"_id": 0, "date": 1, "label": 1, "holiday_type": 1},
-    ).to_list(100)
+    ).to_list(200)
 
     labels = {r["date"]: (r.get("label") or "Holiday") for r in rows}
     marked_week_off = {r["date"] for r in rows if (r.get("holiday_type") or "") == "weekly_off"}
-    week_off = weekly_off_dates(month, policy) | marked_week_off
-    holidays = {r["date"] for r in rows} - week_off
+    working_days_ex = {r["date"] for r in rows if (r.get("holiday_type") or "") == "working_day"}
+    policy_dates = weekly_off_dates(month, policy)
+    week_off = (policy_dates | marked_week_off) - working_days_ex
+    holidays = {r["date"] for r in rows
+                if (r.get("holiday_type") or "") not in ("weekly_off", "working_day")} - week_off
 
     total = calendar_days(month)
     return {
@@ -98,6 +104,9 @@ async def month_calendar(entity_id: str, month: str) -> dict:
         "month_days": total,
         "policy": policy,
         "policy_text": policy_description(policy),
+        "policy_week_off_dates": policy_dates,
+        "marked_week_off_dates": marked_week_off,
+        "working_day_dates": working_days_ex,
         "week_off_dates": week_off,
         "holiday_dates": holidays,
         "labels": labels,

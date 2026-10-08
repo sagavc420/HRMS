@@ -13,6 +13,7 @@ from helpers.pdf import generate_salary_slip_pdf
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
+from helpers.leave_pay import is_unpaid_leave
 from models import PayrollCreate, PayrollRecord
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Leave types that count as PAID — employee gets full salary, no LOP
+# Kept for reference only — paid/unpaid is now decided by helpers.leave_pay (every approved
+# leave is paid unless HR marked it without pay or the type name says so).
 PAID_LEAVE_TYPES = {"CL", "Casual Leave", "SL", "Sick Leave", "EL", "Earned Leave",
                     "CompOff", "Comp Off", "Compensatory Off", "Half Day", "Maternity Leave",
                     "Paternity Leave", "Bereavement Leave"}
@@ -49,11 +52,11 @@ async def _count_approved_leave_days(employee_id: str, month: str) -> float:
 
     total_paid = 0.0
     for lv in leaves:
-        if lv.get("leave_type") not in PAID_LEAVE_TYPES:
+        # Every approved leave type is paid (Medical, On-Duty, Academic, Study, Vacation …);
+        # only an LWP-marked approval or a without-pay type is excluded.
+        if is_unpaid_leave(lv):
             continue
-        # Leave Without Pay: approved, but the day is NOT paid — it must not add to
-        # payable days (the balance was not deducted either).
-        if lv.get("lwp") or float(lv.get("paid_days") or 0) == 0 and lv.get("paid_days") is not None:
+        if lv.get("paid_days") is not None and float(lv["paid_days"]) == 0:
             continue
         # If leave spans into adjacent months, prorate days that fall inside `month`
         s = max(lv["start_date"], month_start)

@@ -42,4 +42,9 @@ db.month_holidays.insert_one({"holiday_id": "hol86", "entity_id": ENTITY,
                               "holiday_type": "institute"})
 db.entity_payroll_policy.insert_one({"entity_id": ENTITY, "weekly_off_days": [6],
                                      "saturday_rule": "2_4", "late_to_day_ratio": 3})
+db.leave_balances.insert_many([
+    {"employee_id": EMP, "leave_type": "Casual Leave", "total": 12, "used": 1, "balance": 11},
+    {"employee_id": EMP, "leave_type": "Medical Leave", "total": 10, "used": 0, "balance": 10},
+    {"employee_id": EMP, "leave_type": "On-Duty", "total": 15, "used": 0, "balance": 15},
+])
 print("seeded", ENTITY, EMP, MONTH)

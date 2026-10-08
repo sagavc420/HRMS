@@ -21,8 +21,8 @@ from database import db
 from auth import get_current_user
 from helpers.audit import log_audit
 from models import MonthlyAttendanceApproval
-from routes.payroll import PAID_LEAVE_TYPES
 from helpers.names import full_name
+from helpers.leave_pay import paid_quota, is_unpaid_leave_type
 from helpers.calendar_policy import (
     month_calendar, get_weekly_off_policy, policy_description,
     SATURDAY_RULES, WEEKDAY_NAMES,
@@ -100,8 +100,8 @@ async def _leave_map(emp_id: str, month_start: str, month_end: str) -> dict:
     leaves = await db.leave_requests.find({
         "employee_id": emp_id, "status": "approved",
         "start_date": {"$lte": month_end}, "end_date": {"$gte": month_start},
-    }, {"_id": 0, "leave_type": 1, "start_date": 1, "end_date": 1, "days": 1,
-        "half_day": 1, "paid_days": 1, "unpaid_days": 1, "lwp": 1}).to_list(300)
+    }, {"_id": 0, "leave_type": 1, "start_date": 1, "end_date": 1, "days": 1, "half_day": 1,
+        "paid_days": 1, "unpaid_days": 1, "lwp": 1, "manual_day_action": 1}).to_list(300)
 
     out: dict = {}
     for lv in leaves:
@@ -121,15 +121,15 @@ async def _leave_map(emp_id: str, month_start: str, month_end: str) -> dict:
             dates = dates[:1]
         frac = 0.5 if half else 1.0
         lt = lv.get("leave_type") or "Leave"
-        if lv.get("lwp") or lt not in PAID_LEAVE_TYPES:
-            quota = 0.0
-        elif lv.get("paid_days") is not None:
-            quota = float(lv["paid_days"])
-        else:
-            quota = frac * len(dates)
-        unpaid_label = lt if (lt not in PAID_LEAVE_TYPES and not lv.get("lwp")) else "Leave Without Pay"
+        # EVERY approved leave is paid (Medical, On-Duty, Academic, Study, Vacation, …)
+        # unless HR marked it without pay or the type itself is a without-pay type.
+        quota = paid_quota(lv, frac * len(dates))
+        unpaid_label = lt if is_unpaid_leave_type(lt) else "Leave Without Pay"
         for ds in dates:
-            cell = out.setdefault(ds, {"paid": 0.0, "lwp": 0.0, "paid_type": "", "lwp_type": ""})
+            cell = out.setdefault(ds, {"paid": 0.0, "lwp": 0.0, "paid_type": "", "lwp_type": "",
+                                       "manual": False})
+            if lv.get("manual_day_action"):
+                cell["manual"] = True
             take = min(frac, max(0.0, quota))
             quota -= take
             if take > 0:
@@ -185,11 +185,14 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         emp_id = emp["employee_id"]
         records = await db.attendance.find(
             {"employee_id": emp_id, "date": {"$gte": month_start, "$lte": month_end}},
-            {"_id": 0, "date": 1, "status": 1, "half_day": 1, "late_mark": 1},
+            {"_id": 0, "date": 1, "status": 1, "half_day": 1, "late_mark": 1,
+             "hr_decision": 1, "hr_day_action": 1, "manual_entry": 1},
         ).to_list(200)
-        worked, late_dates, half_dates = {}, set(), set()
+        worked, late_dates, half_dates, manual = {}, set(), set(), set()
         for r in records:
             d = r.get("date")
+            if r.get("hr_decision") or r.get("hr_day_action") or r.get("manual_entry"):
+                manual.add(d)
             if r.get("late_mark"):
                 late_dates.add(d)
             if r.get("half_day"):
@@ -213,6 +216,8 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
                 codes.append("HO" if iso in holiday_dates else "WO")
                 continue
             cell = lmap.get(iso) or {}
+            if cell.get("manual"):
+                manual.add(iso)
             pl = min(1.0, float(cell.get("paid") or 0))
             ul = min(round(1.0 - pl, 2), float(cell.get("lwp") or 0))
             pr = min(float(worked.get(iso) or 0), round(1.0 - pl - ul, 2))
@@ -300,6 +305,7 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             "worked_on_off_days": worked_on_offs,
             "leave_by_type": leave_by_type,
             "unexplained_dates": unexplained,
+            "manual_dates": sorted(manual),
             "day_codes": "|".join(codes),
             "has_override": bool(ov),
             "tally_ok": tally_ok,
@@ -394,6 +400,10 @@ async def get_monthly_approval_status(
         "holiday_count": len(cal["holiday_dates"]),
         "week_off_count": len(cal["week_off_dates"]),
         "week_off_dates": sorted(cal["week_off_dates"]),
+        "policy_week_off_dates": sorted(cal["policy_week_off_dates"]),
+        "marked_week_off_dates": sorted(cal["marked_week_off_dates"]),
+        "working_day_dates": sorted(cal["working_day_dates"]),
+        "holiday_dates": sorted(cal["holiday_dates"]),
         "weekly_off_policy": {**cal["policy"], "text": cal["policy_text"]},
         "late_to_day_ratio": policy["ratio"],
         "locked": locked,
@@ -885,14 +895,245 @@ async def set_weekly_off_policy_route(
     return {"message": f"Weekly off set to {policy_description(p)}", **p, "text": policy_description(p)}
 
 
+# ==================== PER-DAY MANUAL DECISIONS (HR) ====================
+#
+# Real life throws cases the system cannot decide on its own: the staff member forgot to
+# mark attendance, left after half a day, the biometric failed, the campus closed at noon.
+# HR looks at those days and decides: count it as full-day present, count it as a half day
+# (half deducted from the leave balance), mark it Leave Without Pay, mark it absent, or
+# declare the date a holiday / weekly off. Whatever HR decides, the month still tallies:
+# month days = present + paid leave + LWP + holidays + weekly offs + absent.
+
+DAY_ACTIONS = ("present", "half_day", "lwp", "absent", "holiday", "weekly_off", "working_day", "clear")
+ENTITY_WIDE_ACTIONS = ("holiday", "weekly_off", "working_day")
+MANUAL_REASON = "Decided by HR from Monthly Approval"
+
+
+async def _restore_manual_day(emp_id: str, iso: str) -> int:
+    """Undo an earlier manual decision for that date — leave balance is given back."""
+    undone = 0
+    leaves = await db.leave_requests.find(
+        {"employee_id": emp_id, "manual_day_action": True,
+         "start_date": iso, "end_date": iso}, {"_id": 0}).to_list(20)
+    for lv in leaves:
+        paid = float(lv.get("paid_days") or 0)
+        if paid > 0 and not lv.get("lwp"):
+            await db.leave_balances.update_one(
+                {"employee_id": emp_id, "leave_type": lv.get("leave_type")},
+                {"$inc": {"used": -paid, "balance": paid}})
+        await db.leave_requests.delete_one({"leave_id": lv["leave_id"]})
+        undone += 1
+    rec = await db.attendance.find_one({"employee_id": emp_id, "date": iso}, {"_id": 0})
+    if rec and rec.get("hr_day_action"):
+        prev = (rec["hr_day_action"] or {}).get("prev") or {}
+        if rec.get("manual_entry") and not prev.get("status"):
+            await db.attendance.delete_one({"employee_id": emp_id, "date": iso})
+        else:
+            await db.attendance.update_one(
+                {"employee_id": emp_id, "date": iso},
+                {"$set": {"status": prev.get("status") or "absent", "half_day": prev.get("half_day")},
+                 "$unset": {"hr_day_action": ""}})
+        undone += 1
+    return undone
+
+
+async def _normal_approved_leave(emp_id: str, iso: str):
+    """An approved leave that came through the normal apply/approve flow on that date."""
+    return await db.leave_requests.find_one(
+        {"employee_id": emp_id, "status": "approved", "manual_day_action": {"$ne": True},
+         "start_date": {"$lte": iso}, "end_date": {"$gte": iso}},
+        {"_id": 0, "leave_type": 1, "days": 1, "lwp": 1})
+
+
+async def _set_day_attendance(entity_id, emp_id, iso, status, half, action, user, reason):
+    rec = await db.attendance.find_one({"employee_id": emp_id, "date": iso}, {"_id": 0})
+    prev = {"status": rec.get("status"), "half_day": rec.get("half_day")} if rec else {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await db.attendance.update_one(
+        {"employee_id": emp_id, "date": iso},
+        {"$set": {"status": status, "half_day": half, "requires_approval": False,
+                  "hr_day_action": {"action": action, "reason": reason or MANUAL_REASON,
+                                    "by": user.get("name") or user.get("email"),
+                                    "by_id": user.get("user_id"), "at": now_iso, "prev": prev}},
+         "$setOnInsert": {"attendance_id": f"att_{uuid.uuid4().hex[:10]}",
+                          "entity_id": entity_id, "manual_entry": True, "created_at": now_iso}},
+        upsert=True)
+
+
+async def _create_manual_leave(entity_id, emp, iso, leave_type, days, lwp, user, reason):
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "leave_id": f"leave_{uuid.uuid4().hex[:10]}",
+        "employee_id": emp["employee_id"],
+        "employee_name": full_name(emp),
+        "department": emp.get("department", ""),
+        "entity_id": entity_id,
+        "leave_type": leave_type,
+        "start_date": iso, "end_date": iso, "days": days,
+        "half_day": days == 0.5,
+        "reason": reason or MANUAL_REASON,
+        "status": "approved", "current_approval_level": "completed",
+        "lwp": bool(lwp),
+        "paid_days": 0.0 if lwp else days,
+        "unpaid_days": days if lwp else 0.0,
+        "manual_day_action": True,
+        "approved_by": user.get("user_id"),
+        "approval_history": [{"level": "HR", "action": "approved_lwp" if lwp else "approved",
+                              "by": user.get("name") or user.get("email"), "at": now_iso,
+                              "comment": reason or MANUAL_REASON}],
+        "created_at": now_iso, "updated_at": now_iso,
+    }
+    await db.leave_requests.insert_one(doc)
+    if not lwp:
+        await db.leave_balances.update_one(
+            {"employee_id": emp["employee_id"], "leave_type": leave_type},
+            {"$inc": {"used": days, "balance": -days},
+             "$setOnInsert": {"employee_id": emp["employee_id"], "leave_type": leave_type,
+                              "total": 0}},
+            upsert=True)
+
+
+async def _upsert_calendar_date(entity_id, iso, holiday_type, label, user):
+    """holiday / weekly_off / working_day marking for the whole entity."""
+    if holiday_type == "working_day":
+        await db.month_holidays.delete_many({"entity_id": entity_id, "date": iso})
+        cal = await month_calendar(entity_id, iso[:7])
+        if iso in cal["policy_week_off_dates"]:
+            await db.month_holidays.insert_one({
+                "holiday_id": f"hol_{uuid.uuid4().hex[:8]}", "entity_id": entity_id, "date": iso,
+                "label": label or "Working Day", "holiday_type": "working_day",
+                "updated_by": user.get("user_id"),
+                "updated_at": datetime.now(timezone.utc).isoformat()})
+        return
+    await db.month_holidays.update_one(
+        {"entity_id": entity_id, "date": iso},
+        {"$set": {"entity_id": entity_id, "date": iso, "label": label,
+                  "holiday_type": holiday_type, "updated_by": user.get("user_id"),
+                  "updated_at": datetime.now(timezone.utc).isoformat()},
+         "$setOnInsert": {"holiday_id": f"hol_{uuid.uuid4().hex[:8]}"}},
+        upsert=True)
+
+
+@router.post("/attendance/monthly-approval/{entity_id}/{month}/day-action")
+async def decide_unaccounted_days(
+    entity_id: str, month: str, request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """HR decides what a day means, for the cases the system cannot judge.
+
+    Body: {
+      "action": "present" | "half_day" | "lwp" | "absent" | "clear"
+                | "holiday" | "weekly_off" | "working_day",
+      "dates": ["YYYY-MM-DD", ...],
+      "employee_id": "EMP..."   (required for the per-employee actions),
+      "leave_type": "Casual Leave"  (half_day — the balance it is deducted from),
+      "label": "Diwali"             (holiday / weekly_off label),
+      "reason": "free text"
+    }
+    present   → full-day present, nothing deducted from any leave balance
+    half_day  → 0.5 present + 0.5 approved paid leave (deducted from the chosen balance)
+    lwp       → approved Leave Without Pay, balance untouched, day NOT payable
+    absent    → unpaid absence on record, day NOT payable
+    clear     → undo an earlier manual decision (leave balance given back)
+    holiday / weekly_off / working_day → whole-institute calendar marking
+    """
+    if not _is_hr(current_user):
+        raise HTTPException(status_code=403, detail="Only HR / Admin can decide attendance days")
+    body = await request.json()
+    action = (body.get("action") or "").lower()
+    if action not in DAY_ACTIONS:
+        raise HTTPException(status_code=400, detail=f"action must be one of {list(DAY_ACTIONS)}")
+    dates = body.get("dates") or []
+    if not isinstance(dates, list) or not dates:
+        raise HTTPException(status_code=400, detail="Select at least one date")
+    for d in dates:
+        try:
+            datetime.strptime(str(d), "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"{d} is not a valid YYYY-MM-DD date")
+        if not str(d).startswith(month):
+            raise HTTPException(status_code=400, detail=f"{d} is outside {month}")
+
+    locked = await db.monthly_attendance_approvals.find_one(
+        {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0, "month": 1})
+    if locked:
+        raise HTTPException(status_code=409,
+                            detail=f"{month} is locked. Unlock the month before changing days.")
+
+    reason = (body.get("reason") or "").strip()
+    dates = sorted(set(str(d) for d in dates))
+
+    # ---- whole-institute calendar actions ----
+    if action in ENTITY_WIDE_ACTIONS:
+        default_label = {"holiday": "Holiday", "weekly_off": "Weekly Off",
+                         "working_day": "Working Day"}[action]
+        label = (body.get("label") or "").strip() or default_label
+        for iso in dates:
+            await _upsert_calendar_date(entity_id, iso, action, label, current_user)
+        await log_audit(current_user, f"mark_{action}", "attendance", f"{entity_id}:{month}",
+                        f"{len(dates)} date(s) marked {default_label} for {entity_id}")
+        return {"message": f"{len(dates)} date(s) marked as {default_label} for the whole institute",
+                "applied": len(dates), "blocked": []}
+
+    # ---- per-employee actions ----
+    emp_id = body.get("employee_id")
+    if not emp_id:
+        raise HTTPException(status_code=400, detail="employee_id is required for this action")
+    emp = await db.employees.find_one({"employee_id": emp_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    if emp.get("entity_id") != entity_id:
+        raise HTTPException(status_code=403,
+                            detail="That staff member does not belong to this institute / branch")
+
+    leave_type = (body.get("leave_type") or "Casual Leave").strip()
+    applied, blocked = 0, []
+    for iso in dates:
+        await _restore_manual_day(emp_id, iso)
+        if action == "clear":
+            applied += 1
+            continue
+        clash = await _normal_approved_leave(emp_id, iso)
+        if clash:
+            blocked.append({"date": iso,
+                            "reason": f"Already has an approved {clash.get('leave_type')} leave — "
+                                      "change or cancel that leave first"})
+            continue
+        if action == "present":
+            await _set_day_attendance(entity_id, emp_id, iso, "present", None,
+                                      action, current_user, reason)
+        elif action == "half_day":
+            await _set_day_attendance(entity_id, emp_id, iso, "present", True,
+                                      action, current_user, reason)
+            await _create_manual_leave(entity_id, emp, iso, leave_type, 0.5, False,
+                                       current_user, reason)
+        elif action == "lwp":
+            await _create_manual_leave(entity_id, emp, iso, "Leave Without Pay", 1.0, True,
+                                       current_user, reason)
+        elif action == "absent":
+            await _set_day_attendance(entity_id, emp_id, iso, "absent", None,
+                                      action, current_user, reason)
+        applied += 1
+
+    verb = {"present": "marked full-day present",
+            "half_day": f"marked half day (0.5 deducted from {leave_type})",
+            "lwp": "marked Leave Without Pay",
+            "absent": "marked absent (unpaid)",
+            "clear": "reset to the system calculation"}[action]
+    await log_audit(current_user, f"day_action_{action}", "attendance", f"{emp_id}:{month}",
+                    f"{applied} day(s) {verb} for {emp_id}")
+    msg = f"{applied} day(s) {verb}"
+    if blocked:
+        msg += f" — {len(blocked)} skipped (already on approved leave)"
+    return {"message": msg, "applied": applied, "blocked": blocked}
+
+
 @router.post("/attendance/monthly-approval/{entity_id}/{month}/mark-lwp")
 async def mark_days_leave_without_pay(
     entity_id: str, month: str, request: Request,
     current_user: dict = Depends(get_current_user),
 ):
-    """Explain unaccounted days by recording them as approved Leave Without Pay.
-
-    Body: {"employee_id": "...", "dates": ["YYYY-MM-DD", ...]}
+    """Shortcut kept for the Mark-LWP button: records the day as approved Leave Without Pay.
     Leave balance is NEVER touched — the day simply stays out of net payable days.
     """
     if not _is_hr(current_user):
@@ -902,21 +1143,18 @@ async def mark_days_leave_without_pay(
     dates = body.get("dates") or []
     if not emp_id or not isinstance(dates, list) or not dates:
         raise HTTPException(status_code=400, detail="employee_id and a non-empty dates list are required")
-
     emp = await db.employees.find_one({"employee_id": emp_id}, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     if emp.get("entity_id") != entity_id:
         raise HTTPException(status_code=403,
                             detail="That staff member does not belong to this institute / branch")
-
     locked = await db.monthly_attendance_approvals.find_one(
         {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0, "month": 1})
     if locked:
         raise HTTPException(status_code=409,
                             detail=f"{month} is locked. Unlock the month before marking Leave Without Pay.")
 
-    now_iso = datetime.now(timezone.utc).isoformat()
     created, skipped = 0, 0
     for d in sorted(set(dates)):
         try:
@@ -925,33 +1163,13 @@ async def mark_days_leave_without_pay(
             raise HTTPException(status_code=400, detail=f"{d} is not a valid YYYY-MM-DD date")
         if not d.startswith(month):
             raise HTTPException(status_code=400, detail=f"{d} is outside {month}")
-        clash = await db.leave_requests.find_one(
-            {"employee_id": emp_id, "status": "approved",
-             "start_date": {"$lte": d}, "end_date": {"$gte": d}}, {"_id": 0, "leave_id": 1})
-        if clash:
+        if await db.leave_requests.find_one(
+                {"employee_id": emp_id, "status": "approved",
+                 "start_date": {"$lte": d}, "end_date": {"$gte": d}}, {"_id": 0, "leave_id": 1}):
             skipped += 1
             continue
-        await db.leave_requests.insert_one({
-            "leave_id": f"leave_{uuid.uuid4().hex[:10]}",
-            "employee_id": emp_id,
-            "employee_name": full_name(emp),
-            "department": emp.get("department", ""),
-            "entity_id": entity_id,
-            "leave_type": "Leave Without Pay",
-            "start_date": d, "end_date": d, "days": 1.0,
-            "half_day": False,
-            "reason": "Marked Leave Without Pay by HR from Monthly Approval (unaccounted day)",
-            "status": "approved",
-            "current_approval_level": "completed",
-            "lwp": True, "paid_days": 0.0, "unpaid_days": 1.0,
-            "approved_by": current_user.get("user_id"),
-            "approval_history": [{
-                "level": "HR", "action": "approved_lwp",
-                "by": current_user.get("name") or current_user.get("email"),
-                "at": now_iso, "comment": "Marked without pay from Monthly Approval",
-            }],
-            "created_at": now_iso, "updated_at": now_iso,
-        })
+        await _create_manual_leave(entity_id, emp, d, "Leave Without Pay", 1.0, True,
+                                   current_user, "Marked Leave Without Pay from Monthly Approval")
         created += 1
 
     await log_audit(current_user, "mark_lwp", "attendance", f"{emp_id}:{month}",

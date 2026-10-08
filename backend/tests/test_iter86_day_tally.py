@@ -92,6 +92,7 @@ def _wipe(db):
     db.employees.delete_many({"employee_id": EMP})
     db.attendance.delete_many({"employee_id": EMP})
     db.leave_requests.delete_many({"employee_id": EMP})
+    db.leave_balances.delete_many({"employee_id": EMP})
     db.month_holidays.delete_many({"entity_id": ENTITY})
     db.entity_payroll_policy.delete_many({"entity_id": ENTITY})
     db.monthly_attendance_approvals.delete_many({"entity_id": ENTITY})

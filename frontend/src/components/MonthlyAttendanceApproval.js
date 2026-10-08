@@ -3,7 +3,7 @@
  *
  * Sections:
  *   1. Header — month picker, working-days override, lock/unlock buttons, status banner
- *   2. Holiday Calendar — click dates to toggle paid holidays, "Mark all Sundays" shortcut
+ *   2. Weekly Off Calendar + Holiday Calendar — separate click-to-toggle month grids
  *   3. Late-mark policy — every N late marks = 1 day deducted
  *   4. Employee snapshot — filters (department + salary_type), inline-edit per row,
  *      live payable_days calculation
@@ -25,7 +25,7 @@ import {
 } from './ui/dialog';
 import {
   Lock, Unlock, ShieldCheck, Loader2, AlertTriangle, Users,
-  CalendarDays, Sparkles, Pencil, FileText, Filter, X, Check
+  CalendarDays, Pencil, FileText, Filter, X, Check
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE as API_URL } from '../lib/apiBase';
@@ -33,6 +33,7 @@ import { safeJson } from '../lib/safeJson';
 import { MonthTallySummary } from './MonthTallySummary';
 import { WeeklyOffPolicyCard } from './WeeklyOffPolicyCard';
 import { PayableTallyPanel } from './PayableTallyPanel';
+import { WeeklyOffCalendar } from './WeeklyOffCalendar';
 
 const headers = () => {
   const t = localStorage.getItem('hrms-token');
@@ -98,41 +99,16 @@ function HolidayCalendar({ entityId, month, holidays, weekOffDates = [], onChang
     }
   };
 
-  const markAllSundays = async () => {
-    if (!entityId || disabled || busy) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`${API_URL}/api/attendance/holidays/mark-sundays?entity_id=${entityId}&month=${month}`,
-        { method: 'POST', headers: headers(), credentials: 'include' });
-      const d = await safeJson(res);
-      if (!res.ok) throw new Error(d.detail || 'Failed');
-      toast.success(d.message);
-      onChange();
-    } catch (e) {
-      toast.error(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   return (
     <Card data-testid="holiday-calendar">
-      <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
+      <CardHeader className="pb-2">
         <CardTitle className="text-sm flex items-center gap-2">
           <CalendarDays className="w-4 h-4 text-[#DC2626]" />
-          Holiday Calendar — click a date to declare it a PAID holiday (weekly offs come from the policy above)
+          Holiday Calendar — click a date to declare it a PAID holiday
+          {busy && <Loader2 className="w-3 h-3 animate-spin text-slate-400" />}
         </CardTitle>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={markAllSundays}
-          disabled={disabled || busy}
-          data-testid="cal-mark-sundays-btn"
-        >
-          <Sparkles className="w-3 h-3 mr-1" /> Mark all Sundays
-        </Button>
       </CardHeader>
       <CardContent>
         <div className="grid grid-cols-7 gap-1 text-xs text-slate-500 mb-1 select-none">
@@ -171,7 +147,7 @@ function HolidayCalendar({ entityId, month, holidays, weekOffDates = [], onChang
         <div className="mt-2 flex items-center gap-3 text-[10px] text-slate-500">
           <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-blue-100 border border-blue-300" /> Weekly off (paid, from policy)</span>
           <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-red-100 border border-red-300" /> Declared holiday (paid)</span>
-          <span className="ml-auto">{holidays.length} marked date(s) · {weekOffDates.length} weekly off(s) in {month}</span>
+          <span className="ml-auto">{holidays.length} holiday(s) · {weekOffDates.length} weekly off(s) in {month}</span>
         </div>
       </CardContent>
     </Card>
@@ -623,14 +599,23 @@ export function MonthlyAttendanceApproval({ entityId }) {
         onSaved={refresh}
       />
 
-      <HolidayCalendar
-        entityId={entityId}
-        month={month}
-        holidays={holidays}
-        weekOffDates={data?.week_off_dates || []}
-        onChange={refresh}
-        disabled={locked}
-      />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <WeeklyOffCalendar
+          entityId={entityId}
+          month={month}
+          data={data}
+          onChange={refresh}
+          disabled={locked}
+        />
+        <HolidayCalendar
+          entityId={entityId}
+          month={month}
+          holidays={holidays.filter(h => !['weekly_off', 'working_day'].includes(h.holiday_type))}
+          weekOffDates={data?.week_off_dates || []}
+          onChange={refresh}
+          disabled={locked}
+        />
+      </div>
 
       <Card>
         <CardHeader className="pb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between space-y-0">
