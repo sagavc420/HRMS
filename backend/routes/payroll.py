@@ -851,7 +851,16 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
 
     snapshot_by_emp = {e.get("employee_id"): e for e in approval.get("employees_snapshot", [])}
 
-    employees = await db.employees.find({"entity_id": entity_id, "is_active": {"$ne": False}}, {"_id": 0}).to_list(1000)
+    # Include mid-month leavers (now inactive) who still earned part of this month, matching
+    # the monthly-approval snapshot. Leaving date may live in date_of_leaving OR exit_date.
+    month_start = f"{month}-01"
+    employees = await db.employees.find(
+        {"entity_id": entity_id,
+         "$or": [{"is_active": {"$ne": False}},
+                 {"date_of_leaving": {"$gte": month_start}},
+                 {"exit_date": {"$gte": month_start}}]},
+        {"_id": 0},
+    ).to_list(2000)
     if category:
         employees = [e for e in employees if (e.get("category") or "").strip().lower() == category.strip().lower()]
     # Optional explicit employee selection from JSON body

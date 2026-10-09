@@ -157,21 +157,30 @@ def _day_code(present: float, paid: float, lwp: float, absent: float) -> str:
 
 
 def _norm_iso(d) -> str:
-    """Normalise a stored date to YYYY-MM-DD (handles ISO datetimes & non-padded months)."""
+    """Normalise a stored date to YYYY-MM-DD (handles ISO datetimes, non-padded months and
+    DD/MM/YYYY)."""
     if not d:
         return ""
     s = str(d)[:10]
     m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s)
     if m:
         return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", s)
+    if m:
+        return f"{int(m.group(3)):04d}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
     return s if len(s) == 10 else ""
+
+
+def _leaving_date(emp: dict) -> str:
+    """An employee's last working day, from whichever exit field HR used."""
+    return _norm_iso(emp.get("date_of_leaving") or emp.get("exit_date"))
 
 
 def _service_window(emp: dict, month_start: str, month_end: str):
     """In-service date range for a mid-month joiner / leaver. Dates outside are NOT counted
     towards the month (neither present nor absent)."""
     doj = _norm_iso(emp.get("date_of_joining"))
-    dol = _norm_iso(emp.get("date_of_leaving"))
+    dol = _leaving_date(emp)
     start = max(month_start, doj) if doj else month_start
     end = min(month_end, dol) if dol else month_end
     return start, end
@@ -195,7 +204,8 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
     employees = await db.employees.find(
         {"entity_id": entity_id,
          "$or": [{"is_active": {"$ne": False}},
-                 {"date_of_leaving": {"$gte": month_start}}]},
+                 {"date_of_leaving": {"$gte": month_start}},
+                 {"exit_date": {"$gte": month_start}}]},
         {"_id": 0},
     ).to_list(5000)
     employees.sort(key=lambda e: (

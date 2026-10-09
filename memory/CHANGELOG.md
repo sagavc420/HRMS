@@ -1432,3 +1432,18 @@ Reported against the LIVE site (hrms.sginstitute.in) — redeploy required to se
 - **Known pre-existing (not fixed)**: React hydration warning — `<span>` wrapping `<th>/<tr>/<td>`
   in `PayrollReviewSheet.js` (ve-dynamic markers). Non-blocking, out of scope.
 
+
+### Iteration 94 (Jun 2026) — Mid-month LEAVER now appears in salary
+Follow-up to iter92 #3: joiners worked, but a deactivated leaver (e.g. Muzmil Bepari, left
+18/09/2026) was dropped from the month's salary. Causes & fixes:
+- Exit flow stores the last day in **`exit_date`**, the plain edit uses **`date_of_leaving`** —
+  the window logic only read `date_of_leaving`. Added `_leaving_date(emp)` =
+  `date_of_leaving or exit_date`; `_service_window` + `_norm_iso` now also parse DD/MM/YYYY.
+- `_build_snapshot` employee query and `payroll.generate-bulk` employee query now both include
+  inactive staff whose `date_of_leaving` OR `exit_date` is `>= month_start`, so a mid-month
+  leaver stays in the approved snapshot and gets payroll prorated to their served days.
+- Verified via seed test (`/tmp/test_leaver.py`): leaver included via BOTH fields — served=18,
+  na_days=12, payable=18 for an 18th-of-month leaver; post-leave days are `—`, never absent.
+- OPERATIONAL (live site): after redeploy, HR must **re-lock September attendance** (rebuilds the
+  snapshot to include the leaver) and **regenerate payroll** for the leaver to appear in the sheet.
+
