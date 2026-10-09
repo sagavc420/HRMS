@@ -148,6 +148,20 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
 
   useEffect(() => { fetchPayroll(); }, [fetchPayroll]);
 
+  // Keep sheetLocked accurate in the Records view too (not only the Sheet view, where
+  // PayrollReviewSheet emits it). Prevents the Delete-All button showing on a locked month.
+  useEffect(() => {
+    if (!canEditPayroll || !selectedEntity?.entity_id || !monthFilter) { return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/payroll/sheet-lock?entity_id=${selectedEntity.entity_id}&month=${monthFilter}`, { headers: getHeaders(), credentials: 'include' });
+        if (res.ok && !cancelled) { const d = await res.json(); setSheetLocked(!!d.locked); }
+      } catch { /* ignore */ }
+    })();
+    return () => { cancelled = true; };
+  }, [canEditPayroll, selectedEntity?.entity_id, monthFilter]);
+
   const handleGenerate = async (e) => {
     e.preventDefault();
     setGenerating(true);

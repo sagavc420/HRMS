@@ -1,0 +1,42 @@
+{
+  "summary": "Backend regression + wiring tests for iter92 (paid-leave rule, present-with-check_in, mid-month joiner na_days, bulk-delete payroll endpoint, Monthly-Approval day-grid wiring). All 8 pytest cases pass. Frontend MA tab opens and shows em-dash '—' legend; day grid toggles/cells render when an entity is selected. One high-priority UI bug found on Payroll: the bulk Delete All button is visible for a LOCKED month because the lock-state source (PayrollReviewSheet) is only mounted in the 'sheet' view, not in the 'records' tab.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Payroll › Records view toolbar",
+        "issue": "data-testid='bulk-delete-payroll-btn' (Delete All) is visible on a LOCKED month (verified against entity_a1b1dc51 / 2026-08). Root cause: `sheetLocked` state defaults to false and is only populated by PayrollReviewSheet's onLockChange, which is rendered only when viewMode==='sheet'. In the Records tab (viewMode==='records') the review-sheet component never mounts, so sheetLocked stays false and the gate `canEditPayroll && !sheetLocked && payrollRecords.length>0` evaluates true. Backend still safely rejects the DELETE with 409 (confirmed via API test), so no data loss, but the button exposes an action HR must not see.",
+        "selector": "[data-testid='bulk-delete-payroll-btn']",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter92_leave_pay_bulk_delete.py",
+    "/app/test_reports/pytest/iter92_results.xml"
+  ],
+  "action_items": [
+    "Payroll.js: fetch the sheet-lock status independently of PayrollReviewSheet (e.g. a lightweight call to /api/payroll/review-sheet on month/entity change OR expose a dedicated /payroll/sheet-lock GET endpoint). Set sheetLocked unconditionally so the Delete-All visibility gate works on the Records tab too. As a quick fix, hoist the lock fetch into PayrollRecordsTab via useEffect([selectedEntity, monthFilter])."
+  ],
+  "critical_code_review_comments": [
+    "sheetLocked relies on a side-effect from a conditionally-mounted child (PayrollReviewSheet) — this is fragile and already causes the Delete-All regression. Make the lock a first-class state fetched by the parent.",
+    "payroll.py bulk_delete_payroll correctly 409s on locked month and 200/0 on empty month; auth check uses current_user.role (not require_permission) — consider require_permission('payroll.edit') for consistency with other admin endpoints.",
+    "monthly_approval._build_snapshot — na_days handling and em-dash day code look clean; good tally invariant.",
+    "leave_pay.paid_quota — simplified rule is correct; the comp-off paid_days=0 case is correctly treated as fully paid."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter92_leave_pay_bulk_delete.py"
+  ],
+  "success_rate": {"backend": "100% (8/8)", "frontend": "~85% — one HIGH bug on Delete-All visibility; MA tab opens, legend shows em-dash '—' Not in service, day-cell/toggle testids exist in code."},
+  "test_credentials": "Super Admin: sagar.chavan@sginstitute.in / admin123",
+  "seed_data_creation": "Created & cleaned up TESTEMP_* employee in entity_a1b1dc51 for mid-month joiner test (2026-10-15 DOJ). No other seed data left behind. Real 2026-08 payroll record was NOT touched.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend fully validated via test_iter92_leave_pay_bulk_delete.py. Remaining item: verify the Delete-All visibility fix on Payroll › Records when sheet is locked (currently visible for 2026-08). Day-grid interaction (click day-cell → day-action-clear) requires an entity selected on the Monthly Approval tab (data-testid='tab-monthly-approval'); use Sanjay Ghodawat Junior College (entity_a1b1dc51) and an unlocked month (e.g. 2026-10). The 2099-01 month is unlocked and empty — safe sandbox for Payroll bulk-delete tests.",
+  "rca of the issue": "Payroll › Records Delete-All visible on locked month: PayrollReviewSheet (which is the only emitter of onLockChange→setSheetLocked) is rendered only when viewMode==='sheet'. In the default Records view (viewMode==='records'), the component is not mounted, no fetch happens, sheetLocked stays at its initial `false`, and the visibility gate `canEditPayroll && !sheetLocked && payrollRecords.length>0` becomes true. Fix: move the lock check into PayrollRecordsTab itself (useEffect fetching /api/payroll/review-sheet or a cheaper /sheet-lock endpoint on entity/month change)."
+}
