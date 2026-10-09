@@ -175,7 +175,7 @@ function EditEmployeeDialog({ row, onClose, onSave }) {
   }, [row]);
 
   if (!row) return null;
-  const md = Number(row.month_days || row.working_days || 30);
+  const md = Number(row.served_days ?? row.month_days ?? row.working_days ?? 30);
   const used = Number(present) + Number(leaves) + Number(lwp) + Number(paidH) + Number(weekOff);
   const absent = Math.max(0, Math.round((md - used) * 10) / 10);
   const over = used > md;
@@ -414,7 +414,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
     return baseRows.map(r => {
       const ov = overrides[r.employee_id];
       if (!ov) return r;
-      const md = Number(r.month_days || data?.month_days || r.working_days || 30);
+      const md = Number(r.served_days ?? r.month_days ?? data?.month_days ?? r.working_days ?? 30);
       const wd = Number(ov.working_days ?? r.working_days);
       const p = Number(ov.present_days ?? r.present_days);
       const l = Number(ov.approved_leave_days ?? r.approved_leave_days);

@@ -1988,6 +1988,38 @@ async def download_custom_report(
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename={report_type}_{month or 'all'}.csv"})
 
 
+@router.delete("/payroll/bulk/clear")
+async def bulk_delete_payroll(entity_id: str, month: str,
+                              include_descendants: bool = False,
+                              current_user: dict = Depends(get_current_user)):
+    """Delete ALL generated payroll for an entity + month (HR/Admin/Finance only).
+
+    Blocked once the salary sheet is locked — HR must unlock it first. Lets HR wipe a
+    month's generated payroll in one click so they can re-generate after corrections.
+    """
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "finance", "finance_head"):
+        raise HTTPException(status_code=403, detail="Only HR/Admin/Finance can delete payroll records")
+    if not entity_id or not month:
+        raise HTTPException(status_code=400, detail="entity_id and month are required")
+    lock = await db.payroll_sheet_locks.find_one(
+        {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0})
+    if lock:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The {month} salary sheet is locked. Unlock it before deleting all payroll.")
+    q: dict = {"month": month}
+    if include_descendants:
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(entity_id)}
+    else:
+        q["entity_id"] = entity_id
+    res = await db.payroll.delete_many(q)
+    await log_audit(current_user, "bulk_delete", "payroll", f"{entity_id}:{month}",
+                    f"Bulk-deleted {res.deleted_count} payroll record(s) for {entity_id} {month}")
+    return {"message": f"Deleted {res.deleted_count} payroll record(s) for {month}",
+            "deleted": res.deleted_count}
+
+
 @router.delete("/payroll/{payroll_id}")
 async def delete_payroll_record(payroll_id: str, current_user: dict = Depends(get_current_user)):
     """Delete a payroll/salary slip record (HR/Admin/Finance only)."""

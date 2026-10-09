@@ -27,9 +27,13 @@ def is_unpaid_leave(lv: dict) -> bool:
 
 
 def paid_quota(lv: dict, total_days: float) -> float:
-    """How many of this leave's days inside the period are PAID."""
+    """How many of this leave's days inside the period are PAID.
+
+    Campus rule (confirmed Jun 2026): EVERY approved leave is fully paid unless the whole
+    leave is Without Pay (HR ticked `lwp`, or the leave type itself is an unpaid type).
+    Comp-off / medical / duty / academic etc. are paid in full even when an internal
+    `paid_days` value was left at 0 by another subsystem (e.g. the comp-off credit ledger).
+    """
     if is_unpaid_leave(lv):
         return 0.0
-    if lv.get("paid_days") is not None:
-        return max(0.0, float(lv["paid_days"]))
     return total_days

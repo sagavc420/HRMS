@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from typing import Optional
 from datetime import datetime, timezone, date
 import uuid
+import re
 import logging
 
 from database import db
@@ -155,6 +156,27 @@ def _day_code(present: float, paid: float, lwp: float, absent: float) -> str:
     return "+".join(parts) or "A"
 
 
+def _norm_iso(d) -> str:
+    """Normalise a stored date to YYYY-MM-DD (handles ISO datetimes & non-padded months)."""
+    if not d:
+        return ""
+    s = str(d)[:10]
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s)
+    if m:
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    return s if len(s) == 10 else ""
+
+
+def _service_window(emp: dict, month_start: str, month_end: str):
+    """In-service date range for a mid-month joiner / leaver. Dates outside are NOT counted
+    towards the month (neither present nor absent)."""
+    doj = _norm_iso(emp.get("date_of_joining"))
+    dol = _norm_iso(emp.get("date_of_leaving"))
+    start = max(month_start, doj) if doj else month_start
+    end = min(month_end, dol) if dol else month_end
+    return start, end
+
+
 async def _build_snapshot(entity_id: str, month: str, working_days: int, overrides: Optional[dict] = None):
     """Build the month's day-by-day reconciliation for every active employee.
 
@@ -171,7 +193,10 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
     overrides = overrides or {}
 
     employees = await db.employees.find(
-        {"entity_id": entity_id, "is_active": {"$ne": False}}, {"_id": 0}
+        {"entity_id": entity_id,
+         "$or": [{"is_active": {"$ne": False}},
+                 {"date_of_leaving": {"$gte": month_start}}]},
+        {"_id": 0},
     ).to_list(5000)
     employees.sort(key=lambda e: (
         e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
@@ -183,14 +208,17 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
     snapshot = []
     for emp in employees:
         emp_id = emp["employee_id"]
+        srv_start, srv_end = _service_window(emp, month_start, month_end)
         records = await db.attendance.find(
-            {"employee_id": emp_id, "date": {"$gte": month_start, "$lte": month_end}},
-            {"_id": 0, "date": 1, "status": 1, "half_day": 1, "late_mark": 1,
-             "hr_decision": 1, "hr_day_action": 1, "manual_entry": 1},
-        ).to_list(200)
+            {"employee_id": emp_id, "date": {"$regex": f"^{month}"}},
+            {"_id": 0, "date": 1, "status": 1, "half_day": 1, "late_mark": 1, "check_in": 1,
+             "check_out": 1, "hr_decision": 1, "hr_day_action": 1, "manual_entry": 1},
+        ).to_list(400)
         worked, late_dates, half_dates, manual = {}, set(), set(), set()
         for r in records:
-            d = r.get("date")
+            d = _norm_iso(r.get("date"))
+            if not d:
+                continue
             if r.get("hr_decision") or r.get("hr_day_action") or r.get("manual_entry"):
                 manual.add(d)
             if r.get("late_mark"):
@@ -198,14 +226,10 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             if r.get("half_day"):
                 half_dates.add(d)
             st = (r.get("status") or "").lower()
-            # A real check-in means the staff physically worked that day — even when the
-            # punch is still flagged "pending_approval" for a timing review (late in /
-            # early out / outside window). Only an explicit absent / on-leave is NOT worked.
-            # (Fixes staff who checked in & out fine still showing under Unaccounted/Absent.)
-            is_worked = (
-                st in ("present", "pending_approval", "half_day", "present_half")
-                or (bool(r.get("check_in")) and st not in ("absent", "on_leave", "leave", "lwp"))
-            )
+            # Worked = a real check-in OR any status other than an explicit absent / on-leave.
+            # Even a "pending_approval" punch (late-in / early-out awaiting review) counts as
+            # worked, so staff who punched in & out never fall under Unaccounted / Absent.
+            is_worked = bool(r.get("check_in")) or (st not in ("absent", "on_leave", "leave", "lwp") and st != "")
             if not is_worked:
                 continue
             worked[d] = max(worked.get(d, 0.0), 0.5 if r.get("half_day") else 1.0)
@@ -213,16 +237,26 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         lmap = await _leave_map(emp_id, month_start, month_end)
 
         present = paid_leave = lwp = absent = 0.0
-        worked_on_offs = 0
+        worked_on_offs = na_days = 0
+        srv_holidays = srv_week_offs = 0
         leave_by_type: dict = {}
         unexplained: list = []
         codes: list = []
         for d in range(1, month_days + 1):
             iso = f"{month}-{d:02d}"
+            if iso < srv_start or iso > srv_end:
+                na_days += 1
+                codes.append("—")
+                continue
             if iso in holiday_dates or iso in week_off_dates:
                 if worked.get(iso):
                     worked_on_offs += 1
-                codes.append("HO" if iso in holiday_dates else "WO")
+                if iso in holiday_dates:
+                    srv_holidays += 1
+                    codes.append("HO")
+                else:
+                    srv_week_offs += 1
+                    codes.append("WO")
                 continue
             cell = lmap.get(iso) or {}
             if cell.get("manual"):
@@ -249,33 +283,38 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
         lwp, absent = round(lwp, 1), round(absent, 1)
         late_marks = len(late_dates)
 
+        # Effective countable days exclude the pre-joining / post-leaving window.
+        served = month_days - na_days
+
         # ---- HR overrides applied last; `absent` is always the balancing figure ----
         ov = overrides.get(emp_id, {})
-        emp_working = int(_pick(ov, "working_days", working_days) or working_days)
+        default_working = max(0, served - srv_holidays - srv_week_offs)
+        base_working = working_days if (na_days == 0 and working_days) else default_working
+        emp_working = int(_pick(ov, "working_days", base_working))
         present = round(float(_pick(ov, "present_days", present)), 1)
         paid_leave = round(float(_pick(ov, "approved_leave_days", paid_leave)), 1)
         lwp = round(float(_pick(ov, "lwp_days", lwp)), 1)
-        holiday_days = int(_pick(ov, "paid_holidays", holiday_count))
-        week_offs = int(_pick(ov, "week_off_days", week_off_count))
+        holiday_days = int(_pick(ov, "paid_holidays", srv_holidays))
+        week_offs = int(_pick(ov, "week_off_days", srv_week_offs))
         late_marks = int(_pick(ov, "late_marks", late_marks))
         if ov:
-            absent = round(max(0.0, month_days - present - paid_leave - lwp - holiday_days - week_offs), 1)
+            absent = round(max(0.0, served - present - paid_leave - lwp - holiday_days - week_offs), 1)
 
         accounted = round(present + paid_leave + lwp + holiday_days + week_offs + absent, 1)
         late_deduction = late_marks // ratio
-        payable_days = max(0.0, round(month_days - lwp - absent - late_deduction, 1))
-        tally_ok = accounted == month_days and absent == 0
+        payable_days = max(0.0, round(served - lwp - absent - late_deduction, 1))
+        tally_ok = accounted == served and absent == 0
 
         reasons, steps = [], []
-        if accounted != month_days:
-            over = accounted > month_days
+        if accounted != served:
+            over = accounted > served
             reasons.append(
-                f"The day counts add up to {accounted}, but {month} has {month_days} days — "
-                f"{'over' if over else 'short'} by {abs(round(accounted - month_days, 1))}."
+                f"The day counts add up to {accounted}, but {month} has {served} countable day(s) — "
+                f"{'over' if over else 'short'} by {abs(round(accounted - served, 1))}."
             )
             steps.append(
                 "Click the pencil (Edit) on this row and adjust Present / Leave days until "
-                f"Present + Leave + LWP + Holidays + Weekly Offs = {month_days}."
+                f"Present + Leave + LWP + Holidays + Weekly Offs = {served}."
             )
         if absent > 0:
             reasons.append(
@@ -298,6 +337,8 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             "designation": emp.get("designation", ""),
             "salary_type": emp.get("salary_type", "breakdown"),
             "month_days": month_days,
+            "served_days": served,
+            "na_days": na_days,
             "working_days": emp_working,
             "present_days": present,
             "half_days": 0.5 * len(half_dates),
@@ -319,11 +360,12 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
             "has_override": bool(ov),
             "tally_ok": tally_ok,
             "tally_equation": (
-                f"{month_days} days = {present} present + {paid_leave} paid leave + {lwp} LWP + "
+                f"{served} countable days = {present} present + {paid_leave} paid leave + {lwp} LWP + "
                 f"{holiday_days} holiday + {week_offs} weekly off + {absent} absent"
+                + (f"   (+{na_days} day(s) outside service)" if na_days else "")
             ),
             "payable_equation": (
-                f"{month_days} days − {lwp} LWP − {absent} absent"
+                f"{served} days − {lwp} LWP − {absent} absent"
                 + (f" − {late_deduction} late" if late_deduction else "")
                 + f" = {payable_days} net payable days"
             ),

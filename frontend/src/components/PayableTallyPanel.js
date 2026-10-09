@@ -35,6 +35,7 @@ const CODE_STYLE = {
   HO: 'bg-amber-100 text-amber-800 border-amber-200',
   A: 'bg-rose-200 text-rose-900 border-rose-300',
   HA: 'bg-rose-100 text-rose-800 border-rose-200',
+  '—': 'bg-slate-50 text-slate-400 border-dashed border-slate-300',
 };
 
 const ACTIONS = [
@@ -45,7 +46,8 @@ const ACTIONS = [
   { key: 'absent', label: 'Absent (unpaid)', cls: 'border-rose-400 text-rose-800 hover:bg-rose-50' },
   { key: 'holiday', label: 'Holiday', cls: 'border-amber-400 text-amber-800 hover:bg-amber-50' },
   { key: 'weekly_off', label: 'Weekly Off', cls: 'border-slate-400 text-slate-700 hover:bg-slate-100' },
-  { key: 'clear', label: 'Reset to system', cls: 'border-slate-300 text-slate-600 hover:bg-slate-100' },
+  { key: 'working_day', label: 'Working Day', cls: 'border-teal-400 text-teal-700 hover:bg-teal-50' },
+  { key: 'clear', label: 'Revert to system', cls: 'border-slate-300 text-slate-600 hover:bg-slate-100' },
 ];
 
 const Cell = ({ label, value, tone = 'text-slate-800' }) => (
@@ -316,9 +318,11 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
                   })}
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  Tap any day to select it, then pick an action above. P Present · HP Half Present ·
+                  Tap any day to select it, then pick an action above (choose <strong>Revert to
+                  system</strong> to undo an HR decision). P Present · HP Half Present ·
                   L Paid Leave · HL Half Leave · LWP Leave Without Pay · WO Weekly Off · HO Holiday ·
-                  A Absent · <strong>•</strong> decided by HR
+                  A Absent · <strong>—</strong> Not in service (before joining / after leaving) ·
+                  <strong>•</strong> decided by HR
                 </p>
               </div>
             )}

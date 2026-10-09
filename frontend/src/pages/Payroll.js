@@ -188,6 +188,19 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     finally { setGenerating(false); }
   };
 
+  const handleBulkDelete = async () => {
+    if (!selectedEntity) { toast.error('Select an institute first'); return; }
+    if (!window.confirm(`Delete ALL ${payrollRecords.length} generated payroll record(s) for ${selectedEntity?.name || 'this institute'} in ${formatMonth(monthFilter)}?\n\nThis cannot be undone. You can re-generate afterwards.`)) return;
+    try {
+      const res = await fetch(`${API_URL}/api/payroll/bulk/clear?entity_id=${selectedEntity.entity_id}&month=${monthFilter}`, {
+        method: 'DELETE', headers: getHeaders(), credentials: 'include'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) { toast.success(data.message || `Deleted ${data.deleted} record(s)`); fetchPayroll(); }
+      else toast.error(data.detail || 'Failed to delete payroll');
+    } catch { toast.error('Failed to delete payroll'); }
+  };
+
   const handleVerify = async (payrollId) => {
     try {
       const res = await fetch(`${API_URL}/api/payroll/${payrollId}/verify`, {
@@ -477,6 +490,11 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
             {(canApprovePayroll || canEditPayroll) && sheetLocked && (
               <Button variant="outline" className="border-purple-500 text-purple-700 hover:bg-purple-50" onClick={() => setReportsOpen(true)} data-testid="dl-reports-open">
                 <Download className="w-4 h-4 mr-1.5" />Monthly Reports
+              </Button>
+            )}
+            {canEditPayroll && !sheetLocked && payrollRecords.length > 0 && (
+              <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={handleBulkDelete} data-testid="bulk-delete-payroll-btn">
+                <Trash2 className="w-4 h-4 mr-1.5" />Delete All
               </Button>
             )}
             {canEditPayroll && (
