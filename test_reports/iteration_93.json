@@ -1,0 +1,27 @@
+{
+  "summary": "Targeted frontend retest of Payroll 'Delete All' visibility fix on LOCKED month (iter92 HIGH). Also re-verified Monthly Approval day-grid 'Revert to system' wiring and legend. All 3 positive/negative Delete-All states behaved correctly; day-grid flow intact.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Payroll Review Sheet (Sanjay Ghodawat JC, Aug 2026)", "issues": ["React hydration warnings: <span> wraps <th>/<tr>/<td>/<tbody> in PayrollReviewSheet.js (lines ~128, ~138, ~140, ~132, ~144). Non-blocking but logs errors on every render; recommend wrapping without ve-dynamic span inside tables."]}
+    ]
+  },
+  "test_report_links": ["/app/test_reports/iteration_93.json"],
+  "action_items": [
+    "Optional: fix invalid span-wrapping inside <table>/<tbody>/<tr> in PayrollReviewSheet (ve-dynamic markers producing <span> children of table elements — hydration warnings)."
+  ],
+  "critical_code_review_comments": [
+    "Fix in Payroll.js PayrollRecordsTab useEffect that calls /api/payroll/sheet-lock on [canEditPayroll, selectedEntity.entity_id, monthFilter] works correctly: LOCKED → Delete All hidden; UNLOCKED → Delete All visible; RE-LOCKED → hidden again.",
+    "Delete-All gate (canEditPayroll && !sheetLocked && payrollRecords.length>0) behaves as documented."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (skipped per request)", "frontend": "100%"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123",
+  "seed_data_creation": "None. Cleanup: unlocked Sanjay Ghodawat JC 2026-08 for positive-case verification and re-locked it (toast 'Payroll sheet LOCKED for 2026-08' confirmed). Final sheet-lock state restored to LOCKED with 1 record.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iter93 verified Payroll Delete-All visibility now correctly reflects sheet lock via sheet-lock fetch in PayrollRecordsTab. Steps executed: (1) Login super admin; (2) Payroll → entity Sanjay Ghodawat Junior College → month 2026-08 (LOCKED) → bulk-delete-payroll-btn count=0 ✔ ; (3) Review Sheet → Unlock → Records view → bulk-delete-payroll-btn count=1 visible ✔ ; (4) Review Sheet → Lock Sheet (confirmed) → Records view → count=0 ✔ . Monthly Approval retest: entity switch → tab-monthly-approval → why-btn-<emp> opens PayableTallyPanel; day-grid-toggle-<emp> present; day-cell-2026-10-11 click shows 'HR decision — 1 day(s) selected' with day-action-clear-<emp> text 'Revert to system' visible; legend contains '— Not in service'. No console errors except unrelated React hydration warnings about <span> inside <table> in PayrollReviewSheet (pre-existing, non-blocking).",
+  "rca of the issue": "N/A — this was a retest of iter92 fix; fix verified working."
+}

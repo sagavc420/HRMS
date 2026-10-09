@@ -1401,3 +1401,34 @@ data to edit like category, designation, appointment type — all master data."
   iteration_91 at 100% (3/3 frontend download flows). Builder unit test confirmed A3 (paperSize 8),
   12/page breaks, repeating headers, footer. 404 on PT/Contract when no matching staff is correct.
 
+
+### Iteration 92-93 (Jun 2026) — Attendance/Payroll fixes (5 user-reported items)
+Reported against the LIVE site (hrms.sginstitute.in) — redeploy required to see them live.
+1. **All approved leaves = PAID** (`helpers/leave_pay.py`): `paid_quota` simplified — every
+   approved leave is fully paid unless HR ticked *Without Pay* or the type is an unpaid type.
+   Fixes approved **Compensatory-Off** (stored with `paid_days:0` from the credit ledger) being
+   mis-counted as LWP. Removes the old partial `paid_days` split.
+2. **Present never shows as Unaccounted** (`routes/monthly_approval._build_snapshot`): the day
+   calc now projects `check_in`/`check_out` (the old is_worked branch referenced an unprojected
+   field = dead code), normalises stored dates via `_norm_iso`, and treats any status other than
+   explicit absent/on-leave (with a punch) as worked.
+3. **Mid-month join / leave** (`_build_snapshot` + `_service_window`): days before
+   `date_of_joining` / after `date_of_leaving` are now a neutral **not-in-service** bucket
+   (`na_days`, day-code `—`), never "absent". Tally & payable use `served = month_days - na_days`;
+   salary prorates to served days (payroll still divides by full calendar days → correct). Snapshot
+   rows gained `served_days` & `na_days`. Employee query now also includes mid-month leavers.
+4. **Bulk delete payroll** (`routes/payroll.py DELETE /payroll/bulk/clear`): wipes all generated
+   payroll for an entity+month, **blocked (409) while the salary sheet is locked**, HR-only. UI:
+   red **Delete All** button in Payroll → Records (`bulk-delete-payroll-btn`) with a confirm prompt,
+   gated by `canEditPayroll && !sheetLocked && records>0`. `PayrollRecordsTab` now fetches
+   `/api/payroll/sheet-lock` directly so the gate is correct in the Records view too.
+5. **Day-by-day Revert/Modify** (`PayableTallyPanel.js`): already supported; made clearer — grid
+   open by default, `clear` relabelled **Revert to system**, added **Working Day** action, and a
+   `—` *Not in service* legend/style. `MonthlyAttendanceApproval` edit/preview tally uses
+   `served_days`.
+- **Testing**: backend 8/8 pytest (`backend/tests/test_iter92_leave_pay_bulk_delete.py`) + main-agent
+  seeded logic test (joiner na_days, odd-status present, comp-off paid) + frontend iter93 100%
+  (Delete-All locked/unlocked/re-locked states, day-grid Revert wiring).
+- **Known pre-existing (not fixed)**: React hydration warning — `<span>` wrapping `<th>/<tr>/<td>`
+  in `PayrollReviewSheet.js` (ve-dynamic markers). Non-blocking, out of scope.
+
