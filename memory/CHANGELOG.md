@@ -1447,3 +1447,17 @@ Follow-up to iter92 #3: joiners worked, but a deactivated leaver (e.g. Muzmil Be
 - OPERATIONAL (live site): after redeploy, HR must **re-lock September attendance** (rebuilds the
   snapshot to include the leaver) and **regenerate payroll** for the leaver to appear in the sheet.
 
+
+### Iteration 95 (Jun 2026) — Comp-off is ALWAYS paid (Namrata Sasane 12/09 still LWP)
+iter92 made every approved non-LWP leave paid, but Namrata's comp-off still showed LWP because
+the record itself carried `lwp: true` (ticked at approval or via a day-action). Comp-off is time
+the employee EARNED, so it can never be without pay. Fix in `helpers/leave_pay.py`:
+- New `is_comp_off_type()`; `is_unpaid_leave()` and `is_unpaid_leave_type()` now return False for
+  any compensatory-off type, overriding a stray `lwp` flag. This propagates through `_leave_map`
+  → `_build_snapshot` → payroll (single source of truth).
+- Verified (`/tmp/test_compoff_paid.py`): comp-off with `lwp:true` → counts as PAID (code L,
+  lwp_days 0); a genuine "Leave Without Pay" type still stays LWP (control preserved).
+- OPERATIONAL (live): after redeploy, re-open September's monthly attendance (recomputes live so
+  12/09 shows L); if Sept payroll was already locked/generated with the old LWP, re-lock the month
+  and regenerate payroll so the corrected paid day flows into salary.
+

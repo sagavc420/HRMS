@@ -12,17 +12,30 @@ There is no whitelist to maintain. A leave is unpaid only when:
 
 UNPAID_NAME_HINTS = ("without pay", "unpaid", "loss of pay", "no pay")
 UNPAID_EXACT = {"lwp", "lop", "lwop"}
+# Comp-off is time the employee EARNED by working an extra day — it is always paid leave,
+# never "without pay", even if an `lwp` flag slipped onto the record.
+COMP_OFF_HINTS = ("compensatory", "comp off", "comp-off", "comp_off")
+
+
+def is_comp_off_type(leave_type: str) -> bool:
+    t = (leave_type or "").strip().lower()
+    return any(h in t for h in COMP_OFF_HINTS)
 
 
 def is_unpaid_leave_type(leave_type: str) -> bool:
     t = (leave_type or "").strip().lower()
     if not t:
         return False
+    if is_comp_off_type(t):
+        return False
     return t in UNPAID_EXACT or any(h in t for h in UNPAID_NAME_HINTS)
 
 
 def is_unpaid_leave(lv: dict) -> bool:
     """True when the whole leave is without pay."""
+    # Comp-off is always paid, regardless of any lwp flag on the record.
+    if is_comp_off_type(lv.get("leave_type")):
+        return False
     return bool(lv.get("lwp")) or is_unpaid_leave_type(lv.get("leave_type"))
 
 
