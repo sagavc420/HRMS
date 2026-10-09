@@ -270,7 +270,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       if (category) params.append('category', category);
       if (dept && dept !== 'all') params.append('departments', dept);
       if (employeeIds && employeeIds.length > 0) params.append('employee_ids', employeeIds.join(','));
-      const res = await fetch(`${API_URL}/api/payroll/statement/download?${params}`, { headers: getHeaders(), credentials: 'include' });
+      const res = await fetch(`${API_URL}/api/salary-reports/salary-statement?${params}`, { headers: getHeaders(), credentials: 'include' });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.detail || `Failed (HTTP ${res.status})`);
@@ -287,6 +287,25 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     } catch (e) {
       toast.error(e.message || 'Failed to download statement');
     }
+  };
+
+  const [reportsOpen, setReportsOpen] = useState(false);
+  const downloadReportFile = async (path, extraParams, baseName) => {
+    if (!selectedEntity?.entity_id) { toast.error('Pick a specific institute first.'); return; }
+    if (!monthFilter) { toast.error('Pick a month first.'); return; }
+    try {
+      const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter, ...(extraParams || {}) });
+      const res = await fetch(`${API_URL}/api/salary-reports/${path}?${params}`, { headers: getHeaders(), credentials: 'include' });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.detail || `Failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = `${baseName}_${monthFilter}.xlsx`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
+      toast.success('Report downloaded');
+    } catch (e) { toast.error(e.message || 'Failed to download report'); }
   };
 
   const downloadSlip = async (pay) => {
@@ -453,6 +472,11 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
             {(canApprovePayroll || canEditPayroll) && sheetLocked && (
               <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => setStmtOpen(true)} data-testid="dl-statement-open">
                 <Download className="w-4 h-4 mr-1.5" />Salary Statement
+              </Button>
+            )}
+            {(canApprovePayroll || canEditPayroll) && sheetLocked && (
+              <Button variant="outline" className="border-purple-500 text-purple-700 hover:bg-purple-50" onClick={() => setReportsOpen(true)} data-testid="dl-reports-open">
+                <Download className="w-4 h-4 mr-1.5" />Monthly Reports
               </Button>
             )}
             {canEditPayroll && (
@@ -893,6 +917,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   <SelectItem value="all">All Staff</SelectItem>
                   <SelectItem value="Teaching">Teaching</SelectItem>
                   <SelectItem value="Non-Teaching">Non-Teaching</SelectItem>
+                  <SelectItem value="Contract">Contract</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -957,7 +982,40 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
         </DialogContent>
       </Dialog>
 
-      {/* Finance Reject Dialog */}
+      {/* Monthly Statutory Reports Dialog */}
+      <Dialog open={reportsOpen} onOpenChange={setReportsOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Monthly Salary Reports — {formatMonth(monthFilter)}</DialogTitle></DialogHeader>
+          <div className="space-y-3 mt-2">
+            <p className="text-xs text-slate-500">Figures are taken from the generated payroll for this month. Statements print on A3, 12 employees per page, with signatory footer.</p>
+            <Button className="w-full justify-start btn-primary" data-testid="dl-full-pack-btn"
+              onClick={() => { downloadReportFile('workbook', { include_descendants: 'true' }, 'salary_reports'); setReportsOpen(false); }}>
+              <Download className="w-4 h-4 mr-2" />Full Monthly Pack (all sheets)
+            </Button>
+            <div className="grid grid-cols-2 gap-2">
+              <Button variant="outline" className="justify-start" data-testid="dl-summary-btn"
+                onClick={() => downloadReportFile('summary', { include_descendants: 'true' }, 'salary_summary')}>
+                <Download className="w-4 h-4 mr-2" />Summary
+              </Button>
+              <Button variant="outline" className="justify-start" data-testid="dl-netpay-btn"
+                onClick={() => downloadReportFile('net-pay', {}, 'net_pay')}>
+                <Download className="w-4 h-4 mr-2" />Net Pay / Bank
+              </Button>
+              <Button variant="outline" className="justify-start" data-testid="dl-pf-btn"
+                onClick={() => downloadReportFile('pf', {}, 'pf_report')}>
+                <Download className="w-4 h-4 mr-2" />PF Listing
+              </Button>
+              <Button variant="outline" className="justify-start" data-testid="dl-pt-btn"
+                onClick={() => downloadReportFile('pt', {}, 'pt_report')}>
+                <Download className="w-4 h-4 mr-2" />PT Listing
+              </Button>
+            </div>
+            <div className="flex justify-end pt-1">
+              <Button variant="outline" onClick={() => setReportsOpen(false)}>Close</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={!!showRejectDialog} onOpenChange={() => setShowRejectDialog(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Send Back for Corrections</DialogTitle></DialogHeader>
