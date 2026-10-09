@@ -1368,3 +1368,36 @@ data to edit like category, designation, appointment type — all master data."
 7. **BUG FIX (found by testing agent)** — Employees Add/upload handlers crashed the page ("Objects are not valid as a React child") when the backend returned a 422; new `lib/errorMessage.js` coerces FastAPI `detail` arrays to strings; wired into 5 `toast.error` calls. Also fixed breakdown-mode create 422 (`consolidated_salary: ''` → coerced to 0).
 8. **Testing**: backend curl-verified (import, strict block, case-normalise, dup 409, rename cascade, delete-in-use 409, ratio 15/40 ok + 0→400, half_day_lwp → HP+HLWP 0.5/0.5, pending→Present). Frontend testing agent iteration_89 (5/6) + iteration_90 (3/3 retest) 100%.
 
+
+### Iteration 91 (Jun 2026) — P0 Statutory Salary Excel Reports (SGI template match)
+- **NEW module** `backend/routes/salary_reports.py` (`/api/salary-reports/*`) + pure openpyxl
+  builders `backend/helpers/salary_sheets.py`. All figures read from the GENERATED monthly
+  payroll (`db.payroll`) — never recomputed — so output matches what HR finalised.
+- **5 report types**:
+  1. **Detailed Salary Statement** — `GET /salary-reports/salary-statement` — **A3 landscape,
+     exactly 12 employees per page** (manual `Break`s every 12 data rows), repeating title+header
+     block on every page (`print_title_rows="1:7"`), 33-col Fixed-vs-Actual + deductions layout,
+     TOTAL row, and signatory print-footer `Prepared By / Checked By / Chief Accountant /
+     Registrar / Director / Trustee` + `Page &P of &N`.
+  2. **Consolidated Summary** — `GET /salary-reports/summary` — A4, grouped by Institute ×
+     Category with FIXED/ACTUAL gross, deductions, net, Bank-Transfer vs Cheque split + GRAND TOTAL.
+  3. **PF listing** — `GET /salary-reports/pf` — Basic+DA, PF employee/employer, total.
+  4. **PT listing** — `GET /salary-reports/pt` — Gross, PT amount, gender (matches PT Sheet).
+  5. **Net Pay / Bank Transfer** — `GET /salary-reports/net-pay` — Bank A/C, name, net, narration.
+- **Full Monthly Pack** — `GET /salary-reports/workbook` — ONE workbook: SUMMARY sheet + a
+  detailed statement sheet per (Institute × Category) + PF + PT + Net Pay sheets.
+- **Helper** `GET /salary-reports/available` returns downloadable groups + per-entity counts for a
+  month (drives the UI dialog).
+- **Category grouping** (`_category_group`): Contract (appointment_type/category contains
+  contract/chb) > Non-Teaching > Teaching. **Degree vs Diploma is taken from the selected
+  institute entity** (no per-employee wing field exists) — note for future refinement.
+- **Frontend** `pages/Payroll.js`: existing "Salary Statement" download now hits the new A3
+  endpoint; new **"Monthly Reports"** button + dialog (`dl-reports-open`) with
+  `dl-full-pack-btn / dl-summary-btn / dl-netpay-btn / dl-pf-btn / dl-pt-btn`. Both buttons gated by
+  `(canApprovePayroll||canEditPayroll) && sheetLocked`.
+- **Auth**: every endpoint guarded to super_admin/admin/hr/institute_admin/branch_admin/finance/
+  finance_head/principal; others 403.
+- **Testing**: 12/12 backend pytest (`backend/tests/test_salary_reports.py`) + testing-agent
+  iteration_91 at 100% (3/3 frontend download flows). Builder unit test confirmed A3 (paperSize 8),
+  12/page breaks, repeating headers, footer. 404 on PT/Contract when no matching staff is correct.
+

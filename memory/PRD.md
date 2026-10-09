@@ -102,3 +102,17 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 - Front-end & API: `toast.error` must never receive a raw FastAPI 422 `detail` array — route it
   through `lib/errorMessage.js` (coerces arrays/objects to a string).
 
+
+## Statutory Salary Reports (authoritative, Iter 91)
+- `routes/salary_reports.py` (`/api/salary-reports/*`) generates the official Excel reports from
+  the GENERATED monthly payroll only (`db.payroll`); formatting lives in `helpers/salary_sheets.py`.
+  Never recompute salary here — read the stored payroll figures (respects HR's manual edits).
+- Reports: salary-statement (A3, 12/page, repeating header, signatory footer), summary (A4),
+  pf, pt, net-pay, and workbook (SUMMARY + per Institute×Category detailed sheets + PF/PT/Net Pay).
+- Fixed signatory block: Prepared By / Checked By / Chief Accountant / Registrar / Director /
+  Trustee (`salary_sheets.SIGNATORIES`). Trust name constant `salary_sheets.TRUST_NAME`.
+- Category grouping helper `_category_group`: Contract > Non-Teaching > Teaching. Degree/Diploma is
+  implied by which institute entity is selected (no employee-level wing field yet).
+- The detailed statement's FIXED (monthly CTC) columns come from `routes/payroll._ctc_components`;
+  the EARNED columns come from the stored payroll record — single source of truth, do not duplicate.
+

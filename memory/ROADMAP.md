@@ -1,6 +1,15 @@
 # SGI HRMS — Roadmap / Open Backlog
 _Last reviewed: 8 Oct 2026 (after Iter 89 — editable Employee Master grid)._
 
+## Done (Iter 91) — P0 Statutory Salary Excel reports
+- Detailed salary statement (A3, 12/page, repeating header + signatory footer), consolidated
+  summary, PF listing, PT listing, Net Pay/Bank sheet, and a full-pack workbook — all in
+  `/api/salary-reports/*`. Figures read from generated payroll. UI: Payroll → "Monthly Reports".
+- Follow-ups if the user wants finer splits: add an employee-level **wing (Degree/Diploma)** field
+  so the detailed statement/summary can split Degree vs Diploma within one institute (currently the
+  Degree/Diploma distinction is driven by which institute entity is picked).
+
+
 ## P1
 - **Data-wipe guard** — force an Excel backup download before "Clear All Leaves" / bulk delete
   (both frontend trigger + backend export). Prevents irrecoverable loss by HR/Admin.

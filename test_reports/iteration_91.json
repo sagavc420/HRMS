@@ -1,0 +1,43 @@
+{
+  "summary": "Tested the new /api/salary-reports/* feature end-to-end (backend + frontend). Backend: 12/12 pytest cases pass covering availability, salary-statement (default, Teaching 200, Contract 404 expected), summary, net-pay, pf/pt (200-or-404 both acceptable), workbook (SUMMARY sheet verified), missing-month 400, and auth-guard 401/403. Frontend: logged in as super admin, switched entity to 'Sanjay Ghodawat Junior College', set month 2026-08 (payroll already locked). Both 'Salary Statement' (dl-statement-open) and 'Monthly Reports' (dl-reports-open) buttons rendered. Monthly Reports dialog contained all 5 testids (dl-full-pack-btn, dl-summary-btn, dl-netpay-btn, dl-pf-btn, dl-pt-btn). Confirmed real file downloads: salary_summary_2026-08.xlsx (via dl-summary-btn), salary_reports_2026-08.xlsx (via dl-full-pack-btn), and salary_statement_ALL_2026-08.xlsx (via stmt-download-btn in the Salary Statement dialog).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Payroll > Records tab (Salary Sheet Review table)", "issues": ["React hydration warnings in console: '<span> cannot be a child of <tr>/<tbody>/<td>'. Not blocking the salary-reports feature but should be cleaned up in Payroll.js around line 1635 (TabsContent value=\"records\"). Pre-existing, not introduced by this iteration."]}
+    ]
+  },
+  "test_results": {
+    "backend_pytest": "12/12 PASS (test_salary_reports.py). JUnit: /app/test_reports/pytest/iteration_91_salary_reports.xml",
+    "available_endpoint": "PASS - 200 with Teaching group count>=1 and entities[] populated; missing month -> 400.",
+    "salary_statement": "PASS - default & category=Teaching return 200 xlsx; category=Contract -> 404 (expected, documented).",
+    "summary": "PASS - 200 xlsx; missing month -> 400.",
+    "net_pay": "PASS - 200 xlsx.",
+    "pf_pt": "PASS - both returned 404 (no PF/PT applicable payroll for seeded Teaching employee with PF=0/PT=0). Behaviour matches spec.",
+    "workbook": "PASS - 200 xlsx with SUMMARY sheet + at least one detailed statement sheet (openpyxl load confirmed).",
+    "auth_guard": "PASS - all 7 /api/salary-reports/* endpoints return 401/403 without Authorization header.",
+    "frontend_buttons_render": "PASS - dl-statement-open and dl-reports-open render only after entity + locked month 2026-08 is selected.",
+    "frontend_reports_dialog": "PASS - All 5 dl-*-btn testids present. dl-summary-btn and dl-full-pack-btn triggered real file downloads (salary_summary_2026-08.xlsx, salary_reports_2026-08.xlsx).",
+    "frontend_statement_dialog": "PASS - Category select + employee checkbox list render; stmt-download-btn triggered salary_statement_ALL_2026-08.xlsx download."
+  },
+  "test_report_links": ["/app/backend/tests/test_salary_reports.py", "/app/test_reports/pytest/iteration_91_salary_reports.xml"],
+  "action_items": [
+    "(Optional / pre-existing) Clean up hydration warnings in Payroll.js records TabsContent — <span> rendered inside <tr>/<tbody>/<td>. Does not affect salary-reports feature."
+  ],
+  "critical_code_review_comments": [
+    "routes/salary_reports.py cleanly separates HTTP routing from workbook building (helpers/salary_sheets.py). Good separation.",
+    "_require_role is correctly invoked at the top of every endpoint; auth-guard tests confirm 401/403.",
+    "All responses correctly set media_type=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet via _stream().",
+    "No MongoDB _id leakage - all .find calls project {\"_id\": 0}.",
+    "Minor: 404 messages are consistent and informative. OK to ship."
+  ],
+  "updated_files": ["/app/backend/tests/test_salary_reports.py (new)"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "100% (3/3 download flows)"},
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (Super Admin). Entity: entity_a1b1dc51 (Sanjay Ghodawat Junior College). Month: 2026-08 (locked).",
+  "seed_data_creation": "None - used existing locked payroll for 2026-08.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Salary Reports feature fully verified. Pytest file at /app/backend/tests/test_salary_reports.py can be reused for regression. Only remaining pre-existing nit is the hydration warning in Payroll.js records table (unrelated to this feature).",
+  "rca of the issue": "N/A - no bugs found. Feature works as spec'd. 404s on Contract/PF/PT endpoints are expected since the only seeded employee for 2026-08 is Teaching with PF=0 and PT=0."
+}
