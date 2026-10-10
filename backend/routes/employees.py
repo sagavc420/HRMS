@@ -1776,6 +1776,30 @@ async def exit_employee(employee_id: str, exit_date: str, reason: str = "Resigna
     await log_audit(current_user, "exit", "employee", employee_id, f"Processed exit for employee {employee_id}: {reason}")
     return exit_record
 
+@router.post("/employees/{employee_id}/reactivate")
+async def reactivate_employee(employee_id: str, current_user: dict = Depends(get_current_user)):
+    """Re-activate a previously exited / deactivated employee — restores both the employee record
+    and its linked login, and clears the exit fields so they return to the active directory."""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR can reactivate employees")
+    await _assert_employee_in_scope(current_user, employee_id)
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    await db.employees.update_one(
+        {"employee_id": employee_id},
+        {"$set": {"is_active": True, "updated_at": datetime.now(timezone.utc).isoformat()},
+         "$unset": {"exit_date": "", "date_of_leaving": "", "exit_reason": ""}},
+    )
+    if emp.get("email"):
+        await db.users.update_one({"email": emp["email"]}, {"$set": {"is_active": True}})
+    # Drop any recorded exit so they don't linger in the exits report
+    await db.employee_exits.delete_many({"employee_id": employee_id})
+    await log_audit(current_user, "reactivate", "employee", employee_id,
+                    f"Reactivated employee {employee_id}")
+    return {"message": "Employee reactivated", "employee_id": employee_id}
+
+
 @router.get("/employees/{employee_id}/relieving-letter")
 async def generate_relieving_letter(employee_id: str, current_user: dict = Depends(get_current_user)):
     """Generate relieving letter PDF"""

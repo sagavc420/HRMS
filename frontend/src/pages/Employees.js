@@ -22,7 +22,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import {
   Users, Plus, Search, Filter, MoreVertical, Eye, Edit, Trash2,
   Download, Upload, Mail, Phone, Building2, GraduationCap, FileSpreadsheet,
-  CheckCircle, XCircle, AlertTriangle, UserX, Loader2, KeyRound, Copy, ShieldAlert,
+  CheckCircle, XCircle, AlertTriangle, UserX, UserCheck, Loader2, KeyRound, Copy, ShieldAlert,
   ArrowUp, ArrowDown, ListOrdered, Table2, ListChecks
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -410,6 +410,27 @@ export default function Employees() {
       }
     } catch (error) {
       toast.error('Failed to delete employee');
+    }
+  };
+
+  const handleReactivate = async (employeeId) => {
+    if (!confirm('Reactivate this employee? Their record and login will be restored to active.')) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const response = await fetch(`${API_URL}/api/employees/${employeeId}/reactivate`, {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (response.ok) {
+        toast.success('Employee reactivated');
+        fetchEmployees();
+      } else {
+        const err = await response.json().catch(() => ({}));
+        toast.error(errorMessage(err.detail, 'Failed to reactivate employee'));
+      }
+    } catch (error) {
+      toast.error('Failed to reactivate employee');
     }
   };
 
@@ -1631,6 +1652,10 @@ export default function Employees() {
                             )}
                             {emp.is_active === false && canExitEmployee && (
                               <>
+                                <DropdownMenuItem onClick={() => handleReactivate(emp.employee_id)} className="text-emerald-700 font-medium" data-testid={`reactivate-employee-${emp.employee_id}`}>
+                                  <UserCheck className="w-4 h-4 mr-2" />
+                                  Reactivate
+                                </DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => downloadLetter(emp.employee_id, 'relieving')} data-testid={`relieving-letter-${emp.employee_id}`}>
                                   <FileSpreadsheet className="w-4 h-4 mr-2" />
                                   Relieving Letter
@@ -1641,13 +1666,15 @@ export default function Employees() {
                                 </DropdownMenuItem>
                               </>
                             )}
-                            <DropdownMenuItem 
-                              className="text-orange-600"
-                              onClick={() => handleDelete(emp.employee_id, false)}
-                            >
-                              <XCircle className="w-4 h-4 mr-2" />
-                              Deactivate
-                            </DropdownMenuItem>
+                            {emp.is_active !== false && (
+                              <DropdownMenuItem 
+                                className="text-orange-600"
+                                onClick={() => handleDelete(emp.employee_id, false)}
+                              >
+                                <XCircle className="w-4 h-4 mr-2" />
+                                Deactivate
+                              </DropdownMenuItem>
+                            )}
                             {user?.role === 'super_admin' && (
                               <DropdownMenuItem 
                                 className="text-red-600 font-medium"
