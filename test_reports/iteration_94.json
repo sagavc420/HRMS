@@ -1,0 +1,36 @@
+{
+  "summary": "Iter94 — Verified multi-wing payroll generate with include_descendants=true, mid-month leaver proration, auto_added of child-wing employee under their OWN entity_id, GET /api/payroll/coverage diagnostic (summary + employees + name_search), GET /api/employees?month=... includes month-leavers while plain call excludes them, and DELETE /api/payroll/bulk/clear is lock-guarded (409 locked, 200 unlocked). Frontend: 'Who's Missing?' button + coverage dialog + name-search works; Salary Statement + Monthly Reports buttons visible when records exist (no lock required). Backend: 6/6 pytest passing. Frontend: all required data-testids present and interactive. All ZTEST seed data cleaned up.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Payroll Coverage dialog (CoverageDialog table)",
+       "issues": [
+        "React hydration warnings: <span data-ve-dynamic> wraps <tbody>/<tr> inside the coverage table (Payroll.js ~line 1116/1118). Non-blocking but logs console errors on every open. Same class of bug previously flagged in PayrollReviewSheet (iter93)."
+       ]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter94_multi_wing_payroll.py",
+    "/app/test_reports/pytest/iter94_results.xml"
+  ],
+  "action_items": [
+    "(Optional) Fix invalid <span> wrapping around <tbody>/<tr> inside CoverageDialog table — same ve-dynamic marker pattern as the pre-existing PayrollReviewSheet hydration warnings. Non-blocking."
+  ],
+  "critical_code_review_comments": [
+    "generate-bulk correctly stores each payroll record under emp.entity_id (child-wing employee's record carries CHILD entity_id, not the parent) — DB-verified in test.",
+    "Leaver with exit_date=18th prorates to ~18 payable days — DB-verified.",
+    "/api/payroll/coverage endpoint behavior and shape (summary/employees/name_search with in_selected_scope) all verified.",
+    "/api/employees?month=... behavior: plain call excludes inactive leaver, month-aware call includes it — both verified.",
+    "/api/payroll/bulk/clear is correctly 409 when payroll_sheet_locks.locked=true and 200 otherwise."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter94_multi_wing_payroll.py"],
+  "success_rate": {"backend": "100% (6/6)", "frontend": "100% (coverage dialog + download buttons + bulk-generate button all present/functional)"},
+  "test_credentials": "Super Admin sagar.chavan@sginstitute.in / admin123 (frontend localStorage key: hrms-token; login returns access_token).",
+  "seed_data_creation": "Seeded ZTEST_PARENT_<rand>, ZTEST_CHILD_<rand> (ancestors=[parent]), 3 ZTEST employees (active parent, inactive leaver with exit_date=2026-10-18 and attendance days 1-18, active child), full-month attendance for 2026-10. ALL cleaned up in module teardown (entities, employees, attendance, monthly_attendance_approvals, payroll_sheet_locks for ZTEST, payroll records).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iter94 verified: (1) backend generate-bulk with include_descendants true auto-adds child-wing staff who were missing from parent's locked attendance snapshot — fresh per-entity _build_snapshot is used and the payroll record is correctly saved under the CHILD entity_id. (2) /api/payroll/coverage?q=... locates staff across the entire org via a case-insensitive name regex and reports in_selected_scope. (3) /api/employees now supports a `month` query that unions in staff with date_of_leaving/exit_date >= month-01, enabling HR to pick inactive leavers for payroll. (4) /api/payroll/bulk/clear remains lock-guarded. Frontend data-testids verified present + wired: coverage-open-btn, coverage-table, coverage-search-input, coverage-search-btn, coverage-name-results, coverage-row-<empId>, dl-statement-open, dl-reports-open, bulk-generate-btn. Only cosmetic non-blocker: hydration <span> wrapping <tbody>/<tr> inside CoverageDialog table. Payload shape for sheet-lock POST uses JSON body {entity_id, month, action: 'lock'|'unlock'} — remember when writing future tests.",
+  "rca of the issue": "N/A — all requested fixes verified working end to end."
+}
