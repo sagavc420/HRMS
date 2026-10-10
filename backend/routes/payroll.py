@@ -830,15 +830,20 @@ async def bulk_persist_to_master(entity_id: str, month: str, request: Request = 
 
 @router.post("/payroll/generate-bulk")
 async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[str] = None,
+                                include_descendants: bool = False,
                                 request: Request = None,
                                 current_user: dict = Depends(require_permission("payroll.generate"))):
-    """Generate payroll for all active employees in an entity (optionally filtered by
-    Teaching / Non-Teaching category and/or an explicit employee_ids selection passed
-    in the JSON body). Requires HR to have locked the month's attendance first."""
-    approval = await db.monthly_attendance_approvals.find_one(
-        {"entity_id": entity_id, "month": month, "locked": True}, {"_id": 0}
-    )
-    if not approval:
+    """Generate payroll for all active employees (and mid-month leavers) in an entity — and, when
+    include_descendants is set, its sub-wings (e.g. CSE Diploma) too. Requires HR to have locked
+    the month's attendance first. Optional JSON body { employee_ids: [...] } restricts to a selection."""
+    from helpers.entity_tree import get_descendant_entity_ids
+    from routes.monthly_approval import _build_snapshot
+    scope_ids = await get_descendant_entity_ids(entity_id) if include_descendants else [entity_id]
+
+    approvals = await db.monthly_attendance_approvals.find(
+        {"entity_id": {"$in": scope_ids}, "month": month, "locked": True}, {"_id": 0}
+    ).to_list(200)
+    if not approvals:
         raise HTTPException(
             status_code=412,
             detail=(
@@ -846,21 +851,26 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
                 "Please go to Attendance → Monthly Approval and lock the month before generating payroll."
             ),
         )
+
     from routes.salary_revision import apply_due_revisions
-    await apply_due_revisions(month, entity_id)
+    for ap in approvals:
+        await apply_due_revisions(month, ap["entity_id"])
 
-    snapshot_by_emp = {e.get("employee_id"): e for e in approval.get("employees_snapshot", [])}
+    snapshot_by_emp, approval_by_emp = {}, {}
+    for ap in approvals:
+        for e in ap.get("employees_snapshot", []):
+            snapshot_by_emp[e.get("employee_id")] = e
+            approval_by_emp[e.get("employee_id")] = ap
 
-    # Include mid-month leavers (now inactive) who still earned part of this month, matching
-    # the monthly-approval snapshot. Leaving date may live in date_of_leaving OR exit_date.
+    # Include mid-month leavers (now inactive) who still earned part of this month.
     month_start = f"{month}-01"
     employees = await db.employees.find(
-        {"entity_id": entity_id,
+        {"entity_id": {"$in": scope_ids},
          "$or": [{"is_active": {"$ne": False}},
                  {"date_of_leaving": {"$gte": month_start}},
                  {"exit_date": {"$gte": month_start}}]},
         {"_id": 0},
-    ).to_list(2000)
+    ).to_list(5000)
     if category:
         employees = [e for e in employees if (e.get("category") or "").strip().lower() == category.strip().lower()]
     # Optional explicit employee selection from JSON body
@@ -882,34 +892,34 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
     skipped = 0
     errors = []
     auto_added = []
-    fresh_snap = None  # lazily computed fresh attendance for staff missing from a stale lock
+    fresh_by_entity: dict = {}  # per-entity fresh attendance for staff missing from a locked lock
 
     for emp in employees:
-        existing = await db.payroll.find_one({"employee_id": emp["employee_id"], "month": month})
-        if existing:
+        emp_id = emp["employee_id"]
+        if await db.payroll.find_one({"employee_id": emp_id, "month": month}):
             skipped += 1
             continue
 
-        snap = snapshot_by_emp.get(emp["employee_id"])
+        snap = snapshot_by_emp.get(emp_id)
+        ap = approval_by_emp.get(emp_id)
         if not snap:
-            # Employee was added (or their leaving date set) AFTER HR locked the month. Rather
-            # than silently dropping them from payroll, compute a fresh attendance row so they
-            # are still paid for their served days.
-            if fresh_snap is None:
-                from routes.monthly_approval import _build_snapshot
-                fresh_rows = await _build_snapshot(
-                    entity_id, month, int(approval.get("working_days") or 0))
-                fresh_snap = {r["employee_id"]: r for r in fresh_rows}
-            snap = fresh_snap.get(emp["employee_id"])
+            # Added / exit-dated / in a wing that wasn't locked — compute a fresh row for the
+            # employee's OWN entity so they are still paid for their served days.
+            eent = emp.get("entity_id")
+            if eent not in fresh_by_entity:
+                rows = await _build_snapshot(eent, month, 0)
+                fresh_by_entity[eent] = {r["employee_id"]: r for r in rows}
+            snap = fresh_by_entity[eent].get(emp_id)
             if not snap:
-                errors.append(f"{emp.get('employee_id')}: no attendance data for {month}")
+                errors.append(f"{full_name(emp) or emp_id}: no attendance data for {month}")
                 continue
-            auto_added.append(snap.get("employee_name") or emp["employee_id"])
+            auto_added.append(snap.get("employee_name") or full_name(emp) or emp_id)
+            ap = None
 
         try:
             computed = await _compute_payroll_for_employee(
                 emp,
-                working_days=int(snap.get("working_days") or approval.get("working_days") or 0),
+                working_days=int(snap.get("working_days") or (ap or {}).get("working_days") or 0),
                 present_days=float(snap.get("present_days") or 0),
                 approved_leave_days=float(snap.get("approved_leave_days") or 0),
                 late_marks=int(snap.get("late_marks") or 0),
@@ -923,12 +933,12 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
                 continue
 
             payroll = PayrollRecord(
-                employee_id=emp["employee_id"],
-                entity_id=entity_id,
+                employee_id=emp_id,
+                entity_id=emp.get("entity_id") or entity_id,
                 month=month,
                 status="processed",
                 processed_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-                attendance_approval_id=approval.get("approval_id"),
+                attendance_approval_id=(ap or {}).get("approval_id"),
                 **computed,
             )
             payroll_dict = payroll.model_dump()
@@ -936,10 +946,107 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
             await db.payroll.insert_one(payroll_dict)
             generated += 1
         except Exception as e:
-            errors.append(f"{emp['employee_id']}: {str(e)}")
+            errors.append(f"{full_name(emp) or emp_id}: {str(e)}")
 
     return {"generated": generated, "skipped": skipped, "errors": errors,
             "auto_added": auto_added, "total_employees": len(employees)}
+
+
+@router.get("/payroll/coverage")
+async def payroll_coverage(entity_id: str, month: str, include_descendants: bool = True,
+                           q: Optional[str] = None,
+                           current_user: dict = Depends(get_current_user)):
+    """Diagnostic: for the selected institute (and its wings) + month, show every employee the
+    payroll run considers and WHY each will or won't generate. `q` also searches that name across
+    the WHOLE organisation to locate staff sitting in a different wing/entity."""
+    if current_user.get("role") not in ("super_admin", "admin", "hr", "finance", "finance_head",
+                                        "institute_admin", "branch_admin", "principal"):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    from helpers.entity_tree import get_descendant_entity_ids
+    from routes.monthly_approval import _build_snapshot
+    ent_ids = await get_descendant_entity_ids(entity_id) if include_descendants else [entity_id]
+    ent_docs = await db.entities.find({"entity_id": {"$in": ent_ids}},
+                                      {"_id": 0, "entity_id": 1, "name": 1}).to_list(300)
+    ent_name = {e["entity_id"]: e.get("name") for e in ent_docs}
+    month_start = f"{month}-01"
+
+    emps = await db.employees.find(
+        {"entity_id": {"$in": ent_ids},
+         "$or": [{"is_active": {"$ne": False}},
+                 {"date_of_leaving": {"$gte": month_start}},
+                 {"exit_date": {"$gte": month_start}}]},
+        {"_id": 0}).to_list(5000)
+
+    snap_cache: dict = {}
+    async def _snap(eid):
+        if eid not in snap_cache:
+            try:
+                rows = await _build_snapshot(eid, month, 0)
+                snap_cache[eid] = {r["employee_id"]: r for r in rows}
+            except Exception:
+                snap_cache[eid] = {}
+        return snap_cache[eid]
+
+    rows = []
+    summary = {"will_generate": 0, "already_in_payroll": 0, "no_attendance": 0, "zero_salary": 0}
+    for emp in emps:
+        eid = emp.get("entity_id")
+        srow = (await _snap(eid)).get(emp["employee_id"])
+        has_pay = await db.payroll.find_one({"employee_id": emp["employee_id"], "month": month}, {"_id": 1}) is not None
+        gross = None
+        if has_pay:
+            reason = "already in payroll"; summary["already_in_payroll"] += 1
+        elif not srow:
+            reason = "not in this month's attendance (0 days — check wing / leaving date)"; summary["no_attendance"] += 1
+        else:
+            try:
+                computed = await _compute_payroll_for_employee(
+                    emp, working_days=int(srow.get("working_days") or 0),
+                    present_days=float(srow.get("present_days") or 0),
+                    approved_leave_days=float(srow.get("approved_leave_days") or 0),
+                    late_marks=int(srow.get("late_marks") or 0),
+                    payable_days=float(srow["payable_days"]) if srow.get("payable_days") is not None else None,
+                    month=month)
+                gross = round(computed["gross_salary"], 2)
+                if gross > 0:
+                    reason = "ready — will generate"; summary["will_generate"] += 1
+                else:
+                    reason = "skipped — salary is 0 (no salary structure set)"; summary["zero_salary"] += 1
+            except Exception as e:
+                reason = f"error: {e}"
+        rows.append({
+            "employee_id": emp["employee_id"], "name": full_name(emp),
+            "entity_id": eid, "entity_name": ent_name.get(eid, eid),
+            "is_active": emp.get("is_active", True),
+            "leaving_date": emp.get("date_of_leaving") or emp.get("exit_date"),
+            "served_days": (srow or {}).get("served_days"),
+            "gross": gross, "has_payroll": has_pay, "reason": reason,
+        })
+    rows.sort(key=lambda r: (r["has_payroll"], r["name"].lower()))
+
+    name_hits = []
+    if q:
+        found = await db.employees.find(
+            {"$or": [{"first_name": {"$regex": q, "$options": "i"}},
+                     {"last_name": {"$regex": q, "$options": "i"}},
+                     {"middle_name": {"$regex": q, "$options": "i"}}]},
+            {"_id": 0}).to_list(50)
+        for f in found:
+            feid = f.get("entity_id")
+            fname = ent_name.get(feid)
+            if not fname:
+                fdoc = await db.entities.find_one({"entity_id": feid}, {"_id": 0, "name": 1})
+                fname = (fdoc or {}).get("name", feid)
+            name_hits.append({
+                "name": full_name(f), "employee_id": f.get("employee_id"),
+                "entity_id": feid, "entity_name": fname,
+                "is_active": f.get("is_active", True),
+                "leaving_date": f.get("date_of_leaving") or f.get("exit_date"),
+                "in_selected_scope": feid in ent_ids,
+            })
+
+    return {"entity_id": entity_id, "month": month, "scope_entities": ent_ids,
+            "count": len(rows), "summary": summary, "employees": rows, "name_search": name_hits}
 
 
 @router.get("/payroll/{payroll_id}/slip")

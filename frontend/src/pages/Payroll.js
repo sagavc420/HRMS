@@ -135,7 +135,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     setLoading(true);
     try {
       const params = new URLSearchParams();
-      if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
+      if (selectedEntity) { params.append('entity_id', selectedEntity.entity_id); params.append('include_descendants', 'true'); }
       if (monthFilter) params.append('month', monthFilter);
       const res = await fetch(`${API_URL}/api/payroll?${params}`, { headers: getHeaders(), credentials: 'include' });
       if (res.ok) setPayrollRecords(await res.json());
@@ -186,7 +186,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     setGenerating(true);
     try {
       const catParam = bulkCategory && bulkCategory !== 'all' ? `&category=${encodeURIComponent(bulkCategory)}` : '';
-      const res = await fetch(`${API_URL}/api/payroll/generate-bulk?entity_id=${selectedEntity.entity_id}&month=${monthFilter}${catParam}`, {
+      const res = await fetch(`${API_URL}/api/payroll/generate-bulk?entity_id=${selectedEntity.entity_id}&month=${monthFilter}&include_descendants=true${catParam}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getHeaders() },
         body: JSON.stringify({ employee_ids: selectedIds }),
@@ -211,7 +211,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     if (!selectedEntity) { toast.error('Select an institute first'); return; }
     if (!window.confirm(`Delete ALL ${payrollRecords.length} generated payroll record(s) for ${selectedEntity?.name || 'this institute'} in ${formatMonth(monthFilter)}?\n\nThis cannot be undone. You can re-generate afterwards.`)) return;
     try {
-      const res = await fetch(`${API_URL}/api/payroll/bulk/clear?entity_id=${selectedEntity.entity_id}&month=${monthFilter}`, {
+      const res = await fetch(`${API_URL}/api/payroll/bulk/clear?entity_id=${selectedEntity.entity_id}&month=${monthFilter}&include_descendants=true`, {
         method: 'DELETE', headers: getHeaders(), credentials: 'include'
       });
       const data = await res.json().catch(() => ({}));
@@ -322,6 +322,22 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   };
 
   const [reportsOpen, setReportsOpen] = useState(false);
+  const [coverageOpen, setCoverageOpen] = useState(false);
+  const [coverage, setCoverage] = useState(null);
+  const [coverageQ, setCoverageQ] = useState('');
+  const [coverageLoading, setCoverageLoading] = useState(false);
+  const fetchCoverage = async () => {
+    if (!selectedEntity?.entity_id) { toast.error('Select an institute first'); return; }
+    setCoverageLoading(true);
+    try {
+      const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter, include_descendants: 'true' });
+      if (coverageQ.trim()) params.append('q', coverageQ.trim());
+      const res = await fetch(`${API_URL}/api/payroll/coverage?${params}`, { headers: getHeaders(), credentials: 'include' });
+      const data = await res.json();
+      if (res.ok) setCoverage(data); else toast.error(data.detail || 'Failed to load coverage');
+    } catch { toast.error('Failed to load coverage'); }
+    finally { setCoverageLoading(false); }
+  };
   const downloadReportFile = async (path, extraParams, baseName) => {
     if (!selectedEntity?.entity_id) { toast.error('Pick a specific institute first.'); return; }
     if (!monthFilter) { toast.error('Pick a month first.'); return; }
@@ -514,6 +530,11 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
             {canEditPayroll && !sheetLocked && payrollRecords.length > 0 && (
               <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={handleBulkDelete} data-testid="bulk-delete-payroll-btn">
                 <Trash2 className="w-4 h-4 mr-1.5" />Delete All
+              </Button>
+            )}
+            {canGeneratePayroll && (
+              <Button variant="outline" className="border-amber-500 text-amber-700 hover:bg-amber-50" onClick={() => { setCoverageOpen(true); fetchCoverage(); }} data-testid="coverage-open-btn">
+                <Users className="w-4 h-4 mr-1.5" />Who's Missing?
               </Button>
             )}
             {canEditPayroll && (
@@ -1053,6 +1074,67 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Payroll Coverage / Who's Missing Diagnostic */}
+      <Dialog open={coverageOpen} onOpenChange={setCoverageOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader><DialogTitle>Payroll Coverage — {selectedEntity?.name || 'Institute'} · {formatMonth(monthFilter)}</DialogTitle></DialogHeader>
+          <div className="space-y-3 mt-1">
+            <p className="text-xs text-slate-500">Shows everyone this month's payroll run considers (including sub-wings and staff who left mid-month) and why each will or won't generate.</p>
+            <div className="flex items-center gap-2">
+              <Input placeholder="Find a name anywhere in the org (e.g. Komal)…" value={coverageQ}
+                onChange={e => setCoverageQ(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') fetchCoverage(); }}
+                data-testid="coverage-search-input" className="h-9" />
+              <Button onClick={fetchCoverage} disabled={coverageLoading} data-testid="coverage-search-btn">
+                {coverageLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Check'}
+              </Button>
+            </div>
+            {coverage && (
+              <div className="flex flex-wrap gap-2 text-xs">
+                <Badge className="bg-emerald-100 text-emerald-700">Will generate: {coverage.summary?.will_generate || 0}</Badge>
+                <Badge className="bg-slate-100 text-slate-700">Already in payroll: {coverage.summary?.already_in_payroll || 0}</Badge>
+                <Badge className="bg-amber-100 text-amber-700">No attendance: {coverage.summary?.no_attendance || 0}</Badge>
+                <Badge className="bg-rose-100 text-rose-700">Zero salary: {coverage.summary?.zero_salary || 0}</Badge>
+              </div>
+            )}
+            {coverage?.name_search?.length > 0 && (
+              <div className="border rounded-md p-2 bg-amber-50" data-testid="coverage-name-results">
+                <p className="text-xs font-semibold text-amber-800 mb-1">Name search results (across all institutes):</p>
+                {coverage.name_search.map(h => (
+                  <div key={h.employee_id} className="text-xs text-slate-700 py-0.5">
+                    <strong>{h.name}</strong> — wing: <strong>{h.entity_name}</strong> · {h.is_active ? 'Active' : 'Left/Inactive'}
+                    {h.leaving_date ? ` (left ${h.leaving_date})` : ''} · {h.in_selected_scope ? 'in this selection ✅' : 'NOT in your selected institute ❌'}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="max-h-80 overflow-auto border rounded-md" data-testid="coverage-table">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 sticky top-0">
+                  <tr className="text-left"><th className="p-2">Name</th><th className="p-2">Wing</th><th className="p-2">Status</th><th className="p-2">Served</th><th className="p-2">Gross</th><th className="p-2">Result</th></tr>
+                </thead>
+                <tbody>
+                  {(coverage?.employees || []).map(r => (
+                    <tr key={r.employee_id} className="border-t" data-testid={`coverage-row-${r.employee_id}`}>
+                      <td className="p-2 font-medium">{r.name}</td>
+                      <td className="p-2">{r.entity_name}</td>
+                      <td className="p-2">{r.is_active ? 'Active' : 'Left'}{r.leaving_date ? ` (${r.leaving_date})` : ''}</td>
+                      <td className="p-2">{r.served_days ?? '—'}</td>
+                      <td className="p-2">{r.gross != null ? r.gross.toLocaleString() : '—'}</td>
+                      <td className={`p-2 ${r.reason?.startsWith('ready') ? 'text-emerald-700' : r.reason?.startsWith('already') ? 'text-slate-500' : 'text-rose-600'}`}>{r.reason}</td>
+                    </tr>
+                  ))}
+                  {coverage && (coverage.employees || []).length === 0 && (
+                    <tr><td colSpan={6} className="p-3 text-center text-slate-500">No staff found for this institute + month.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex justify-end"><Button variant="outline" onClick={() => setCoverageOpen(false)}>Close</Button></div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!showRejectDialog} onOpenChange={() => setShowRejectDialog(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Send Back for Corrections</DialogTitle></DialogHeader>
@@ -1614,7 +1696,10 @@ export default function Payroll() {
   useEffect(() => {
     const fetchEmployees = async () => {
       try {
-        const res = await fetch(`${API_URL}/api/employees${selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : ''}`, { headers: getHeaders(), credentials: 'include' });
+        const qs = new URLSearchParams();
+        if (selectedEntity) { qs.append('entity_id', selectedEntity.entity_id); qs.append('include_descendants', 'true'); }
+        if (monthFilter) qs.append('month', monthFilter);
+        const res = await fetch(`${API_URL}/api/employees${qs.toString() ? `?${qs}` : ''}`, { headers: getHeaders(), credentials: 'include' });
         if (res.ok) {
           const emps = await res.json();
           setEmployees(emps);
@@ -1626,7 +1711,7 @@ export default function Payroll() {
       } catch (err) { console.error('Failed to fetch employees', err); }
     };
     fetchEmployees();
-  }, [selectedEntity, isEmployee, user?.email]);
+  }, [selectedEntity, isEmployee, user?.email, monthFilter]);
 
   const defaultTab = isAdmin ? 'records' : 'records';
 

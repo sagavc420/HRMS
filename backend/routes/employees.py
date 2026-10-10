@@ -258,6 +258,7 @@ async def get_employees(
     category: Optional[str] = None,
     is_active: Optional[bool] = True,
     include_descendants: bool = False,
+    month: Optional[str] = None,
     current_user: dict = Depends(require_permission("employees.view"))
 ):
     query = {}
@@ -299,7 +300,17 @@ async def get_employees(
     if category:
         query["category"] = category
     if is_active is not None:
-        query["is_active"] = is_active
+        if month:
+            # Payroll view: also include staff who LEFT during this month (now inactive) so HR
+            # can still generate their part-month salary. Leaving date = date_of_leaving or exit_date.
+            ms = f"{month}-01"
+            query["$or"] = [
+                {"is_active": is_active},
+                {"date_of_leaving": {"$gte": ms}},
+                {"exit_date": {"$gte": ms}},
+            ]
+        else:
+            query["is_active"] = is_active
     
     employees = await db.employees.find(query, {"_id": 0}).to_list(5000)
     employees.sort(key=lambda e: (
