@@ -837,7 +837,7 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
     include_descendants is set, its sub-wings (e.g. CSE Diploma) too. Requires HR to have locked
     the month's attendance first. Optional JSON body { employee_ids: [...] } restricts to a selection."""
     from helpers.entity_tree import get_descendant_entity_ids
-    from routes.monthly_approval import _build_snapshot
+    from routes.monthly_approval import _build_snapshot, fetch_month_employees
     scope_ids = await get_descendant_entity_ids(entity_id) if include_descendants else [entity_id]
 
     approvals = await db.monthly_attendance_approvals.find(
@@ -863,14 +863,19 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
             approval_by_emp[e.get("employee_id")] = ap
 
     # Include mid-month leavers (now inactive) who still earned part of this month.
-    month_start = f"{month}-01"
-    employees = await db.employees.find(
-        {"entity_id": {"$in": scope_ids},
-         "$or": [{"is_active": {"$ne": False}},
-                 {"date_of_leaving": {"$gte": month_start}},
-                 {"exit_date": {"$gte": month_start}}]},
-        {"_id": 0},
-    ).to_list(5000)
+    # Robust, format-tolerant fetch (handles DD-MM-YYYY / DD/MM/YYYY / datetime leaving dates).
+    employees = await fetch_month_employees(scope_ids, month)
+
+    # Belt-and-suspenders: anyone HR already approved in the locked Monthly Approval snapshot
+    # MUST be paid, even if their live employee record can no longer be matched by the scope
+    # query (e.g. an unparseable leaving date, or they were exited after the month was locked).
+    present_ids = {e["employee_id"] for e in employees}
+    missing_from_live = [eid for eid in snapshot_by_emp if eid and eid not in present_ids]
+    if missing_from_live:
+        extra = await db.employees.find(
+            {"employee_id": {"$in": missing_from_live}}, {"_id": 0}
+        ).to_list(5000)
+        employees.extend(extra)
     if category:
         employees = [e for e in employees if (e.get("category") or "").strip().lower() == category.strip().lower()]
     # Optional explicit employee selection from JSON body
@@ -963,19 +968,13 @@ async def payroll_coverage(entity_id: str, month: str, include_descendants: bool
                                         "institute_admin", "branch_admin", "principal"):
         raise HTTPException(status_code=403, detail="Not allowed")
     from helpers.entity_tree import get_descendant_entity_ids
-    from routes.monthly_approval import _build_snapshot
+    from routes.monthly_approval import _build_snapshot, fetch_month_employees
     ent_ids = await get_descendant_entity_ids(entity_id) if include_descendants else [entity_id]
     ent_docs = await db.entities.find({"entity_id": {"$in": ent_ids}},
                                       {"_id": 0, "entity_id": 1, "name": 1}).to_list(300)
     ent_name = {e["entity_id"]: e.get("name") for e in ent_docs}
-    month_start = f"{month}-01"
 
-    emps = await db.employees.find(
-        {"entity_id": {"$in": ent_ids},
-         "$or": [{"is_active": {"$ne": False}},
-                 {"date_of_leaving": {"$gte": month_start}},
-                 {"exit_date": {"$gte": month_start}}]},
-        {"_id": 0}).to_list(5000)
+    emps = await fetch_month_employees(ent_ids, month)
 
     snap_cache: dict = {}
     async def _snap(eid):

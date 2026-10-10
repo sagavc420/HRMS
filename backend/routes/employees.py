@@ -257,6 +257,7 @@ async def get_employees(
     department: Optional[str] = None,
     category: Optional[str] = None,
     is_active: Optional[bool] = True,
+    status: Optional[str] = None,
     include_descendants: bool = False,
     month: Optional[str] = None,
     current_user: dict = Depends(require_permission("employees.view"))
@@ -299,20 +300,28 @@ async def get_employees(
         query["department"] = department
     if category:
         query["category"] = category
+    # `status` ('active' | 'inactive' | 'all') overrides is_active so HR can view exited /
+    # deactivated staff directly in the directory.
+    if status in ("active", "inactive", "all"):
+        is_active = {"active": True, "inactive": False, "all": None}[status]
+    leaver_month = None
     if is_active is not None:
-        if month:
-            # Payroll view: also include staff who LEFT during this month (now inactive) so HR
-            # can still generate their part-month salary. Leaving date = date_of_leaving or exit_date.
-            ms = f"{month}-01"
-            query["$or"] = [
-                {"is_active": is_active},
-                {"date_of_leaving": {"$gte": ms}},
-                {"exit_date": {"$gte": ms}},
-            ]
+        if month and is_active:
+            # Payroll view: defer to a format-tolerant Python filter below so mid-month leavers
+            # (whose leaving date may be DD-MM-YYYY / DD/MM/YYYY / a datetime) are still included.
+            leaver_month = month
         else:
             query["is_active"] = is_active
-    
-    employees = await db.employees.find(query, {"_id": 0}).to_list(5000)
+
+    employees = await db.employees.find(query, {"_id": 0}).to_list(10000)
+    if leaver_month:
+        from routes.monthly_approval import _leaving_date
+        ms = f"{leaver_month}-01"
+        employees = [
+            e for e in employees
+            if e.get("is_active") is not False
+            or (_leaving_date(e) and _leaving_date(e) >= ms)
+        ]
     employees.sort(key=lambda e: (
         e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
         (e.get("first_name") or "").lower(),

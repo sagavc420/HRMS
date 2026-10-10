@@ -1483,3 +1483,22 @@ Fixes:
   missing staff are added without touching existing records, then the download buttons appear in
   the Payroll → Records toolbar.
 
+
+### Iteration 95 (Jun 2026) — Mid-month leavers vanishing from generated payroll (production bug) + Staff status filter
+- **Root cause** Leaving dates in production are stored in Indian `DD-MM-YYYY` (and other) formats. The
+  employee-scope query in `_build_snapshot`, payroll `generate-bulk`, and `/payroll/coverage` used a raw
+  Mongo string comparison `{"date_of_leaving": {"$gte": "2026-09-01"}}`, which a `"15-09-2026"` value
+  fails — so exited staff (Bepari · Mechanical/Degree, Utkarsha Patil · CSE Diploma) dropped out of the
+  Sept-2026 payroll run even though they appeared in the locked Monthly Approval snapshot.
+- **Fix** New `routes/monthly_approval.fetch_month_employees(entity_ids, month)` normalises every leaving
+  date in Python (`_norm_iso`) before deciding inclusion. Wired into `_build_snapshot`, `generate-bulk`,
+  and `coverage`. `generate-bulk` also unions in anyone present in the locked approval snapshot.
+  `GET /api/employees` gained a `status=active|inactive|all` param and the `?month=` view uses the same
+  robust leaver filter.
+- **Frontend** Employees directory now has a Status filter (Active / Exited-Deactivated / All) so HR can
+  see and manage exited staff. Deactivate + Permanent Delete (super_admin) already confirm before acting.
+- **Testing** Direct unit test proved the old raw query drops a `15-09-2026` leaver while the new helper
+  includes them (and correctly excludes an August leaver from September). Full API test: `/payroll/coverage`,
+  `GET /employees?month`, `status=inactive`, and `generate-bulk` all include the leaver, who generates a
+  payroll record with prorated `payable_days=13` (half month). Frontend smoke: status-filter renders.
+- **NOTE** Fix is in PREVIEW. The reported failure is in PRODUCTION — user must redeploy for it to take effect.

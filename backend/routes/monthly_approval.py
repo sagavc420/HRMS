@@ -176,6 +176,29 @@ def _leaving_date(emp: dict) -> str:
     return _norm_iso(emp.get("date_of_leaving") or emp.get("exit_date"))
 
 
+async def fetch_month_employees(entity_ids, month: str, extra_query: Optional[dict] = None):
+    """Every employee in `entity_ids` who belongs in this month's attendance / payroll:
+    currently-active staff PLUS mid-month leavers whose last working day falls in or after the
+    month start. Leaving dates are stored in mixed formats across the data (ISO, DD-MM-YYYY,
+    DD/MM/YYYY, datetimes), so we normalise them in Python instead of a fragile Mongo string
+    `$gte` comparison that silently drops any non-ISO date — the exact reason leavers vanished
+    from generated payroll even though they showed in the locked Monthly Approval snapshot."""
+    month_start = f"{month}-01"
+    q = {"entity_id": {"$in": list(entity_ids)}}
+    if extra_query:
+        q.update(extra_query)
+    emps = await db.employees.find(q, {"_id": 0}).to_list(10000)
+    out = []
+    for e in emps:
+        if e.get("is_active") is not False:
+            out.append(e)
+            continue
+        dol = _leaving_date(e)
+        if dol and dol >= month_start:
+            out.append(e)
+    return out
+
+
 def _service_window(emp: dict, month_start: str, month_end: str):
     """In-service date range for a mid-month joiner / leaver. Dates outside are NOT counted
     towards the month (neither present nor absent)."""
@@ -201,13 +224,7 @@ async def _build_snapshot(entity_id: str, month: str, working_days: int, overrid
     week_off_count, holiday_count = len(week_off_dates), len(holiday_dates)
     overrides = overrides or {}
 
-    employees = await db.employees.find(
-        {"entity_id": entity_id,
-         "$or": [{"is_active": {"$ne": False}},
-                 {"date_of_leaving": {"$gte": month_start}},
-                 {"exit_date": {"$gte": month_start}}]},
-        {"_id": 0},
-    ).to_list(5000)
+    employees = await fetch_month_employees([entity_id], month)
     employees.sort(key=lambda e: (
         e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
         (e.get("first_name") or "").lower(),

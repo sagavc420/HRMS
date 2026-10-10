@@ -70,6 +70,7 @@ export default function Employees() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('active');
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [reorderOpen, setReorderOpen] = useState(false);
@@ -123,7 +124,7 @@ export default function Employees() {
 
   useEffect(() => {
     fetchEmployees();
-  }, [selectedEntity, categoryFilter]);
+  }, [selectedEntity, categoryFilter, statusFilter]);
 
   // Load the campus master lists for the Add-Employee dialog so Department / Designation /
   // Category / Appointment Type offer only approved values (single source of truth, Req 6).
@@ -157,6 +158,7 @@ export default function Employees() {
       
       if (selectedEntity) params.append('entity_id', selectedEntity.entity_id);
       if (categoryFilter !== 'all') params.append('category', categoryFilter);
+      if (statusFilter) params.append('status', statusFilter);
       
       if (params.toString()) url += `?${params.toString()}`;
       
@@ -1485,6 +1487,17 @@ export default function Employees() {
                 {(categories.length > 0 ? categories : EMPLOYEE_CATEGORIES).map(cat => (
                   <SelectItem key={cat} value={cat}>{cat}</SelectItem>
                 ))}
+              </SelectContent>
+            </Select>
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="w-full md:w-[190px]" data-testid="status-filter">
+                <UserX className="w-4 h-4 mr-2" />
+                <SelectValue placeholder="Status" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active" data-testid="status-active">Active Staff</SelectItem>
+                <SelectItem value="inactive" data-testid="status-inactive">Exited / Deactivated</SelectItem>
+                <SelectItem value="all" data-testid="status-all">All Staff</SelectItem>
               </SelectContent>
             </Select>
           </div>

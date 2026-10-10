@@ -116,3 +116,19 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 - The detailed statement's FIXED (monthly CTC) columns come from `routes/payroll._ctc_components`;
   the EARNED columns come from the stored payroll record — single source of truth, do not duplicate.
 
+
+## Mid-month leaver inclusion in payroll (authoritative, Iter 95)
+- Leaving dates are stored in MIXED formats (ISO, DD-MM-YYYY, DD/MM/YYYY, datetimes). NEVER filter
+  leavers with a raw Mongo `{"date_of_leaving": {"$gte": "YYYY-MM-01"}}` — a non-ISO date silently
+  fails that string comparison and the leaver vanishes from the payroll run (while still showing in
+  the locked Monthly Approval snapshot that was frozen while they were active). This was the Sept-2026
+  "Bepari / Utkarsha Patil missing from payroll" production bug.
+- Single source of truth: `routes/monthly_approval.fetch_month_employees(entity_ids, month)` — fetches
+  the scope, then INCLUDES active staff + any inactive leaver whose `_leaving_date(emp)` (normalised via
+  `_norm_iso`) is >= month start. Used by `_build_snapshot`, payroll `generate-bulk`, and `/payroll/coverage`.
+- `generate-bulk` additionally UNIONS in every employee_id present in the locked approval snapshot
+  (belt-and-suspenders) so anyone HR already approved gets paid even if their live record can't be matched.
+- `GET /api/employees` now accepts `status=active|inactive|all` (overrides `is_active`) so HR can view
+  exited/deactivated staff. The `?month=` payroll view uses the same normalised leaver logic.
+- Frontend: Employees page has a Status filter (`data-testid="status-filter"`: active / inactive / all).
+  Deactivate + Permanent Delete (super_admin only) both already confirm before acting.
