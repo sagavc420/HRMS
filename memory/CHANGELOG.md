@@ -1461,3 +1461,25 @@ the employee EARNED, so it can never be without pay. Fix in `helpers/leave_pay.p
   12/09 shows L); if Sept payroll was already locked/generated with the old LWP, re-lock the month
   and regenerate payroll so the corrected paid day flows into salary.
 
+
+### Iteration 96 (Jun 2026) — Missing staff in payroll + download not visible
+Komal Jadhav / Utkarsha Patil / Muzmil Bepari had days counted in monthly attendance but no
+payroll record. Root cause: `generate-bulk` only pays employees present in the STORED locked
+snapshot; staff added (or exit-dated) AFTER the lock were skipped, and the `errors` were hidden.
+`unlock`/`re-approve` are blocked once payroll exists, so HR was stuck.
+Fixes:
+- `routes/payroll.generate-bulk`: when an employee is in the entity but NOT in the locked
+  snapshot, it now computes a FRESH `_build_snapshot` row on the fly and still generates their
+  payroll (leavers prorate to served days). Response gained `auto_added` (names) alongside
+  `errors`. Existing records are still skipped (no duplicates). Verified end-to-end: a staff
+  member added after lock ("Utkarsha Patil") auto-generates; leaver prorates to 18 days.
+- `pages/Payroll.js handleBulkGenerate`: now surfaces `auto_added` count and any `errors` in toasts
+  so HR sees exactly who was/wasn't generated and why.
+- Download visibility: the **Salary Statement** and **Monthly Reports** buttons now show whenever
+  the selected institute+month has generated payroll records (`sheetLocked || payrollRecords>0`) —
+  previously they only appeared after separately locking the salary sheet, so HR "couldn't see"
+  the download option.
+- OPERATIONAL (live): after redeploy, just click **Generate Payroll** again for September — the
+  missing staff are added without touching existing records, then the download buttons appear in
+  the Payroll → Records toolbar.
+

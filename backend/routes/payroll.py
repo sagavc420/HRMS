@@ -881,6 +881,8 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
     generated = 0
     skipped = 0
     errors = []
+    auto_added = []
+    fresh_snap = None  # lazily computed fresh attendance for staff missing from a stale lock
 
     for emp in employees:
         existing = await db.payroll.find_one({"employee_id": emp["employee_id"], "month": month})
@@ -890,9 +892,19 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
 
         snap = snapshot_by_emp.get(emp["employee_id"])
         if not snap:
-            # Employee was added AFTER HR locked the month — skip; HR can re-lock to include them
-            errors.append(f"{emp['employee_id']}: not in approved snapshot; re-lock month to include")
-            continue
+            # Employee was added (or their leaving date set) AFTER HR locked the month. Rather
+            # than silently dropping them from payroll, compute a fresh attendance row so they
+            # are still paid for their served days.
+            if fresh_snap is None:
+                from routes.monthly_approval import _build_snapshot
+                fresh_rows = await _build_snapshot(
+                    entity_id, month, int(approval.get("working_days") or 0))
+                fresh_snap = {r["employee_id"]: r for r in fresh_rows}
+            snap = fresh_snap.get(emp["employee_id"])
+            if not snap:
+                errors.append(f"{emp.get('employee_id')}: no attendance data for {month}")
+                continue
+            auto_added.append(snap.get("employee_name") or emp["employee_id"])
 
         try:
             computed = await _compute_payroll_for_employee(
@@ -926,7 +938,8 @@ async def generate_bulk_payroll(entity_id: str, month: str, category: Optional[s
         except Exception as e:
             errors.append(f"{emp['employee_id']}: {str(e)}")
 
-    return {"generated": generated, "skipped": skipped, "errors": errors, "total_employees": len(employees)}
+    return {"generated": generated, "skipped": skipped, "errors": errors,
+            "auto_added": auto_added, "total_employees": len(employees)}
 
 
 @router.get("/payroll/{payroll_id}/slip")

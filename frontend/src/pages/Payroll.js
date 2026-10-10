@@ -194,7 +194,12 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       });
       if (res.ok) {
         const data = await res.json();
-        toast.success(`Generated: ${data.generated}, Skipped: ${data.skipped}`);
+        let msg = `Generated: ${data.generated}, Skipped: ${data.skipped}`;
+        if (data.auto_added?.length) msg += ` · Late/left staff added: ${data.auto_added.length}`;
+        toast.success(msg);
+        if (data.errors?.length) {
+          toast.error(`${data.errors.length} not generated: ${data.errors.slice(0, 3).join('; ')}`, { duration: 9000 });
+        }
         setIsBulkDialogOpen(false);
         fetchPayroll();
       } else { const err = await res.json(); toast.error(err.detail || 'Failed'); }
@@ -496,12 +501,12 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Download className="w-4 h-4 mr-1.5" />Bank Export
               </Button>
             )}
-            {(canApprovePayroll || canEditPayroll) && sheetLocked && (
+            {(canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
               <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => setStmtOpen(true)} data-testid="dl-statement-open">
                 <Download className="w-4 h-4 mr-1.5" />Salary Statement
               </Button>
             )}
-            {(canApprovePayroll || canEditPayroll) && sheetLocked && (
+            {(canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
               <Button variant="outline" className="border-purple-500 text-purple-700 hover:bg-purple-50" onClick={() => setReportsOpen(true)} data-testid="dl-reports-open">
                 <Download className="w-4 h-4 mr-1.5" />Monthly Reports
               </Button>
