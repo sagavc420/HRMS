@@ -35,8 +35,10 @@ export default function RoleManagement() {
     name: '',
     code: '',
     description: '',
-    permissions: []
+    permissions: [],
+    hidden_modules: []
   });
+  const [modules, setModules] = useState([]);
   const [assignDialog, setAssignDialog] = useState(null);
   const [allUsers, setAllUsers] = useState([]);
   const [assignLoading, setAssignLoading] = useState(false);
@@ -52,13 +54,15 @@ export default function RoleManagement() {
       const token = localStorage.getItem('hrms-token');
       const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
       
-      const [rolesRes, permsRes] = await Promise.all([
+      const [rolesRes, permsRes, modulesRes] = await Promise.all([
         fetch(`${API_URL}/api/roles`, { headers, credentials: 'include' }),
-        fetch(`${API_URL}/api/permissions`, { headers, credentials: 'include' })
+        fetch(`${API_URL}/api/permissions`, { headers, credentials: 'include' }),
+        fetch(`${API_URL}/api/role-modules`, { headers, credentials: 'include' })
       ]);
 
       if (rolesRes.ok) setRoles(await rolesRes.json());
       if (permsRes.ok) setPermissions(await permsRes.json());
+      if (modulesRes.ok) setModules(await modulesRes.json());
     } catch (error) {
       console.error('Failed to fetch data:', error);
       toast.error('Failed to load roles');
@@ -103,25 +107,37 @@ export default function RoleManagement() {
     e.preventDefault();
     try {
       const token = localStorage.getItem('hrms-token');
-      const url = editingRole 
-        ? `${API_URL}/api/roles/${editingRole.role_id}`
-        : `${API_URL}/api/roles`;
-      
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      };
+      let url, method, body;
+      if (editingRole?.is_system_role) {
+        url = `${API_URL}/api/roles/builtin/${editingRole.code}`;
+        method = 'PUT';
+        body = { permissions: formData.permissions, hidden_modules: formData.hidden_modules };
+      } else if (editingRole) {
+        url = `${API_URL}/api/roles/${editingRole.role_id}`;
+        method = 'PUT';
+        body = formData;
+      } else {
+        url = `${API_URL}/api/roles`;
+        method = 'POST';
+        body = formData;
+      }
+
       const response = await fetch(url, {
-        method: editingRole ? 'PUT' : 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify(formData),
+        method,
+        headers: authHeaders,
+        body: JSON.stringify(body),
         credentials: 'include'
       });
-      
+
       if (response.ok) {
         toast.success(editingRole ? 'Role updated' : 'Role created');
         setIsDialogOpen(false);
         setEditingRole(null);
-        setFormData({ name: '', code: '', description: '', permissions: [] });
+        setFormData({ name: '', code: '', description: '', permissions: [], hidden_modules: [] });
         fetchData();
       } else {
         const error = await response.json();
@@ -132,13 +148,37 @@ export default function RoleManagement() {
     }
   };
 
+  const handleReset = async (role) => {
+    if (!confirm(`Reset "${role.name}" back to its default permissions and show all its modules again?`)) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/roles/builtin/${role.code}/reset`, {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (res.ok) {
+        toast.success(`${role.name} reset to defaults`);
+        setIsDialogOpen(false);
+        setEditingRole(null);
+        fetchData();
+      } else {
+        const err = await res.json();
+        toast.error(err.detail || 'Failed to reset role');
+      }
+    } catch (e) {
+      toast.error('Failed to reset role');
+    }
+  };
+
   const handleEdit = (role) => {
     setEditingRole(role);
     setFormData({
       name: role.name,
       code: role.code,
       description: role.description || '',
-      permissions: role.permissions || []
+      permissions: role.permissions || [],
+      hidden_modules: role.hidden_modules || []
     });
     setIsDialogOpen(true);
   };
@@ -172,6 +212,15 @@ export default function RoleManagement() {
       permissions: prev.permissions.includes(permCode)
         ? prev.permissions.filter(p => p !== permCode)
         : [...prev.permissions, permCode]
+    }));
+  };
+
+  const toggleModuleHidden = (moduleKey) => {
+    setFormData(prev => ({
+      ...prev,
+      hidden_modules: prev.hidden_modules.includes(moduleKey)
+        ? prev.hidden_modules.filter(m => m !== moduleKey)
+        : [...prev.hidden_modules, moduleKey]
     }));
   };
 
@@ -219,7 +268,7 @@ export default function RoleManagement() {
             setIsDialogOpen(open);
             if (!open) {
               setEditingRole(null);
-              setFormData({ name: '', code: '', description: '', permissions: [] });
+              setFormData({ name: '', code: '', description: '', permissions: [], hidden_modules: [] });
             }
           }}>
             <DialogTrigger asChild>
@@ -230,9 +279,14 @@ export default function RoleManagement() {
             </DialogTrigger>
             <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
               <DialogHeader>
-                <DialogTitle>{editingRole ? 'Edit Role' : 'Create New Role'}</DialogTitle>
+                <DialogTitle>
+                  {editingRole?.is_system_role ? `Edit Built-in Role — ${editingRole.name}`
+                    : editingRole ? 'Edit Role' : 'Create New Role'}
+                </DialogTitle>
                 <DialogDescription>
-                  Define role permissions for granular access control
+                  {editingRole?.is_system_role
+                    ? 'Adjust this role\u2019s permissions and hide modules. You can reset to defaults anytime.'
+                    : 'Define role permissions for granular access control'}
                 </DialogDescription>
               </DialogHeader>
               <form onSubmit={handleSubmit} className="space-y-6 mt-4">
@@ -245,6 +299,7 @@ export default function RoleManagement() {
                       onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                       placeholder="e.g., Department Coordinator"
                       required
+                      disabled={!!editingRole?.is_system_role}
                       data-testid="role-name-input"
                     />
                   </div>
@@ -268,8 +323,41 @@ export default function RoleManagement() {
                     value={formData.description}
                     onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                     placeholder="Brief description of the role"
+                    disabled={!!editingRole?.is_system_role}
                     data-testid="role-description-input"
                   />
+                </div>
+
+                {/* Module visibility */}
+                <div className="space-y-3">
+                  <div>
+                    <Label className="text-lg font-semibold">Modules this role can see</Label>
+                    <p className="text-sm text-slate-500">Turn a module off to hide it from the menu and block its page for this role.</p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {modules.map(mod => {
+                      const visible = !formData.hidden_modules.includes(mod.key);
+                      return (
+                        <label
+                          key={mod.key}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-md border cursor-pointer transition-colors ${visible ? 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/30' : 'bg-slate-50 border-slate-200 opacity-70 dark:bg-slate-800'}`}
+                          data-testid={`module-toggle-${mod.key}`}
+                        >
+                          <span className="text-sm font-medium">{mod.label}</span>
+                          <span className="flex items-center gap-1.5 text-xs">
+                            {visible
+                              ? <><CheckCircle className="w-4 h-4 text-emerald-600" /> Visible</>
+                              : <><XCircle className="w-4 h-4 text-slate-400" /> Hidden</>}
+                            <Checkbox
+                              checked={visible}
+                              onCheckedChange={() => toggleModuleHidden(mod.key)}
+                              data-testid={`module-checkbox-${mod.key}`}
+                            />
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Permissions */}
@@ -310,15 +398,23 @@ export default function RoleManagement() {
                 </div>
 
                 <div className="flex justify-between items-center pt-4 border-t">
-                  <p className="text-sm text-slate-500">
-                    {formData.permissions.length} permissions selected
-                  </p>
+                  <div className="flex items-center gap-3">
+                    <p className="text-sm text-slate-500">
+                      {formData.permissions.length} permissions · {modules.length - formData.hidden_modules.length}/{modules.length} modules visible
+                    </p>
+                  </div>
                   <div className="flex gap-3">
+                    {editingRole?.is_system_role && (
+                      <Button type="button" variant="outline" className="text-amber-600"
+                        onClick={() => handleReset(editingRole)} data-testid="reset-role-btn">
+                        Reset to Default
+                      </Button>
+                    )}
                     <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
                       Cancel
                     </Button>
                     <Button type="submit" className="btn-primary" data-testid="save-role-btn">
-                      {editingRole ? 'Update Role' : 'Create Role'}
+                      {editingRole ? 'Save Changes' : 'Create Role'}
                     </Button>
                   </div>
                 </div>
@@ -518,9 +614,19 @@ function RoleTable({ roles, onEdit, onDelete, onAssign, isSuperAdmin, loading })
                   </Badge>
                 </TableCell>
                 <TableCell>
-                  <Badge variant="outline">
-                    {role.permissions?.length || 0} permissions
-                  </Badge>
+                  <div className="flex flex-col gap-1">
+                    <Badge variant="outline" className="w-fit">
+                      {role.permissions?.length || 0} permissions
+                    </Badge>
+                    {(role.hidden_modules?.length || 0) > 0 && (
+                      <Badge variant="outline" className="w-fit text-amber-600 border-amber-300" data-testid={`role-hidden-count-${role.code}`}>
+                        {role.hidden_modules.length} module{role.hidden_modules.length > 1 ? 's' : ''} hidden
+                      </Badge>
+                    )}
+                    {role.is_customized && (
+                      <Badge variant="outline" className="w-fit text-blue-600 border-blue-300">Customized</Badge>
+                    )}
+                  </div>
                 </TableCell>
                 <TableCell>
                   <Badge className={role.is_active !== false ? 'badge-success' : 'badge-error'}>
@@ -529,6 +635,16 @@ function RoleTable({ roles, onEdit, onDelete, onAssign, isSuperAdmin, loading })
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex justify-end gap-2">
+                    {isSuperAdmin && role.code !== 'super_admin' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => onEdit(role)}
+                        data-testid={`edit-role-${role.code}`}
+                      >
+                        <Edit className="w-4 h-4 mr-1" /> Edit
+                      </Button>
+                    )}
                     {isSuperAdmin && (
                       <Button
                         size="sm"
@@ -541,25 +657,15 @@ function RoleTable({ roles, onEdit, onDelete, onAssign, isSuperAdmin, loading })
                       </Button>
                     )}
                     {!role.is_system_role && isSuperAdmin && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => onEdit(role)}
-                          data-testid={`edit-role-${role.code}`}
-                        >
-                          <Edit className="w-4 h-4" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="text-red-600"
-                          onClick={() => onDelete(role.role_id)}
-                          data-testid={`delete-role-${role.code}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </Button>
-                      </>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-red-600"
+                        onClick={() => onDelete(role.role_id)}
+                        data-testid={`delete-role-${role.code}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
                     )}
                   </div>
                 </TableCell>

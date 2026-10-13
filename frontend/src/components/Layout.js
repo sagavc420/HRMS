@@ -28,7 +28,7 @@ import { safeJson } from '../lib/safeJson';
 import { getActiveEntityId, setActiveEntityId } from '../lib/entityContext';
 
 // Maps each sidebar path to the enabled_modules key the institute must have ticked.
-// Items NOT in this map are always shown (Dashboard, Employees, Settings, etc.).
+// Items NOT in this map are always shown per-institute (Dashboard, Employees, Settings, etc.).
 const PATH_TO_MODULE_KEY = {
   '/attendance': 'attendance',
   '/leaves': 'leaves',
@@ -43,7 +43,33 @@ const PATH_TO_MODULE_KEY = {
   '/audit-trail': 'audit',
 };
 
-const getNavItems = (userRole, userPerms = [], institute = null) => {
+// Separate map for PER-ROLE module hiding (must mirror backend HIDEABLE_MODULES keys).
+const PATH_TO_HIDEABLE_KEY = {
+  '/branches': 'branches',
+  '/employees': 'employees',
+  '/attendance': 'attendance',
+  '/leaves': 'leaves',
+  '/payroll': 'payroll',
+  '/recruitment': 'recruitment',
+  '/performance': 'performance',
+  '/learning-development': 'lnd',
+  '/documents': 'documents',
+  '/notices': 'notices',
+  '/reports': 'reports',
+  '/ai-report': 'reports',
+  '/salary-revisions': 'salary_revisions',
+  '/leave-policy': 'leave_policy',
+  '/users': 'users',
+};
+
+// Resolve the hideable module key a path belongs to (handles nested paths like /payroll/123).
+const hideableKeyForPath = (pathname) => {
+  if (PATH_TO_HIDEABLE_KEY[pathname]) return PATH_TO_HIDEABLE_KEY[pathname];
+  const hit = Object.keys(PATH_TO_HIDEABLE_KEY).find((p) => pathname.startsWith(p + '/'));
+  return hit ? PATH_TO_HIDEABLE_KEY[hit] : null;
+};
+
+const getNavItems = (userRole, userPerms = [], institute = null, hiddenModules = []) => {
   const perms = new Set(userPerms || []);
   const has = (p) => perms.has(p);
   const isRole = (...roles) => roles.includes(userRole);
@@ -115,14 +141,23 @@ const getNavItems = (userRole, userPerms = [], institute = null) => {
   // Filter by institute enabled_modules — only if the institute has explicitly defined them.
   // Super Admin and users without an entity (Chairman / Trustee / cross-org viewers) are never filtered.
   const enabled = institute && Array.isArray(institute.enabled_modules) ? institute.enabled_modules : null;
+  let items = baseItems;
   if (userRole !== 'super_admin' && enabled && enabled.length > 0) {
-    return baseItems.filter((item) => {
+    items = items.filter((item) => {
       const requiredModule = PATH_TO_MODULE_KEY[item.path];
       if (!requiredModule) return true; // always show items not tied to a toggle-able module
       return enabled.includes(requiredModule);
     });
   }
-  return baseItems;
+  // Per-role module hiding (admin-defined in Role Management). Super Admin is never restricted.
+  const hidden = new Set(hiddenModules || []);
+  if (userRole !== 'super_admin' && hidden.size > 0) {
+    items = items.filter((item) => {
+      const key = PATH_TO_HIDEABLE_KEY[item.path];
+      return !(key && hidden.has(key));
+    });
+  }
+  return items;
 };
 
 function MobileBottomNav({ userRole }) {
@@ -166,6 +201,7 @@ export default function Layout() {
   const { user, logout, setUser } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
+  const routeLocation = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [entities, setEntities] = useState([]);
@@ -177,6 +213,18 @@ export default function Layout() {
   useEffect(() => {
     fetchEntities();
   }, []);
+
+  // Per-role module hiding: block direct URL access to a module hidden for this user's role.
+  useEffect(() => {
+    if (!user || user.role === 'super_admin') return;
+    const hidden = new Set(user.hidden_modules || []);
+    if (hidden.size === 0) return;
+    const key = hideableKeyForPath(routeLocation.pathname);
+    if (key && hidden.has(key)) {
+      toast.error('This section is not available for your role.');
+      navigate('/dashboard', { replace: true });
+    }
+  }, [routeLocation.pathname, user, navigate]);
 
   // Check if user must change password
   useEffect(() => {
@@ -340,7 +388,7 @@ export default function Layout() {
 
           {/* Navigation */}
           <nav className="flex-1 overflow-y-auto py-4 custom-scrollbar">
-            {getNavItems(user?.role, user?.permissions, entities.find((e) => e.entity_id === user?.entity_id)).map(item => (
+            {getNavItems(user?.role, user?.permissions, entities.find((e) => e.entity_id === user?.entity_id), user?.hidden_modules).map(item => (
               <NavLink
                 key={item.path}
                 to={item.path}

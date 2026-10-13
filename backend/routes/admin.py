@@ -9,7 +9,7 @@ import re as _re
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
-from config import ALL_PERMISSIONS, DEFAULT_ROLES
+from config import ALL_PERMISSIONS, DEFAULT_ROLES, HIDEABLE_MODULES, HIDEABLE_MODULE_KEYS
 from models import (Attendance, Department, DepartmentCreate, Employee, Entity, EntityCreate,
                     LeaveRequest, Role, RoleCreate, RoleUpdate, UserApproval, UserUpdate)
 from config import LEAVE_TYPES
@@ -24,28 +24,92 @@ router = APIRouter()
 
 @router.get("/roles")
 async def get_roles(entity_id: Optional[str] = None, current_user: dict = Depends(require_permission("roles.view"))):
-    """Get all roles (system + custom)"""
-    # Return system roles
+    """Get all roles (system + custom), with any admin overrides already merged in."""
+    overrides = {o["role_code"]: o for o in await db.role_overrides.find({}, {"_id": 0}).to_list(100)}
     system_roles = []
     for code, role_data in DEFAULT_ROLES.items():
+        ov = overrides.get(code) or {}
+        perms = ov["permissions"] if ov.get("permissions") is not None else role_data["permissions"]
         system_roles.append({
             "role_id": f"system_{code}",
             "code": code,
             "name": role_data["name"],
             "description": role_data["description"],
-            "permissions": role_data["permissions"],
+            "permissions": perms,
+            "default_permissions": role_data["permissions"],
+            "hidden_modules": ov.get("hidden_modules", []),
             "is_system_role": True,
+            "is_customized": bool(ov),
             "is_active": True
         })
-    
+
     # Get custom roles
     query = {}
     if entity_id:
         query["$or"] = [{"entity_id": entity_id}, {"entity_id": None}]
-    
+
     custom_roles = await db.roles.find(query, {"_id": 0}).to_list(100)
-    
+    for r in custom_roles:
+        r.setdefault("hidden_modules", [])
+
     return {"system_roles": system_roles, "custom_roles": custom_roles}
+
+
+@router.get("/role-modules")
+async def get_role_modules(current_user: dict = Depends(require_permission("roles.view"))):
+    """The list of modules that can be hidden per-role (key + label)."""
+    return [{"key": m["key"], "label": m["label"]} for m in HIDEABLE_MODULES]
+
+
+class BuiltinRoleUpdate(BaseModel):
+    permissions: Optional[List[str]] = None
+    hidden_modules: Optional[List[str]] = None
+
+
+@router.put("/roles/builtin/{role_code}")
+async def update_builtin_role(role_code: str, body: BuiltinRoleUpdate,
+                              current_user: dict = Depends(require_permission("roles.edit"))):
+    """Edit a built-in (system) role's permissions and/or hidden modules. Stored as an override;
+    the config defaults stay intact so the role can always be reset."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only super admin can edit built-in roles")
+    if role_code not in DEFAULT_ROLES:
+        raise HTTPException(status_code=404, detail="Unknown built-in role")
+    if role_code == "super_admin":
+        raise HTTPException(status_code=400, detail="The Super Administrator role cannot be restricted")
+
+    set_fields = {"role_code": role_code, "updated_at": datetime.now(timezone.utc).isoformat(),
+                  "updated_by": current_user.get("user_id")}
+    if body.permissions is not None:
+        invalid = [p for p in body.permissions if p not in ALL_PERMISSIONS]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"Invalid permissions: {invalid}")
+        set_fields["permissions"] = body.permissions
+    if body.hidden_modules is not None:
+        invalid = [m for m in body.hidden_modules if m not in HIDEABLE_MODULE_KEYS]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"Unknown modules: {invalid}")
+        set_fields["hidden_modules"] = body.hidden_modules
+
+    await db.role_overrides.update_one({"role_code": role_code}, {"$set": set_fields}, upsert=True)
+    await log_audit(current_user, "update", "role", f"system_{role_code}",
+                    f"Edited built-in role '{role_code}'")
+    return await db.role_overrides.find_one({"role_code": role_code}, {"_id": 0})
+
+
+@router.post("/roles/builtin/{role_code}/reset")
+async def reset_builtin_role(role_code: str,
+                             current_user: dict = Depends(require_permission("roles.edit"))):
+    """Reset a built-in role back to its original defaults (removes any override)."""
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only super admin can reset built-in roles")
+    if role_code not in DEFAULT_ROLES:
+        raise HTTPException(status_code=404, detail="Unknown built-in role")
+    await db.role_overrides.delete_one({"role_code": role_code})
+    await log_audit(current_user, "reset", "role", f"system_{role_code}",
+                    f"Reset built-in role '{role_code}' to defaults")
+    return {"message": f"Role '{role_code}' reset to defaults",
+            "permissions": DEFAULT_ROLES[role_code]["permissions"], "hidden_modules": []}
 
 @router.post("/roles")
 async def create_role(role_data: RoleCreate, current_user: dict = Depends(require_permission("roles.add"))):
@@ -70,6 +134,7 @@ async def create_role(role_data: RoleCreate, current_user: dict = Depends(requir
         description=role_data.description,
         entity_id=role_data.entity_id,
         permissions=role_data.permissions,
+        hidden_modules=role_data.hidden_modules,
         is_system_role=False,
         created_by=current_user.get("user_id")
     )
@@ -101,6 +166,11 @@ async def update_role(role_id: str, role_data: RoleUpdate, current_user: dict = 
         if invalid_perms:
             raise HTTPException(status_code=400, detail=f"Invalid permissions: {invalid_perms}")
         update_data["permissions"] = role_data.permissions
+    if role_data.hidden_modules is not None:
+        invalid = [m for m in role_data.hidden_modules if m not in HIDEABLE_MODULE_KEYS]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"Unknown modules: {invalid}")
+        update_data["hidden_modules"] = role_data.hidden_modules
     if role_data.is_active is not None:
         update_data["is_active"] = role_data.is_active
     

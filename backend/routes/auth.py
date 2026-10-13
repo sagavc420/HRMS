@@ -8,7 +8,7 @@ import logging
 import httpx
 
 from database import db
-from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
+from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions, get_user_hidden_modules
 from config import JWT_EXPIRATION_HOURS
 from models import TokenResponse, UserBase, UserCreate, UserLogin, UserResponse
 from pydantic import BaseModel
@@ -92,10 +92,11 @@ async def login(credentials: UserLogin):
     
     token = create_token(user["user_id"], user["email"], user["role"])
     permissions = await get_user_permissions(user)
+    hidden_modules = await get_user_hidden_modules(user)
     await log_audit(user, "login", "auth", user["user_id"], f"User logged in: {user['email']}")
     return TokenResponse(
         access_token=token,
-        user=UserResponse(**user, permissions=permissions)
+        user=UserResponse(**user, permissions=permissions, hidden_modules=hidden_modules)
     )
 
 class ChangePasswordRequest(BaseModel):

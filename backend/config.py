@@ -164,6 +164,54 @@ DEFAULT_ROLES = {
     }
 }
 
+# Modules that can be hidden per-role from the Role Management screen. Hiding a module removes it
+# from the sidebar, blocks its pages on the frontend, AND strips the listed permissions so the
+# backend APIs reject access too (enforced via the existing require_permission checks).
+HIDEABLE_MODULES = [
+    {"key": "branches", "label": "Institute & Branches", "paths": ["/branches"],
+     "permissions": ["branches.view", "branches.manage", "entities.view", "entities.add", "entities.edit", "entities.delete"]},
+    {"key": "employees", "label": "Employees", "paths": ["/employees"],
+     "permissions": ["employees.view", "employees.add", "employees.edit", "employees.delete", "employees.view_salary", "employees.edit_salary"]},
+    {"key": "attendance", "label": "Attendance", "paths": ["/attendance"],
+     "permissions": ["attendance.view", "attendance.mark", "attendance.edit", "attendance.bulk_mark"]},
+    {"key": "leaves", "label": "Leaves", "paths": ["/leaves"],
+     "permissions": ["leaves.view", "leaves.apply", "leaves.approve_l1", "leaves.approve_l2", "leaves.approve_l3", "leaves.reject", "leaves.view_all"]},
+    {"key": "payroll", "label": "Payroll", "paths": ["/payroll"],
+     "permissions": ["payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all", "payroll.edit", "payroll.delete", "payroll.bulk"]},
+    {"key": "performance", "label": "Performance", "paths": ["/performance"],
+     "permissions": ["performance.view", "performance.add", "performance.edit", "performance.delete", "performance.review"]},
+    {"key": "documents", "label": "Documents", "paths": ["/documents"],
+     "permissions": ["documents.view", "documents.add", "documents.edit", "documents.delete", "documents.view_all"]},
+    {"key": "notices", "label": "Notices", "paths": ["/notices"],
+     "permissions": ["notices.view", "notices.add", "notices.edit", "notices.delete"]},
+    {"key": "lnd", "label": "Learning & Development", "paths": ["/learning-development"],
+     "permissions": ["lnd.view", "lnd.add", "lnd.edit", "lnd.delete", "lnd.enroll"]},
+    {"key": "reports", "label": "Reports & AI", "paths": ["/reports", "/ai-report"],
+     "permissions": ["reports.view", "reports.export", "reports.compliance", "ai_report.view"]},
+    {"key": "recruitment", "label": "Recruitment", "paths": ["/recruitment"],
+     "permissions": ["recruitment.view", "recruitment.add", "recruitment.edit", "recruitment.delete"]},
+    {"key": "salary_revisions", "label": "Salary Revisions", "paths": ["/salary-revisions"],
+     "permissions": ["salary_revision.view", "salary_revision.add", "salary_revision.approve"]},
+    {"key": "leave_policy", "label": "Leave Policy", "paths": ["/leave-policy"],
+     "permissions": ["leave_policy.view", "leave_policy.edit"]},
+    {"key": "users", "label": "User Management", "paths": ["/users"],
+     "permissions": ["users.view", "users.add", "users.edit", "users.delete", "users.approve", "roles.view", "roles.add", "roles.edit", "roles.delete", "roles.assign"]},
+]
+
+HIDEABLE_MODULE_KEYS = {m["key"] for m in HIDEABLE_MODULES}
+
+
+def permissions_for_hidden_modules(hidden_keys) -> set:
+    """All permissions belonging to the given hidden module keys (so they can be stripped)."""
+    wanted = set(hidden_keys or [])
+    out = set()
+    for m in HIDEABLE_MODULES:
+        if m["key"] in wanted:
+            out.update(m["permissions"])
+    return out
+
+
+
 DEFAULT_LEAVE_APPROVAL_HIERARCHY = {
     "L1": ["hod"],
     "L2": ["hr", "admin"],

@@ -58,6 +58,7 @@ class Role(BaseModel):
     description: Optional[str] = None
     entity_id: Optional[str] = None
     permissions: List[str] = []
+    hidden_modules: List[str] = []
     is_system_role: bool = False
     is_active: bool = True
     created_by: Optional[str] = None
@@ -69,11 +70,13 @@ class RoleCreate(BaseModel):
     description: Optional[str] = None
     entity_id: Optional[str] = None
     permissions: List[str] = []
+    hidden_modules: List[str] = []
 
 class RoleUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     permissions: Optional[List[str]] = None
+    hidden_modules: Optional[List[str]] = None
     is_active: Optional[bool] = None
 
 
@@ -129,6 +132,7 @@ class UserResponse(BaseModel):
     is_approved: bool
     approval_status: str
     permissions: List[str] = []
+    hidden_modules: List[str] = []
     must_change_password: bool = False
 
 class UserUpdate(BaseModel):
