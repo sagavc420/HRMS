@@ -1502,3 +1502,18 @@ Fixes:
   `GET /employees?month`, `status=inactive`, and `generate-bulk` all include the leaver, who generates a
   payroll record with prorated `payable_days=13` (half month). Frontend smoke: status-filter renders.
 - **NOTE** Fix is in PREVIEW. The reported failure is in PRODUCTION — user must redeploy for it to take effect.
+
+### Iteration 96 (Jun 2026) — Salary Statement download: master-data filters + multi-select
+- **Problem** The Download Salary Statement dialog hard-coded only Teaching/Non-Teaching/Contract, so real
+  master categories (e.g. "Degree-Teaching", "Degree-Non Teaching") never appeared, and single-select
+  dropdowns couldn't mix categories/departments. No appointment-type filter existed.
+- **Fix (frontend, Payroll.js)** Category, Department and new Appointment Type filters are now built LIVE
+  from the loaded master-data staff list (distinct values, includes child wings). All three are MULTI-SELECT
+  with a "Select All" row (new reusable `components/MultiSelect.jsx` on Popover+Checkbox). The employee list
+  re-filters across all three; the download sends the explicit checked `employee_ids` + `include_descendants`.
+- **Sequence** Output is always in master-data employee order — backend `_load_rows` sorts by `display_order`.
+- **Fix (backend, salary_reports.py)** `/salary-reports/salary-statement` gained an optional `title` param so
+  the sheet header reflects the chosen categories (e.g. "DEGREE-TEACHING, DEGREE-NON TEACHING SALARY STATEMENT").
+- **Testing** Dialog verified in preview (category dropdown lists all live master categories; appointment filter
+  present; Select All works). Download API returns a valid xlsx (HTTP 200) with the custom title header, filtered
+  by employee_ids and honouring descendants + display_order sequence.

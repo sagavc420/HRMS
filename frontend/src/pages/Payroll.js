@@ -32,6 +32,7 @@ import { API_BASE as API_URL } from '../lib/apiBase';
 import { safeJson } from '../lib/safeJson';
 import { PayrollReviewSheet } from '../components/PayrollReviewSheet';
 import { PayrollVisibility } from '../components/PayrollVisibility';
+import { MultiSelect } from '../components/MultiSelect';
 import { fullName } from '../lib/fullName';
 const formatCurrency = (amount) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount || 0);
@@ -62,8 +63,9 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [bulkCategory, setBulkCategory] = useState('all');
   const [bulkChecked, setBulkChecked] = useState({});
   const [stmtOpen, setStmtOpen] = useState(false);
-  const [stmtCategory, setStmtCategory] = useState('all');
-  const [stmtDept, setStmtDept] = useState('all');
+  const [stmtCategories, setStmtCategories] = useState([]);
+  const [stmtDepts, setStmtDepts] = useState([]);
+  const [stmtApptTypes, setStmtApptTypes] = useState([]);
   const [stmtChecked, setStmtChecked] = useState({});
   const [applyOpen, setApplyOpen] = useState(false);
   const [applyChecked, setApplyChecked] = useState({});
@@ -72,18 +74,33 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [viewMode, setViewMode] = useState('sheet');
   const [sheetLocked, setSheetLocked] = useState(false);
 
+  // Filter option lists sourced live from the master-data staff list (includes child wings).
   const filterByCategory = useCallback((cat) => employees.filter(e =>
     cat === 'all' || (e.category || '').trim().toLowerCase() === cat.toLowerCase()
   ), [employees]);
 
-  // Departments present in the loaded staff list (for the statement download filter)
+  const categoryOptions = useMemo(() => Array.from(
+    new Set(employees.map(e => (e.category || '').trim()).filter(Boolean))
+  ).sort(), [employees]);
   const departmentOptions = useMemo(() => Array.from(
     new Set(employees.map(e => (e.department || '').trim()).filter(Boolean))
   ).sort(), [employees]);
+  const appointmentTypeOptions = useMemo(() => Array.from(
+    new Set(employees.map(e => (e.appointment_type || '').trim()).filter(Boolean))
+  ).sort(), [employees]);
 
-  const filterStatementList = useCallback((cat, dept) => filterByCategory(cat).filter(e =>
-    dept === 'all' || (e.department || '').trim().toLowerCase() === dept.toLowerCase()
-  ), [filterByCategory]);
+  // Multi-filter: an empty selection array means "none"; callers default to the full list.
+  // Order is preserved from `employees` (already sorted by master-data display_order).
+  const filterStatementList = useCallback((cats, depts, appts) => {
+    const catSet = new Set((cats || []).map(c => c.toLowerCase()));
+    const deptSet = new Set((depts || []).map(d => d.toLowerCase()));
+    const apptSet = new Set((appts || []).map(a => a.toLowerCase()));
+    return employees.filter(e =>
+      catSet.has((e.category || '').trim().toLowerCase()) &&
+      deptSet.has((e.department || '').trim().toLowerCase()) &&
+      apptSet.has((e.appointment_type || '').trim().toLowerCase())
+    );
+  }, [employees]);
 
   // Default: select all matching employees whenever the dialogs open or category changes
   useEffect(() => {
@@ -95,11 +112,28 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   }, [isBulkDialogOpen, bulkCategory, filterByCategory]);
   useEffect(() => {
     if (stmtOpen) {
+      const cats = categoryOptions;
+      const depts = departmentOptions;
+      const appts = appointmentTypeOptions;
+      setStmtCategories(cats);
+      setStmtDepts(depts);
+      setStmtApptTypes(appts);
       const m = {};
-      filterStatementList(stmtCategory, stmtDept).forEach(e => { m[e.employee_id] = true; });
+      filterStatementList(cats, depts, appts).forEach(e => { m[e.employee_id] = true; });
       setStmtChecked(m);
     }
-  }, [stmtOpen, stmtCategory, stmtDept, filterStatementList]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stmtOpen]);
+
+  // Re-apply the "select all matching" default whenever the filters change inside the dialog.
+  useEffect(() => {
+    if (stmtOpen) {
+      const m = {};
+      filterStatementList(stmtCategories, stmtDepts, stmtApptTypes).forEach(e => { m[e.employee_id] = true; });
+      setStmtChecked(m);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stmtCategories, stmtDepts, stmtApptTypes]);
   useEffect(() => {
     if (applyOpen) {
       const m = {};
@@ -288,7 +322,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     } catch { toast.error('Export failed'); }
   };
 
-  const handleSalaryStatementDownload = async (category, employeeIds, dept) => {
+  const handleSalaryStatementDownload = async (employeeIds, title) => {
     if (!selectedEntity?.entity_id) {
       toast.error('Please pick a specific institute (not the trust root) before downloading the statement.');
       return;
@@ -298,9 +332,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       return;
     }
     try {
-      const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter });
-      if (category) params.append('category', category);
-      if (dept && dept !== 'all') params.append('departments', dept);
+      const params = new URLSearchParams({
+        entity_id: selectedEntity.entity_id, month: monthFilter, include_descendants: 'true',
+      });
+      if (title) params.append('title', title);
       if (employeeIds && employeeIds.length > 0) params.append('employee_ids', employeeIds.join(','));
       const res = await fetch(`${API_URL}/api/salary-reports/salary-statement?${params}`, { headers: getHeaders(), credentials: 'include' });
       if (!res.ok) {
@@ -311,11 +346,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const catLabel = (category || 'ALL').replace(/\s+/g, '_');
-      const deptLabel = dept && dept !== 'all' ? `_${dept.replace(/\s+/g, '_')}` : '';
-      a.download = `salary_statement_${catLabel}${deptLabel}_${monthFilter}.xlsx`;
+      const label = (title || 'ALL').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+      a.download = `salary_statement_${label}_${monthFilter}.xlsx`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
-      toast.success(`Downloaded ${category || 'full'} salary statement`);
+      toast.success('Salary statement downloaded');
     } catch (e) {
       toast.error(e.message || 'Failed to download statement');
     }
@@ -964,33 +998,47 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
 
       {/* Salary Statement Download Dialog — category + employee selection */}
       <Dialog open={stmtOpen} onOpenChange={setStmtOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>Download Salary Statement — {formatMonth(monthFilter)}</DialogTitle></DialogHeader>
           <div className="space-y-4 mt-3">
-            <div className="space-y-1.5">
-              <Label>Staff Category</Label>
-              <Select value={stmtCategory} onValueChange={setStmtCategory}>
-                <SelectTrigger data-testid="stmt-category-select"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Staff</SelectItem>
-                  <SelectItem value="Teaching">Teaching</SelectItem>
-                  <SelectItem value="Non-Teaching">Non-Teaching</SelectItem>
-                  <SelectItem value="Contract">Contract</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Department</Label>
-              <Select value={stmtDept} onValueChange={setStmtDept}>
-                <SelectTrigger data-testid="stmt-department-select"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Departments</SelectItem>
-                  {departmentOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
-                </SelectContent>
-              </Select>
+            <p className="text-xs text-slate-500 -mt-1">Filters are drawn live from master data. Pick one or many in each — the sheet is built in the exact employee sequence set in master data.</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label>Staff Category</Label>
+                <MultiSelect
+                  options={categoryOptions}
+                  selected={stmtCategories}
+                  onChange={setStmtCategories}
+                  allLabel="All Categories"
+                  emptyText="No categories"
+                  testId="stmt-category-select"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Department</Label>
+                <MultiSelect
+                  options={departmentOptions}
+                  selected={stmtDepts}
+                  onChange={setStmtDepts}
+                  allLabel="All Departments"
+                  emptyText="No departments"
+                  testId="stmt-department-select"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Appointment Type</Label>
+                <MultiSelect
+                  options={appointmentTypeOptions}
+                  selected={stmtApptTypes}
+                  onChange={setStmtApptTypes}
+                  allLabel="All Types"
+                  emptyText="No types"
+                  testId="stmt-appointment-select"
+                />
+              </div>
             </div>
             {(() => {
-              const list = filterStatementList(stmtCategory, stmtDept);
+              const list = filterStatementList(stmtCategories, stmtDepts, stmtApptTypes);
               const selCount = list.filter(e => stmtChecked[e.employee_id]).length;
               const allSel = list.length > 0 && selCount === list.length;
               return (
@@ -1015,7 +1063,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                         <span className="text-xs text-slate-400">{emp.department || '—'} · {emp.category || '—'}</span>
                       </label>
                     ))}
-                    {list.length === 0 && <p className="text-xs text-slate-500 text-center py-2">No employees in this category</p>}
+                    {list.length === 0 && <p className="text-xs text-slate-500 text-center py-2">No employees match these filters</p>}
                   </div>
                 </div>
               );
@@ -1024,13 +1072,14 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               <Button variant="outline" onClick={() => setStmtOpen(false)}>Cancel</Button>
               <Button className="btn-primary" data-testid="stmt-download-btn"
                 onClick={async () => {
-                  const list = filterStatementList(stmtCategory, stmtDept);
+                  const list = filterStatementList(stmtCategories, stmtDepts, stmtApptTypes);
                   const ids = list.filter(e => stmtChecked[e.employee_id]).map(e => e.employee_id);
                   if (ids.length === 0) { toast.error('Select at least one employee'); return; }
-                  await handleSalaryStatementDownload(
-                    stmtCategory === 'all' ? null : stmtCategory,
-                    ids.length === list.length ? null : ids,
-                    stmtDept);
+                  const allCats = stmtCategories.length === categoryOptions.length;
+                  const title = (allCats || stmtCategories.length === 0)
+                    ? 'ALL STAFF'
+                    : stmtCategories.join(', ').toUpperCase();
+                  await handleSalaryStatementDownload(ids, title);
                   setStmtOpen(false);
                 }}>
                 <Download className="w-4 h-4 mr-1.5" />Download

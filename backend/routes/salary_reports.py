@@ -200,6 +200,7 @@ async def detailed_salary_statement(entity_id: str, month: str,
                                     category: Optional[str] = None,
                                     departments: Optional[str] = None,
                                     employee_ids: Optional[str] = None,
+                                    title: Optional[str] = None,
                                     include_descendants: bool = False,
                                     current_user: dict = Depends(get_current_user)):
     _require_role(current_user)
@@ -210,23 +211,29 @@ async def detailed_salary_statement(entity_id: str, month: str,
         raise HTTPException(status_code=404, detail=f"No generated payroll found for {month} with the chosen filters.")
 
     entity = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0}) or {}
-    cat_label = (category + " STAFF").upper() if category and category.lower() != "all" else "STAFF"
-    title = f"{cat_label} SALARY STATEMENT - {S.month_label(month)}"
+    if title and title.strip():
+        header_label = title.strip().upper()
+    elif category and category.lower() != "all":
+        header_label = (category + " STAFF").upper()
+    else:
+        header_label = "STAFF"
+    report_title = f"{header_label} SALARY STATEMENT - {S.month_label(month)}"
 
     wb = Workbook()
     ws = wb.active
-    ws.title = _safe_sheet((category or "Salary") + " Statement", set())
+    sheet_hint = (title or category or "Salary")
+    ws.title = _safe_sheet(sheet_hint + " Statement", set())
     S.build_detailed_statement(
         ws,
         institute_name=entity.get("name") or "Sanjay Ghodawat Institute",
-        title=title,
+        title=report_title,
         monthly_days=_monthly_days(items),
         rows=[_statement_row(it["emp"], it["p"]) for it in items],
         rows_per_page=12,
     )
     await log_audit(current_user, "download", "salary_statement", None,
-                    f"Detailed salary statement {entity_id}/{month}/{category or 'ALL'} — {len(items)} staff")
-    safe_cat = (category or "ALL").replace(" ", "_")
+                    f"Detailed salary statement {entity_id}/{month}/{title or category or 'ALL'} — {len(items)} staff")
+    safe_cat = (title or category or "ALL").replace(" ", "_")
     return _stream(wb, f"salary_statement_{safe_cat}_{month}.xlsx")
 
 
