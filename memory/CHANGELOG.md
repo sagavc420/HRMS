@@ -1517,3 +1517,24 @@ Fixes:
 - **Testing** Dialog verified in preview (category dropdown lists all live master categories; appointment filter
   present; Select All works). Download API returns a valid xlsx (HTTP 200) with the custom title header, filtered
   by employee_ids and honouring descendants + display_order sequence.
+
+### Iteration 97 (Jun 2026) — Editable built-in roles + per-role module hiding (RBAC)
+- **Request** See/set/reset permissions for roles (Principal, HR, Finance Head, …) and hide specific
+  modules per role; hidden modules must be removed from the menu AND block direct-URL access.
+- **Backend** New `HIDEABLE_MODULES` (14 modules) + `permissions_for_hidden_modules()` in config.py.
+  `auth.get_user_permissions()` now (a) applies admin overrides to built-in role permissions and
+  (b) STRIPS the permissions of any hidden module — so the existing `require_permission` checks reject
+  those APIs (403). `get_current_user` injects `user['hidden_modules']`. Overrides persist in a new
+  `role_overrides` collection keyed by role_code; config defaults stay intact for reset.
+  New endpoints: `GET /api/role-modules`, `PUT /api/roles/builtin/{code}` (edit perms + hidden_modules),
+  `POST /api/roles/builtin/{code}/reset`. `/api/roles` now returns hidden_modules + default_permissions
+  + is_customized for system roles. super_admin role cannot be restricted.
+- **Frontend** Role Management (/roles): built-in roles are now editable (Edit button on every system
+  role except super_admin). Edit dialog has a 'Modules this role can see' on/off panel + permission
+  checklist + 'Reset to Default'. Layout sidebar filters out hidden modules (PATH_TO_HIDEABLE_KEY) and a
+  route guard redirects to /dashboard with a toast on direct URL access to a hidden module.
+- **Testing** testing_agent iter_95: 6/6 backend pytest + full e2e (hide Payroll for HOD → sidebar hides
+  it, /payroll redirects, GET /api/payroll 403, Reset restores everything). 100% pass; HOD role reset so
+  the live account is unaffected. Persistent tests: /app/backend/tests/test_role_module_hide.py.
+- **How to use** Admin Panel/Role Management → Edit a role → toggle modules + permissions → Save; or Reset
+  to Default. Built-in role permission edits are stored as overrides (never destroy the shipped defaults).

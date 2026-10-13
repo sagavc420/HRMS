@@ -1,0 +1,46 @@
+{
+  "summary": "Full E2E testing of per-role module hiding (RBAC) feature. 6/6 backend pytest cases pass and the full super-admin → hide payroll for HOD → login as HOD → sidebar+URL+API enforcement → reset flow all works correctly through the UI. HOD built-in role was reset to defaults at the end of the run.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_role_module_hide.py",
+    "/app/test_reports/pytest/role_module_hide.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "RoleManagement.js is large (>700 lines likely); consider splitting the edit-role dialog + hideable module panel into a dedicated component for maintainability.",
+    "All required data-testid attributes are present on toggles, checkboxes, save/reset buttons and badges — good."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_role_module_hide.py"
+  ],
+  "success_rate": {
+    "backend": "100%",
+    "frontend": "100%"
+  },
+  "test_credentials": "Super Admin: sagar.chavan@sginstitute.in/admin123; HOD: hod.cs@sginstitute.in/hod123 (both confirmed working).",
+  "seed_data_creation": "None. Only transient role_overrides entry which was reset at end.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend tests at /app/backend/tests/test_role_module_hide.py cover: role-modules list (14), /api/roles system_role fields (hidden_modules, default_permissions, is_customized), super_admin PUT 400 protection, hide payroll for HOD + verify perm stripping + /api/payroll 403, non-hidden /api/leaves still works, reset endpoint restores defaults, invalid module key rejected. All green. Fixture auto-resets HOD role on teardown so the live hod.cs account is safe. Verified final state via API: hod.hidden_modules=[], is_customized=False.",
+  "e2e_frontend_verifications_done": [
+    "/roles shows Edit buttons on all system roles EXCEPT super_admin (confirmed absent)",
+    "Edit HOD dialog titled 'Edit Built-in Role — Head of Department' with Name/Code/Description disabled",
+    "'Modules this role can see' panel renders with Visible/Hidden state (14 modules)",
+    "data-testid module-toggle-payroll and module-checkbox-payroll both present and functional",
+    "Toggling payroll off + Save Changes persists; reopening dialog shows Payroll unchecked",
+    "'1 module hidden' badge appears via data-testid role-hidden-count-hod",
+    "Logging in as hod.cs: sidebar does NOT include Payroll (confirmed via DOM text snapshot)",
+    "Direct nav to /payroll as HOD redirects to /dashboard",
+    "/leaves still loads for HOD (non-hidden module unaffected)",
+    "Reset to Default (with confirm dialog accepted) clears the hidden-count badge and shows 'Head of Department reset to defaults' toast",
+    "Post-reset backend API confirms hidden_modules=[] and is_customized=False"
+  ]
+}

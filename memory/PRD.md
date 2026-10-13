@@ -132,3 +132,21 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   exited/deactivated staff. The `?month=` payroll view uses the same normalised leaver logic.
 - Frontend: Employees page has a Status filter (`data-testid="status-filter"`: active / inactive / all).
   Deactivate + Permanent Delete (super_admin only) both already confirm before acting.
+
+
+## RBAC: editable built-in roles + per-role module hiding (authoritative, Iter 97)
+- Permission resolution (`auth.get_user_permissions`): super_admin = ALL. Otherwise = custom-role-doc
+  perms + (built-in role: admin override perms if set, else config DEFAULT_ROLES) + user custom_permissions
+  − user revoked_permissions − `permissions_for_hidden_modules(hidden)`. The last subtraction is how
+  per-role module hiding is ENFORCED at the API layer (the module's perms disappear so require_permission 403s).
+- `role_overrides` collection (keyed by `role_code`) stores built-in-role edits: `{permissions?, hidden_modules}`.
+  Absent/null permissions ⇒ use config defaults. Reset = delete the override. Config DEFAULT_ROLES is never mutated.
+- Custom roles carry their own `hidden_modules` on the role doc.
+- `config.HIDEABLE_MODULES` (14 entries: key/label/paths/permissions) is the single source of truth; frontend
+  mirrors keys in `Layout.js PATH_TO_HIDEABLE_KEY`. super_admin can never be restricted.
+- Endpoints: `GET /api/role-modules`, `PUT /api/roles/builtin/{code}`, `POST /api/roles/builtin/{code}/reset`;
+  `/api/roles` returns hidden_modules+default_permissions+is_customized for system roles.
+- Frontend enforcement: sidebar drops hidden items; a route guard in Layout redirects to /dashboard with a
+  toast when a user opens a hidden module's URL. `user.hidden_modules` comes from login + /auth/me.
+- UI: Role Management (/roles, super_admin) → every system role (except super_admin) is editable via a dialog
+  with a module on/off panel + permission checklist + Reset to Default.
