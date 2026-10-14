@@ -102,7 +102,7 @@ async def _leave_map(emp_id: str, month_start: str, month_end: str) -> dict:
         "employee_id": emp_id, "status": "approved",
         "start_date": {"$lte": month_end}, "end_date": {"$gte": month_start},
     }, {"_id": 0, "leave_type": 1, "start_date": 1, "end_date": 1, "days": 1, "half_day": 1,
-        "paid_days": 1, "unpaid_days": 1, "lwp": 1, "manual_day_action": 1}).to_list(300)
+        "paid_days": 1, "unpaid_days": 1, "lwp": 1, "partial_approval": 1, "manual_day_action": 1}).to_list(300)
 
     out: dict = {}
     for lv in leaves:

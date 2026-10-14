@@ -1355,6 +1355,12 @@ async def update_leave_policy(
     if "disabled_categories" in body:
         updates["disabled_categories"] = body["disabled_categories"]
 
+    # Leave types hidden from the EMPLOYEE's own Apply-Leave screen (HR can still apply them).
+    hidden_types = None
+    if "employee_hidden_types" in body and isinstance(body["employee_hidden_types"], list):
+        hidden_types = [str(t) for t in body["employee_hidden_types"]]
+        updates["employee_hidden_types"] = hidden_types
+
     # Full quota replace (simple policy table: applicable on/off + allotted days)
     if "leave_quotas_replace" in body and isinstance(body["leave_quotas_replace"], dict):
         updates["leave_quotas"] = {k: float(v) for k, v in body["leave_quotas_replace"].items()}
@@ -1398,6 +1404,17 @@ async def update_leave_policy(
                 {"employee_id": {"$in": [e["employee_id"] for e in emps]},
                  "leave_type": {"$nin": list(quotas.keys())}},
                 {"$set": {"total": 0, "balance": 0, "is_applicable": False}})
+        # Apply per-type EMPLOYEE visibility to every balance row on this policy. Default
+        # (field absent) = visible; only types toggled off are marked hidden.
+        hidden_set = hidden_types if hidden_types is not None else (updated or {}).get("employee_hidden_types", [])
+        emp_ids = [e["employee_id"] for e in emps]
+        if emp_ids:
+            await db.leave_balances.update_many(
+                {"employee_id": {"$in": emp_ids}, "leave_type": {"$in": list(hidden_set)}},
+                {"$set": {"employee_visible": False}})
+            await db.leave_balances.update_many(
+                {"employee_id": {"$in": emp_ids}, "leave_type": {"$nin": list(hidden_set)}},
+                {"$set": {"employee_visible": True}})
         await db.leave_policy_logs.insert_one({
             "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
             "action": "policy_updated_propagated", "policy_id": policy_id,

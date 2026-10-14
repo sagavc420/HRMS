@@ -50,25 +50,31 @@ export const PolicyQuotaTable = () => {
   useEffect(() => {
     if (!selected) return;
     const q = selected.leave_quotas || {};
+    const hidden = new Set(selected.employee_hidden_types || []);
     const all = [...new Set([...(types || []), ...Object.keys(q)])];
     const next = {};
     all.forEach(t => {
       const v = q[t];
-      next[t] = { on: v !== undefined && Number(v) > 0, days: v !== undefined ? String(v) : '0' };
+      next[t] = {
+        days: v !== undefined ? String(v) : '0',
+        visible: !hidden.has(t),
+      };
     });
     setRows(next);
   }, [selected, types]);
 
   const save = async () => {
     const quotas = {};
+    const hidden = [];
     Object.entries(rows).forEach(([t, r]) => {
-      if (r.on) quotas[t] = parseFloat(r.days || 0) || 0;
+      quotas[t] = parseFloat(r.days || 0) || 0;
+      if (!r.visible) hidden.push(t);
     });
     setSaving(true);
     try {
       const res = await fetch(`${API_URL}/api/leave-policies/${policyId}`, {
         method: 'PUT', headers: headers(), credentials: 'include',
-        body: JSON.stringify({ leave_quotas_replace: quotas, propagate: true }),
+        body: JSON.stringify({ leave_quotas_replace: quotas, employee_hidden_types: hidden, propagate: true }),
       });
       const d = await safeJson(res);
       if (!res.ok) throw new Error(d.detail || 'Could not save the policy');
@@ -86,8 +92,9 @@ export const PolicyQuotaTable = () => {
         <CardHeader>
           <CardTitle className="text-base">Leave Allotment Table</CardTitle>
           <CardDescription>
-            Turn a leave type on or off and set the allotted days. Saving updates every staff member
-            on this policy straight away — used days are kept and balances are recalculated.
+            Set the allotted days for every leave type, and use "Show to Employees" to control which
+            types appear on the employee's own Apply-Leave screen (HR can still apply hidden types on
+            their behalf). Saving updates every staff member on this policy — used days are kept.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -125,7 +132,7 @@ export const PolicyQuotaTable = () => {
             <TableHeader>
               <TableRow>
                 <TableHead>Leave Type</TableHead>
-                <TableHead className="text-center w-32">Applicable</TableHead>
+                <TableHead className="text-center w-40">Show to Employees</TableHead>
                 <TableHead className="text-center w-40">Allotted Days / Year</TableHead>
               </TableRow>
             </TableHeader>
@@ -134,13 +141,18 @@ export const PolicyQuotaTable = () => {
                 <TableRow key={t} data-testid={`quota-row-${t.replace(/\s+/g, '-')}`}>
                   <TableCell className="text-sm font-medium">{t}</TableCell>
                   <TableCell className="text-center">
-                    <Switch checked={rows[t].on}
-                      onCheckedChange={(v) => setRows(r => ({ ...r, [t]: { ...r[t], on: v } }))}
-                      data-testid={`quota-switch-${t.replace(/\s+/g, '-')}`} />
+                    <div className="flex items-center justify-center gap-2">
+                      <Switch checked={rows[t].visible}
+                        onCheckedChange={(v) => setRows(r => ({ ...r, [t]: { ...r[t], visible: v } }))}
+                        data-testid={`quota-visible-${t.replace(/\s+/g, '-')}`} />
+                      <span className={`text-xs ${rows[t].visible ? 'text-emerald-600' : 'text-slate-400'}`}>
+                        {rows[t].visible ? 'Visible' : 'Hidden'}
+                      </span>
+                    </div>
                   </TableCell>
                   <TableCell className="text-center">
                     <Input type="number" step="0.5" min="0" className="h-8 w-24 mx-auto text-center"
-                      value={rows[t].days} disabled={!rows[t].on}
+                      value={rows[t].days}
                       onChange={(e) => setRows(r => ({ ...r, [t]: { ...r[t], days: e.target.value } }))}
                       data-testid={`quota-days-${t.replace(/\s+/g, '-')}`} />
                   </TableCell>

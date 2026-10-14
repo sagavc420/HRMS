@@ -46,7 +46,24 @@ def paid_quota(lv: dict, total_days: float) -> float:
     leave is Without Pay (HR ticked `lwp`, or the leave type itself is an unpaid type).
     Comp-off / medical / duty / academic etc. are paid in full even when an internal
     `paid_days` value was left at 0 by another subsystem (e.g. the comp-off credit ledger).
+
+    EXCEPTION (rule #3) — a PARTIAL approval: when HR explicitly split the leave into paid +
+    without-pay days (`partial_approval` flag set with an explicit `paid_days`), only those
+    paid days count; the rest is without pay and must reduce payable days / show as LWP.
     """
     if is_unpaid_leave(lv):
         return 0.0
+    try:
+        unpaid = float(lv.get("unpaid_days") or 0)
+    except (TypeError, ValueError):
+        unpaid = 0.0
+    # A partial approval is signalled by the flag OR by a recorded unpaid portion.
+    if bool(lv.get("partial_approval")) or unpaid > 0:
+        pd = lv.get("paid_days")
+        if pd is not None:
+            try:
+                return max(0.0, min(float(pd), total_days))
+            except (TypeError, ValueError):
+                pass
+        return max(0.0, round(total_days - unpaid, 2))
     return total_days

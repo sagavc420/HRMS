@@ -231,9 +231,13 @@ async def get_my_leave_balance(current_user: dict = Depends(get_current_user)):
     except Exception as e:
         logger.error(f"comp-off sync failed for {emp['employee_id']}: {e}")
     # Only types with a real assigned quota or actual usage — hides un-assigned/zero rows.
+    # Also honour per-type employee visibility set in Leave Policy (HR can hide a type from the
+    # employee's own Apply-Leave screen without removing its balance).
     # Normalize used/balance so clients never compute NaN (older docs lacked 'used').
     out = []
     for b in balances:
+        if b.get("employee_visible") is False:
+            continue
         if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0:
             b["total"] = float(b.get("total") or 0)
             b["used"] = float(b.get("used") or 0)
