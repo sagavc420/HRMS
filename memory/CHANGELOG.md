@@ -1538,3 +1538,23 @@ Fixes:
   the live account is unaffected. Persistent tests: /app/backend/tests/test_role_module_hide.py.
 - **How to use** Admin Panel/Role Management → Edit a role → toggle modules + permissions → Save; or Reset
   to Default. Built-in role permission edits are stored as overrides (never destroy the shipped defaults).
+
+### Iteration 98 (Jun 2026) — Partial-approval LWP fix + per-type employee visibility in Leave Policy
+- **Bug (A/B)** When HR approved a leave PARTIALLY (pay some days, mark the rest Without Pay), the unpaid
+  portion never reached Monthly Approval / payroll: `helpers/leave_pay.paid_quota()` treated every non-LWP
+  leave as FULLY paid, ignoring the `paid_days` split its own docstring promised (rule #3). So "0.5 to LWP"
+  was lost and payable days were overstated.
+  - Fix: `paid_quota` now short-circuits on `partial_approval` OR `unpaid_days > 0` and returns the explicit
+    `paid_days` (clamped). `_leave_map` projection now includes `partial_approval`. The paid portion is still
+    deducted from the leave balance (approval endpoint), the unpaid portion now counts as LWP and reduces
+    `payable_days = served − lwp − absent − late` in the Monthly Approval snapshot (the single source payroll reads).
+- **Feature (C)** Leave Policy → **Leave Allotment** tab: each leave type now has a **"Show to Employees"**
+  on/off toggle beside its always-editable allotted-days input. Turning it OFF hides that type from the
+  EMPLOYEE's own Apply-Leave screen only — HR can still apply it on their behalf.
+  - Backend: policy stores `employee_hidden_types`; `update_leave_policy` propagate stamps `employee_visible`
+    on each staff `leave_balances` row; `GET /api/me/leave-balance` skips rows with `employee_visible==False`;
+    `GET /api/leaves/balance/{emp}` (HR view) still returns all types.
+- **Testing** testing_agent iter_96: 6/6 backend pass (partial 1-day CL → balance −0.5, snapshot 0.5 paid +
+  0.5 LWP, payable −0.5; half-day full LWP → no balance change, 0.5 LWP; full approval unaffected; visibility
+  hide/show round-trip employee vs HR). UI verified: Leave Allotment shows Show-to-Employees toggles + days.
+  Persistent tests: /app/backend/tests/test_iter96_partial_approval_and_visibility.py.

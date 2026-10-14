@@ -1,0 +1,36 @@
+{
+  "summary": "Verified partial-leave-approval fix (A/B) and employee-visibility toggle (C). 6/6 backend tests PASS. UI smoke on /leave-policy → Leave Allotment tab shows all 11 leave types with Show-to-Employees toggles (data-testid=quota-visible-*), Allotted Days inputs (quota-days-*), and policy-save-btn. apply-leave-btn and approve-mode-partial selectors exist in /leaves source.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter96_partial_approval_and_visibility.py",
+    "/app/test_reports/pytest/iter96.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "helpers/leave_pay.paid_quota correctly branches on partial_approval OR unpaid_days>0 — clamps paid_days to [0,total_days]. Unit coverage good.",
+    "routes/leaves.process_leave_action: deducts only paid_days from balance; sets paid_days/unpaid_days/partial_approval flags; LWP path does not touch balance. Verified end-to-end.",
+    "routes/monthly_approval._leave_map: splits each date into paid vs lwp using paid_quota; _build_snapshot payable_days = served − lwp − absent − late_deduction. Snapshot numbers verified for all three leave shapes.",
+    "routes/auth.get_my_leave_balance filters rows where employee_visible==False; /leaves/balance/{emp_id} does NOT filter (HR view). Verified via DB flip + REST round-trip.",
+    "routes/leaves.update_leave_policy persists employee_hidden_types and propagates employee_visible flag onto leave_balances rows (set True for not-hidden, False for hidden). Verified.",
+    "Minor: routes/leaves.py is 2547 lines — above the 700-line guideline; consider splitting into submodules (policy, balances, approvals).",
+    "Minor: `_normalize_balance` returns raw stored balance (which may be stale after approval if the write set `balance=max(total-used,0)`). Tests must assert against `used`, not balance, for employees whose used > total."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter96_partial_approval_and_visibility.py"
+  ],
+  "success_rate": {"backend": "100% (6/6)", "frontend": "smoke-only — selectors present, UI renders correctly"},
+  "test_credentials": "super_admin: sagar.chavan@sginstitute.in/admin123; employee: test_emp_bd_8d06f5@example.com/empNew78! (EMPE294D70E on entity_a1b1dc51)",
+  "seed_data_creation": "Three leave_requests created & removed within test_zz cleanup; one temporary leave_policy (TEST_Iter96_Visibility_*) created & deleted in test_policy_update_persists_hidden_types. Live data (balances, real policies) left exactly as found — employee_visible restored to original on tested row.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend test file test_iter96_partial_approval_and_visibility.py uses randomised future dates (uuid-jittered) to avoid duplicate-overlap collisions between runs. test_hide_and_show_leave_type flips employee_visible directly on the leave_balances row of EMPE294D70E because that employee currently has no leave_policy_id. For true policy-propagation UI testing, bind an employee to a dedicated policy first.",
+  "rca of the issue": "Prior bug: approvals ignored paid_days split — whole leave was treated as fully paid (deducting full balance and showing 0 LWP). Fix 1: leaves.process_leave_action now computes paid_days=min(action.paid_days,total_days) and unpaid_days=total−paid, sets partial_approval=true, and deducts only paid_days. Fix 2: helpers.leave_pay.paid_quota short-circuits on partial_approval/unpaid_days>0 and returns the explicit paid_days so monthly_approval._leave_map splits paid vs lwp correctly. Verified: 1-day CL approved with paid_days=0.5 → balance.used +=0.5, paid_days=0.5, unpaid_days=0.5, partial_approval=true; snapshot shows approved_leave_days≥0.5 AND lwp_days≥0.5 AND payable_days = served−lwp−absent−late."
+}

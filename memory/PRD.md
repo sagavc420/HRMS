@@ -150,3 +150,22 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   toast when a user opens a hidden module's URL. `user.hidden_modules` comes from login + /auth/me.
 - UI: Role Management (/roles, super_admin) → every system role (except super_admin) is editable via a dialog
   with a module on/off panel + permission checklist + Reset to Default.
+
+
+## Partial leave approval = paid + LWP split (authoritative, Iter 98)
+- A PARTIAL approval splits a leave into paid days (deducted from the leave balance) + without-pay days
+  (LWP → reduce payable days). The record carries `paid_days`, `unpaid_days`, `partial_approval:true`.
+- `helpers/leave_pay.paid_quota(lv, total_days)`: returns 0 for a whole-leave LWP/unpaid type; returns the
+  explicit `paid_days` when `partial_approval` OR `unpaid_days>0` (clamped to total); else full days. NEVER
+  revert this to "always full" — that is the exact bug that dropped the LWP portion from payroll.
+- Only top-approver roles are principal/dean/director (`TOP_APPROVER_ROLES`); they CANNOT do partial
+  approvals (paid_days forced to full). HR / admin / super_admin perform the partial split.
+- `routes/monthly_approval._leave_map` must keep `partial_approval` in its projection; payable_days =
+  served − lwp − absent − late_deduction.
+
+## Per-type employee visibility in Leave Policy (authoritative, Iter 98)
+- Leave Policy → Leave Allotment tab (`components/PolicyQuotaTable.js`): per type = allotted days +
+  "Show to Employees" toggle. Saving sends `{leave_quotas_replace, employee_hidden_types, propagate:true}`.
+- Policy stores `employee_hidden_types`. `update_leave_policy` propagate stamps `employee_visible` on every
+  staff `leave_balances` row (True unless hidden). `GET /api/me/leave-balance` hides rows where
+  `employee_visible==False`; `GET /api/leaves/balance/{emp}` (HR) returns ALL types so HR can still apply them.
