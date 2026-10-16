@@ -222,15 +222,16 @@ async def create_employee(emp_data: EmployeeCreate, current_user: dict = Depends
             )
             auto_user_created = True
 
-    # Initialize leave balances
+    # Initialize leave balances — new staff start at ZERO for every leave type.
+    # HR assigns the actual allotment later in Leave Policy > All Balances.
     leave_balances = []
     for leave_type in LEAVE_TYPES:
         balance = {
             "employee_id": emp.employee_id,
             "leave_type": leave_type,
-            "total": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10,
+            "total": 0,
             "used": 0,
-            "balance": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10
+            "balance": 0
         }
         leave_balances.append(balance)
     await db.leave_balances.insert_many(leave_balances)
@@ -1508,15 +1509,15 @@ async def bulk_upload_employees(
                 emp_dict["updated_at"] = emp_dict["updated_at"].isoformat()
                 await db.employees.insert_one(emp_dict)
                 
-                # Initialize leave balances
+                # Initialize leave balances — new staff start at ZERO (HR assigns later)
                 leave_balances = []
                 for leave_type in LEAVE_TYPES:
                     balance = {
                         "employee_id": emp.employee_id,
                         "leave_type": leave_type,
-                        "total": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10,
+                        "total": 0,
                         "used": 0,
-                        "balance": 12 if leave_type in ["Casual Leave", "Earned Leave"] else 10
+                        "balance": 0
                     }
                     leave_balances.append(balance)
                 await db.leave_balances.insert_many(leave_balances)

@@ -1008,6 +1008,10 @@ async def monthly_attendance_report(
     leaves = await db.leave_requests.find(
         {"employee_id": employee_id, "status": "approved",
          "start_date": {"$lte": m_end}, "end_date": {"$gte": m_start}}, {"_id": 0}).to_list(100)
+    # Per-day paid-leave vs LWP split (same engine the Monthly Approval + payroll use), so a
+    # partial approval's "without pay" portion shows here in the daily attendance log too.
+    from routes.monthly_approval import _leave_map
+    lmap = await _leave_map(employee_id, m_start, m_end)
     # Single source of truth: HR's Monthly Approval holiday calendar + weekly-off policy
     cal = await month_calendar(emp.get("entity_id"), month)
     holiday_dates, week_off_dates, holiday_labels = cal["holiday_dates"], cal["week_off_dates"], cal["labels"]
@@ -1024,7 +1028,11 @@ async def monthly_attendance_report(
         return None
 
     rows, summary = [], {"present": 0, "late": 0, "early_out": 0, "missed_out": 0,
-                         "on_leave": 0, "absent": 0, "week_off": 0, "holiday": 0, "half_day": 0}
+                         "on_leave": 0, "absent": 0, "week_off": 0, "holiday": 0, "half_day": 0, "lwp": 0}
+    def _lwp_note(d):
+        """Returns (paid, lwp) fractions for the day from the shared leave map."""
+        cell = lmap.get(d) or {}
+        return float(cell.get("paid") or 0), float(cell.get("lwp") or 0)
     for day in range(1, last_day + 1):
         d = f"{month}-{day:02d}"
         weekday = _cal.day_name[_cal.weekday(year, mon, day)]
@@ -1061,18 +1069,38 @@ async def monthly_attendance_report(
             row["status"] = st
             lv_same_day = leave_for(d)
             if lv_same_day:
+                paid_frac, lwp_frac = _lwp_note(d)
                 half = float(lv_same_day.get("days") or 1) == 0.5 or lv_same_day.get("half_day")
-                reasons.append(f"{lv_same_day.get('leave_type', 'Leave')}{' (Half Day)' if half else ''} approved this day — counts {'0.5 worked + 0.5 leave' if half else 'as leave'}")
-                if half:
+                note = f"{lv_same_day.get('leave_type', 'Leave')}{' (Half Day)' if half else ''} approved this day"
+                if lwp_frac > 0:
+                    note += f" — {paid_frac:g} paid leave + {lwp_frac:g} LWP (without pay)"
+                    summary["lwp"] += lwp_frac
+                    row["status"] = "Present + Leave/LWP" if paid_frac > 0 else "Present + LWP"
+                elif half:
+                    note += " — counts 0.5 worked + 0.5 leave"
                     row["status"] = "Present + Half Day Leave"
+                else:
+                    note += " — counts as leave"
+                reasons.append(note)
             row["reason"] = "; ".join(reasons)
         else:
             lv = leave_for(d)
             if lv:
-                row["status"] = "On Leave"
+                paid_frac, lwp_frac = _lwp_note(d)
                 extra = " (Half Day)" if float(lv.get("days") or 1) == 0.5 else ""
-                row["reason"] = f"{lv.get('leave_type', 'Leave')}{extra} — approved"
-                summary["on_leave"] += 1
+                if lwp_frac > 0 and paid_frac > 0:
+                    row["status"] = "On Leave + LWP"
+                    row["reason"] = f"{lv.get('leave_type', 'Leave')}{extra} — {paid_frac:g} paid leave + {lwp_frac:g} LWP (without pay)"
+                    summary["on_leave"] += paid_frac
+                    summary["lwp"] += lwp_frac
+                elif lwp_frac > 0:
+                    row["status"] = "Leave Without Pay"
+                    row["reason"] = f"{lv.get('leave_type', 'Leave')}{extra} — {lwp_frac:g} day(s) LWP (without pay)"
+                    summary["lwp"] += lwp_frac
+                else:
+                    row["status"] = "On Leave"
+                    row["reason"] = f"{lv.get('leave_type', 'Leave')}{extra} — approved"
+                    summary["on_leave"] += 1
             elif d in holiday_dates:
                 row["status"] = "Holiday"
                 row["reason"] = holiday_labels.get(d, "Holiday")

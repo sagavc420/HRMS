@@ -235,6 +235,10 @@ LEAVE_TYPES = [
     "Half Day", "Compensatory Off"
 ]
 
+# Leave types EVERY employee can always apply for, even with a zero balance. HR confirms
+# eligibility at approval time (balance is not enforced at apply time for these).
+ALWAYS_AVAILABLE_LEAVE_TYPES = ["Casual Leave", "Medical Leave", "On-Duty", "Compensatory Off"]
+
 APPOINTMENT_TYPES = ["Permanent", "11-Month Contract", "Temporary", "Contractual", "Visiting", "Ad-hoc", "Probation"]
 
 DOCUMENT_CATEGORIES = {

@@ -13,9 +13,10 @@ from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
 from routes.notifications import push_notification
-from config import DEFAULT_LEAVE_APPROVAL_HIERARCHY
+from config import DEFAULT_LEAVE_APPROVAL_HIERARCHY, ALWAYS_AVAILABLE_LEAVE_TYPES
 from models import (ApprovalHierarchy, ApprovalHierarchyCreate, ApprovalHierarchyUpdate,
                     ApprovalLevel, LeaveApprovalAction, LeaveRequest, LeaveRequestCreate)
+from pydantic import BaseModel
 from helpers.audit import log_audit
 from helpers.names import full_name
 from helpers import comp_off
@@ -605,6 +606,9 @@ async def get_leave_requests(
             return []
     
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(1000)
+    # Newest applications first (benefits HOD/HR approval queues so fresh requests surface at
+    # the top and reach HR without delay). Fall back to start_date when created_at is missing.
+    leaves.sort(key=lambda l: (l.get("created_at") or l.get("applied_on") or l.get("start_date") or ""), reverse=True)
     # Backfill blank employee names (older records / clients that sent empty name)
     missing = [l for l in leaves if not (l.get("employee_name") or "").strip()]
     if missing:
@@ -1238,7 +1242,13 @@ async def get_leave_balance(employee_id: str, current_user: dict = Depends(requi
             balances = await db.leave_balances.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
         except Exception as e:
             logger.error(f"comp-off sync failed for {employee_id}: {e}")
-    balances = [_normalize_balance(b) for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0]
+    balances = [_normalize_balance(b) for b in balances if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0 or b.get("leave_type") in ALWAYS_AVAILABLE_LEAVE_TYPES]
+    # Guarantee the always-applyable types are present so HR can apply them for any employee.
+    present = {b.get("leave_type") for b in balances}
+    for lt in ALWAYS_AVAILABLE_LEAVE_TYPES:
+        if lt not in present:
+            balances.append({"employee_id": employee_id, "leave_type": lt,
+                             "total": 0.0, "used": 0.0, "balance": 0.0, "always_available": True})
     return balances
 
 
@@ -1574,6 +1584,65 @@ async def modify_employee_leave_balance(
     
     return {"message": f"{leave_type} updated: {old_total} -> {new_total}", "log": log_entry}
 
+class EmployeeBalanceLine(BaseModel):
+    leave_type: str
+    total: float = 0
+    employee_visible: bool = True
+
+class EmployeeBalancesBulk(BaseModel):
+    balances: List[EmployeeBalanceLine]
+    reason: Optional[str] = None
+
+@router.put("/employees/{employee_id}/leave-balances")
+async def set_employee_leave_balances(employee_id: str, body: EmployeeBalancesBulk,
+                                      current_user: dict = Depends(get_current_user)):
+    """Set ALL of one employee's leave types in one go — days + per-type employee visibility.
+    Used by Leave Policy > All Balances. Comp-off days are NOT replaced here (ledger-driven);
+    only its visibility is updated. Custom leave type names are accepted as-is."""
+    if current_user.get("role") not in ["hr", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only HR can modify leave balances")
+    emp = await db.employees.find_one({"employee_id": employee_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    changes = []
+    for line in body.balances:
+        lt = (line.leave_type or "").strip()
+        if not lt:
+            continue
+        existing = await db.leave_balances.find_one(
+            {"employee_id": employee_id, "leave_type": lt}, {"_id": 0}) or {}
+        used = existing.get("used", 0) or 0
+        is_comp = "compensatory" in lt.lower()
+        set_fields = {"employee_visible": bool(line.employee_visible)}
+        if is_comp:
+            # Keep the ledger-driven total; only visibility changes for comp-off here.
+            new_total = existing.get("total", 0) or 0
+        else:
+            new_total = max(float(line.total or 0), 0)
+            set_fields["total"] = new_total
+            set_fields["balance"] = max(new_total - used, 0)
+        await db.leave_balances.update_one(
+            {"employee_id": employee_id, "leave_type": lt},
+            {"$set": set_fields,
+             "$setOnInsert": {"employee_id": employee_id, "leave_type": lt, "used": 0}},
+            upsert=True)
+        changes.append(f"{lt}: total={new_total}, visible={line.employee_visible}")
+
+    await db.leave_policy_logs.insert_one({
+        "log_id": f"lpl_{uuid.uuid4().hex[:10]}",
+        "action": "bulk_employee_balance",
+        "employee_id": employee_id, "employee_name": full_name(emp),
+        "entity_id": emp.get("entity_id"),
+        "changed_by": current_user.get("user_id"), "changed_by_name": current_user.get("name", ""),
+        "reason": body.reason or "",
+        "details": "; ".join(changes)[:1000],
+        "created_at": datetime.now(timezone.utc).isoformat()})
+    await log_audit(current_user, "update", "leave_balance", employee_id,
+                    f"Set {len(changes)} leave type(s) for {full_name(emp)}")
+    return {"message": f"Updated {len(changes)} leave type(s) for {full_name(emp)}"}
+
+
 @router.get("/leave-policy-logs")
 async def get_leave_policy_logs(
     entity_id: Optional[str] = None, employee_id: Optional[str] = None,
@@ -1811,6 +1880,7 @@ async def get_all_leave_balances(
         by_emp.setdefault(b["employee_id"], {})[b.get("leave_type")] = {
             "total": b.get("total", 0), "used": b.get("used", 0),
             "balance": b.get("balance", max((b.get("total", 0) or 0) - (b.get("used", 0) or 0), 0)),
+            "employee_visible": b.get("employee_visible", True) is not False,
         }
     rows = []
     for e in employees:

@@ -3,15 +3,37 @@ from typing import List, Optional
 from database import db
 
 
-async def get_descendant_entity_ids(root_entity_id: str) -> List[str]:
-    """Return [root + all descendant entity_ids] using the pre-computed `ancestors` field."""
+async def get_descendant_entity_ids(root_entity_id: str, exclude_independent: bool = True) -> List[str]:
+    """Return [root + all descendant entity_ids] using the pre-computed `ancestors` field.
+
+    When `exclude_independent` is True (the default for roll-ups), any descendant marked
+    `independent_unit=True` — a separate institute such as SG ITI that merely sits under the
+    trust/parent — is NOT rolled up into the ancestor's lists. Such a unit appears only when it
+    is selected directly (then it IS the root and is always included with its own sub-tree).
+    This keeps ITI staff out of the SGI attendance/payroll views while still letting a real
+    sub-wing (e.g. CSE Diploma) roll up into its parent institute."""
     if not root_entity_id:
         return []
     rows = await db.entities.find(
         {"$or": [{"entity_id": root_entity_id}, {"ancestors": root_entity_id}]},
-        {"_id": 0, "entity_id": 1}
+        {"_id": 0, "entity_id": 1, "ancestors": 1, "independent_unit": 1}
     ).to_list(2000)
-    return [r["entity_id"] for r in rows]
+    if not exclude_independent:
+        return [r["entity_id"] for r in rows]
+    independent_roots = {r["entity_id"] for r in rows
+                         if r["entity_id"] != root_entity_id and r.get("independent_unit")}
+    out = []
+    for r in rows:
+        eid = r["entity_id"]
+        if eid == root_entity_id:
+            out.append(eid)
+            continue
+        if eid in independent_roots:
+            continue
+        if independent_roots & set(r.get("ancestors") or []):
+            continue
+        out.append(eid)
+    return out
 
 
 async def get_user_entity_scope(user: dict) -> List[str]:

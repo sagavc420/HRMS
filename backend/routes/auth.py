@@ -9,7 +9,7 @@ import httpx
 
 from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions, get_user_hidden_modules
-from config import JWT_EXPIRATION_HOURS
+from config import JWT_EXPIRATION_HOURS, ALWAYS_AVAILABLE_LEAVE_TYPES
 from models import TokenResponse, UserBase, UserCreate, UserLogin, UserResponse
 from pydantic import BaseModel
 from helpers.audit import log_audit
@@ -236,13 +236,19 @@ async def get_my_leave_balance(current_user: dict = Depends(get_current_user)):
     # Normalize used/balance so clients never compute NaN (older docs lacked 'used').
     out = []
     for b in balances:
-        if b.get("employee_visible") is False:
+        if b.get("employee_visible") is False and b.get("leave_type") not in ALWAYS_AVAILABLE_LEAVE_TYPES:
             continue
-        if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0:
+        if (b.get("total") or 0) > 0 or (b.get("used") or 0) > 0 or b.get("leave_type") in ALWAYS_AVAILABLE_LEAVE_TYPES:
             b["total"] = float(b.get("total") or 0)
             b["used"] = float(b.get("used") or 0)
             b["balance"] = float(b["balance"]) if b.get("balance") is not None else max(b["total"] - b["used"], 0)
             out.append(b)
+    # Guarantee the always-applyable types appear even if the employee has no balance row yet.
+    present = {b.get("leave_type") for b in out}
+    for lt in ALWAYS_AVAILABLE_LEAVE_TYPES:
+        if lt not in present:
+            out.append({"employee_id": emp["employee_id"], "leave_type": lt,
+                        "total": 0.0, "used": 0.0, "balance": 0.0, "always_available": True})
     return out
 
 

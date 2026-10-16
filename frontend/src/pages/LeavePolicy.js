@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../co
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import { Switch } from '../components/ui/switch';
 import { Badge } from '../components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
@@ -727,7 +728,10 @@ function AllBalancesTab({ selectedEntity }) {
   const [delType, setDelType] = useState('__all__');
   const [delAll, setDelAll] = useState(false);
   const [editRow, setEditRow] = useState(null);
-  const [editForm, setEditForm] = useState({ leave_type: '', new_total: '', reason: '' });
+  const [editBalances, setEditBalances] = useState([]);
+  const [editReason, setEditReason] = useState('');
+  const [newTypeName, setNewTypeName] = useState('');
+  const [savingBal, setSavingBal] = useState(false);
   const [usedRow, setUsedRow] = useState(null);      // row whose USED days are being corrected
   const [usedType, setUsedType] = useState('');
 
@@ -772,27 +776,46 @@ function AllBalancesTab({ selectedEntity }) {
     } catch (e) { toast.error(e.message); }
   };
 
-  const handleEditSave = async () => {
-    const isComp = editForm.leave_type?.toLowerCase().includes('compensatory');
-    if (!editRow || !editForm.leave_type || (isComp ? !editForm.add_days : editForm.new_total === '')) { toast.error(isComp ? 'Enter days to add' : 'Select leave type and total'); return; }
+  const openEdit = (r) => {
+    const existing = r.balances || {};
+    const base = ['Casual Leave', 'Medical Leave', 'On-Duty', 'Compensatory Off'];
+    const types = [...new Set([...Object.keys(existing), ...base])];
+    const list = types.map(t => ({
+      leave_type: t,
+      total: existing[t] ? String(existing[t].total) : '0',
+      used: existing[t] ? existing[t].used : 0,
+      employee_visible: existing[t] ? existing[t].employee_visible !== false : true,
+      is_comp: t.toLowerCase().includes('compensatory'),
+    }));
+    setEditRow(r); setEditBalances(list); setEditReason(''); setNewTypeName('');
+  };
+
+  const addCustomType = () => {
+    const name = newTypeName.trim();
+    if (!name) return;
+    if (editBalances.some(b => b.leave_type.toLowerCase() === name.toLowerCase())) {
+      toast.error('That leave type already exists'); return;
+    }
+    setEditBalances([...editBalances, { leave_type: name, total: '0', used: 0, employee_visible: true, is_comp: name.toLowerCase().includes('compensatory') }]);
+    setNewTypeName('');
+  };
+
+  const handleBulkBalanceSave = async () => {
+    setSavingBal(true);
     try {
-      const params = new URLSearchParams({ leave_type: editForm.leave_type, reason: editForm.reason });
-      if (isComp) {
-        // Comp-off is ALWAYS additive — never replaces the existing balance
-        params.append('add_days', (parseFloat(editForm.add_days) || 0).toString());
-        if (editForm.comp_off_date) params.append('comp_off_date', editForm.comp_off_date);
-      } else {
-        params.append('new_total', editForm.new_total.toString());
-      }
-      const res = await fetch(`${API_URL}/api/employees/${editRow.employee_id}/leave-balance?${params}`, {
-        method: 'PUT', headers: getHeaders(), credentials: 'include'
+      const payload = {
+        reason: editReason,
+        balances: editBalances.map(b => ({ leave_type: b.leave_type, total: parseFloat(b.total || 0) || 0, employee_visible: !!b.employee_visible })),
+      };
+      const res = await fetch(`${API_URL}/api/employees/${editRow.employee_id}/leave-balances`, {
+        method: 'PUT', headers: getHeaders(), credentials: 'include', body: JSON.stringify(payload),
       });
       const d = await res.json();
-      if (!res.ok) throw new Error(d.detail || 'Failed to update');
+      if (!res.ok) throw new Error(d.detail || 'Failed to save');
       toast.success(d.message);
-      setEditRow(null);
-      fetchRows();
+      setEditRow(null); fetchRows();
     } catch (e) { toast.error(e.message); }
+    finally { setSavingBal(false); }
   };
 
   return (
@@ -884,7 +907,7 @@ function AllBalancesTab({ selectedEntity }) {
                           Used
                         </Button>
                         <Button variant="ghost" size="sm" className="h-7 px-2"
-                          onClick={() => { setEditRow(r); setEditForm({ leave_type: '', new_total: '', reason: '' }); }}
+                          onClick={() => openEdit(r)}
                           data-testid={`bal-edit-${r.employee_id}`}>
                           <Edit className="w-3.5 h-3.5" />
                         </Button>
@@ -942,53 +965,54 @@ function AllBalancesTab({ selectedEntity }) {
         </DialogContent>
       </Dialog>
 
-      {/* Edit Balance Dialog */}
+      {/* Edit Balance Dialog — all leave types for this employee */}
       <Dialog open={!!editRow} onOpenChange={() => setEditRow(null)}>
-        <DialogContent>
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Edit Leave — {editRow?.employee_name}</DialogTitle>
-            <DialogDescription>Update the quota for one leave category</DialogDescription>
+            <DialogTitle>Edit Leaves — {editRow?.employee_name}</DialogTitle>
+            <DialogDescription>Set the allotted days for every leave type and choose which ones the employee can see when applying. Comp-Off days are credited from the Comp-Off register.</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 mt-3">
-            <div className="space-y-2">
-              <Label>Leave Category</Label>
-              <Select value={editForm.leave_type} onValueChange={v => {
-                const b = (editRow?.balances || {})[v];
-                setEditForm({ ...editForm, leave_type: v, new_total: b ? b.total : '' });
-              }}>
-                <SelectTrigger data-testid="bal-edit-type"><SelectValue placeholder="Select leave category" /></SelectTrigger>
-                <SelectContent>
-                  {(allTypes.length ? allTypes : LEAVE_TYPES).map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                </SelectContent>
-              </Select>
+          <div className="space-y-2 mt-2 max-h-[55vh] overflow-y-auto pr-1" data-testid="bal-edit-list">
+            <div className="grid grid-cols-[1fr_6rem_7rem] gap-3 px-3 text-[11px] font-medium text-slate-400 uppercase">
+              <span>Leave Type</span><span className="text-center">Days/Yr</span><span className="text-right">Show to Staff</span>
             </div>
-            {editForm.leave_type?.toLowerCase().includes('compensatory') ? (
-              <div className="space-y-2">
-                <Label>Days to ADD <span className="text-xs text-slate-400">(added on top of current {editRow?.balances?.find?.(b => b.leave_type === editForm.leave_type)?.total ?? editForm.new_total ?? 0})</span></Label>
-                <Input type="number" min="0" step="0.5" value={editForm.add_days || ''} onChange={e => setEditForm({ ...editForm, add_days: e.target.value })} placeholder="e.g. 1 or 0.5" data-testid="bal-edit-add-days" />
+            {editBalances.map((b, i) => (
+              <div key={b.leave_type} className="grid grid-cols-[1fr_6rem_7rem] gap-3 items-center border rounded-md px-3 py-2" data-testid={`bal-edit-row-${b.leave_type.replace(/\s+/g, '-')}`}>
+                <div>
+                  <p className="text-sm font-medium">{b.leave_type}</p>
+                  <p className="text-[11px] text-slate-400">used {b.used}{b.is_comp ? ' · ledger-driven' : ''}</p>
+                </div>
+                <Input type="number" min="0" step="0.5" value={b.total} disabled={b.is_comp}
+                  className="h-8 text-center"
+                  onChange={e => setEditBalances(arr => arr.map((x, idx) => idx === i ? { ...x, total: e.target.value } : x))}
+                  data-testid={`bal-edit-days-${b.leave_type.replace(/\s+/g, '-')}`} />
+                <label className="flex items-center gap-1.5 text-xs justify-end cursor-pointer">
+                  <Switch checked={b.employee_visible}
+                    onCheckedChange={v => setEditBalances(arr => arr.map((x, idx) => idx === i ? { ...x, employee_visible: v } : x))}
+                    data-testid={`bal-edit-visible-${b.leave_type.replace(/\s+/g, '-')}`} />
+                  <span className={b.employee_visible ? 'text-emerald-600' : 'text-slate-400'}>{b.employee_visible ? 'Shown' : 'Hidden'}</span>
+                </label>
               </div>
-            ) : (
-              <div className="space-y-2">
-                <Label>New Total (days/year)</Label>
-                <Input type="number" min="0" step="0.5" value={editForm.new_total} onChange={e => setEditForm({ ...editForm, new_total: e.target.value })} data-testid="bal-edit-total" />
-              </div>
-            )}
-            {editForm.leave_type?.toLowerCase().includes('compensatory') && (
-              <div className="space-y-2">
-                <Label>Worked on holiday date <span className="text-xs text-slate-400">(comp-off valid 1 month from this date)</span></Label>
-                <Input type="date" value={editForm.comp_off_date || ''} onChange={e => setEditForm({ ...editForm, comp_off_date: e.target.value })} data-testid="bal-edit-comp-off-date" />
-              </div>
-            )}
-            <div className="space-y-2">
-              <Label>Reason</Label>
-              <Input value={editForm.reason} onChange={e => setEditForm({ ...editForm, reason: e.target.value })} data-testid="bal-edit-reason" />
-            </div>
-            <div className="flex justify-end gap-3 pt-2">
-              <Button variant="outline" onClick={() => setEditRow(null)}>Cancel</Button>
-              <Button className="btn-primary" onClick={handleEditSave} data-testid="bal-edit-save">
-                <CheckCircle className="w-4 h-4 mr-1.5" />Update
-              </Button>
-            </div>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 pt-2 border-t">
+            <Input placeholder="Add a custom leave type (e.g. Sabbatical)" value={newTypeName}
+              onChange={e => setNewTypeName(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCustomType(); } }}
+              data-testid="bal-edit-new-type" />
+            <Button type="button" variant="outline" onClick={addCustomType} data-testid="bal-edit-add-type">
+              <Plus className="w-4 h-4 mr-1" />Add
+            </Button>
+          </div>
+          <div className="space-y-2 pt-1">
+            <Label>Reason (optional)</Label>
+            <Input value={editReason} onChange={e => setEditReason(e.target.value)} data-testid="bal-edit-reason" />
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="outline" onClick={() => setEditRow(null)}>Cancel</Button>
+            <Button className="btn-primary" onClick={handleBulkBalanceSave} disabled={savingBal} data-testid="bal-edit-save">
+              <CheckCircle className="w-4 h-4 mr-1.5" />Save All
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -1216,21 +1240,12 @@ export default function LeavePolicy() {
         </p>
       </div>
 
-      <Tabs defaultValue="templates" className="w-full">
+      <Tabs defaultValue="balances" className="w-full">
         <TabsList data-testid="leave-policy-tabs">
           {canManage && (
             <>
-              <TabsTrigger value="templates" data-testid="tab-templates">
-                <Shield className="w-3.5 h-3.5 mr-1.5" />Policy Templates
-              </TabsTrigger>
-              <TabsTrigger value="employees" data-testid="tab-employees">
-                <Users className="w-3.5 h-3.5 mr-1.5" />Employee Leaves
-              </TabsTrigger>
               <TabsTrigger value="balances" data-testid="tab-balances">
                 <FileText className="w-3.5 h-3.5 mr-1.5" />All Balances
-              </TabsTrigger>
-              <TabsTrigger value="allotment" data-testid="tab-allotment">
-                <Shield className="w-3.5 h-3.5 mr-1.5" />Leave Allotment
               </TabsTrigger>
               <TabsTrigger value="used-days" data-testid="tab-used-days">
                 <Edit className="w-3.5 h-3.5 mr-1.5" />Correct Used Days
@@ -1245,17 +1260,8 @@ export default function LeavePolicy() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="templates">
-          <PolicyTemplatesTab selectedEntity={selectedEntity} />
-        </TabsContent>
-        <TabsContent value="employees">
-          <EmployeeLeaveTab selectedEntity={selectedEntity} />
-        </TabsContent>
         <TabsContent value="balances">
           <AllBalancesTab selectedEntity={selectedEntity} />
-        </TabsContent>
-        <TabsContent value="allotment">
-          <PolicyQuotaTable />
         </TabsContent>
         <TabsContent value="used-days">
           <CorrectUsedTab selectedEntity={selectedEntity} />

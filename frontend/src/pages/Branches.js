@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import { Switch } from '../components/ui/switch';
 import { Badge } from '../components/ui/badge';
 import { Checkbox } from '../components/ui/checkbox';
 import {
@@ -189,9 +190,9 @@ export default function Branches() {
     setEditing(null);
     // Branch admin (Institute Admin) creates branches under their OWN institute, not at root
     if (isInstituteAdmin && user?.entity_id) {
-      setForm({ name: '', type: 'Branch', code: '', city: '', state: '', contact_email: '', contact_phone: '', address: '', parent_entity_id: user.entity_id });
+      setForm({ name: '', type: 'Branch', code: '', city: '', state: '', contact_email: '', contact_phone: '', address: '', parent_entity_id: user.entity_id, independent_unit: false });
     } else {
-      setForm({ name: '', type: 'Trust / Holding', code: '', city: '', state: '', contact_email: '', contact_phone: '', address: '', parent_entity_id: '' });
+      setForm({ name: '', type: 'Trust / Holding', code: '', city: '', state: '', contact_email: '', contact_phone: '', address: '', parent_entity_id: '', independent_unit: false });
     }
     setShowForm(true);
   };
@@ -207,7 +208,8 @@ export default function Branches() {
       contact_email: node.contact_email || '',
       contact_phone: node.contact_phone || '',
       address: node.address || '',
-      parent_entity_id: node.parent_entity_id || ''
+      parent_entity_id: node.parent_entity_id || '',
+      independent_unit: node.independent_unit === true
     });
     setShowForm(true);
   };
@@ -743,6 +745,20 @@ export default function Branches() {
             <div className="col-span-2">
               <Label>Address</Label>
               <Input value={form.address} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} data-testid="branches-form-address" />
+            </div>
+            <div className="col-span-2 flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <div className="pr-2">
+                <Label className="text-sm">Separate / independent institute</Label>
+                <p className="text-[11px] leading-snug text-slate-500 mt-0.5">
+                  Keep this unit's staff out of its parent's attendance &amp; payroll roll-ups
+                  (e.g. SG&nbsp;ITI under the trust). Its staff show only when this institute is selected directly.
+                </p>
+              </div>
+              <Switch
+                checked={form.independent_unit === true}
+                onCheckedChange={(v) => setForm((f) => ({ ...f, independent_unit: v }))}
+                data-testid="branches-form-independent"
+              />
             </div>
           </div>
           <DialogFooter>
