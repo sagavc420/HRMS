@@ -36,7 +36,7 @@
   mixed-case stored emails don't cause silent no-op updates.
 
 ## Employee (role=employee) — comp-off visibility tests- Email: `test_emp_bd_8d06f5@example.com`
-- Password: `emp123`
+- Password: `empNew78!`
 - Role: employee, Linked Employee: `EMPE294D70E`
 - Password reset 2026-07-29 (Iter 75). Note: users collection stores hash in `password_hash` field.
 

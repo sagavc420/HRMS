@@ -1,0 +1,31 @@
+{
+  "summary": "Iter 97 — Leave module overhaul regression. Backend 10/10 pytest cases PASS covering: (1) new employee leave balances init to 0 for every LEAVE_TYPE, (2) ALWAYS_AVAILABLE 4 types injected in both HR /leaves/balance/{id} and self /me/leave-balance, (3) POST /api/leaves accepts always-available type with zero balance and still blocks duplicate overlap, (4) PUT /employees/{id}/leave-balances bulk-saves days+visibility+custom type and preserves 'used', (5) GET /leaves/balances/all exposes employee_visible per type (nested shape), (6) employee_visible=false hides non-always types from /me/leave-balance while always-available types stay visible, (7) GET /api/leaves newest-first ordering, (8) partial 0.5+0.5 approval deducts only 0.5 from Casual Leave AND daily attendance log shows 'LWP (without pay)' row with summary.lwp>=0.5, (9) helpers/entity_tree.get_descendant_entity_ids(exclude_independent=True) excludes independent_unit descendants but returns self+subtree when queried on independent entity. Frontend smoke PASS: /leave-policy shows exactly the 4 approved tabs (All Balances, Correct Used Days, Comp-Off Register, Change Log) — Policy Templates / Employee Leaves / Leave Allotment are gone. Edit dialog (bal-edit-{emp_id}) opens with Days inputs, Shown/Hidden switches, bal-edit-new-type + bal-edit-add-type, bal-edit-reason, bal-edit-save all visible. Branches independent_unit testid 'branches-form-independent' confirmed in DOM.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter97_leave_overhaul.py",
+    "/app/test_reports/pytest/iter97.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "routes/leaves.py (2617 lines) still exceeds 700-line guideline — long overdue to split into submodules (policy, balances, approvals).",
+    "GET /leaves/balance/{employee_id} only tags newly-injected always-available rows with always_available=true; existing DB rows for the same leave type come through without the flag. Harmless (type presence is what matters) but inconsistent — consider stamping always_available on every row whose leave_type is in ALWAYS_AVAILABLE_LEAVE_TYPES so frontend can rely on it uniformly.",
+    "POST /api/leaves requires entity_id in body — frontend currently supplies it, but the apply-leave endpoint could default to current_user.entity_id when omitted (self-apply) to reduce accidental 422s.",
+    "attendance.monthly-report short-circuits to status='Upcoming' for future dates and never reflects an approved partial-LWP decision taken today for a future leave. If HR partially approves a future leave, the daily log won't show the LWP annotation until the day arrives. Fine for payroll (reads from leave_requests directly) but could confuse users auditing upcoming leaves.",
+    "LeavePolicy edit dialog shows only leave types for which a row exists in leave_balances (plus always-available). For employees created before the 0-default change, this works; for brand-new employees we now initialize all LEAVE_TYPES rows at 0 so the dialog will show the full catalogue. Confirmed."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter97_leave_overhaul.py"
+  ],
+  "success_rate": { "backend": "100% (10/10)", "frontend": "smoke OK — all required testids & tabs verified via Playwright" },
+  "test_credentials": "super_admin: sagar.chavan@sginstitute.in/admin123; employee: test_emp_bd_8d06f5@example.com/empNew78! (EMPE294D70E). NOTE: /app/memory/test_credentials.md still lists this employee password as emp123 which is STALE — real password is empNew78! (as recorded in iteration_96). Please refresh the memory file.",
+  "seed_data_creation": "Created one temp employee per module (test_iter97_<hex>@example.com on entity_a1b1dc51), applied/approved several leaves, bulk-saved balances including a TEST_Iter97_* custom type, and seeded a 3-entity independent_unit tree when none existed. ALL seed data deleted in fixture teardown. The hide-visibility test flips Earned Leave + Casual Leave visibility on EMPE294D70E and restores both at the end.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend regression lives at /app/backend/tests/test_iter97_leave_overhaul.py and depends on: entity_a1b1dc51 existing, category 'Teaching' being in that institute's master list, super_admin creds working, and the employee user empNew78! password. Partial-approval LWP visibility in attendance.monthly-report requires a PAST date (future dates → status='Upcoming' and skip LWP annotation). helpers/entity_tree test seeds TEST_ind_* entities on demand when no independent_unit entity exists — safe to re-run.",
+  "rca of the issue": "N/A — no new bugs found. All 9 requested feature areas verified. Minor doc issue: test_credentials.md has stale employee password (emp123 → empNew78!)."
+}

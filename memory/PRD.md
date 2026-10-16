@@ -169,3 +169,29 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 - Policy stores `employee_hidden_types`. `update_leave_policy` propagate stamps `employee_visible` on every
   staff `leave_balances` row (True unless hidden). `GET /api/me/leave-balance` hides rows where
   `employee_visible==False`; `GET /api/leaves/balance/{emp}` (HR) returns ALL types so HR can still apply them.
+
+
+## Leave module overhaul (authoritative, Iter 99 — 2026-06)
+- **Zero-default balances**: new employees now init EVERY leave type at total=0 / balance=0
+  (`routes/employees.py` ~L225 + ~L1510). HR assigns later. Existing employees untouched.
+- **Always-available leave types** (`config.ALWAYS_AVAILABLE_LEAVE_TYPES = ['Casual Leave','Medical Leave','On-Duty','Compensatory Off']`):
+  injected into BOTH `GET /api/me/leave-balance` and `GET /api/leaves/balance/{id}` even at 0 balance / no row,
+  tagged `always_available:true`. They bypass the employee_visible hide so staff can always apply; HR decides
+  eligibility/balance impact at approval. `POST /api/leaves` never blocks on insufficient balance (only true overlap).
+- **All-Balances-only Leave Policy UI** (`pages/LeavePolicy.js`): removed Policy Templates, Employee Leaves &
+  Leave Allotment tabs. Remaining: All Balances (default), Correct Used Days, Comp-Off Register, Change Log.
+  All Balances → edit (`bal-edit-{emp_id}`) opens ONE dialog: every leave type with editable days + Shown/Hidden
+  Switch per type + "Add custom leave type" + Save All. Persists via `PUT /api/employees/{id}/leave-balances`
+  (bulk list of {leave_type,total,employee_visible}; preserves `used`; supports new custom type names).
+  `GET /api/leaves/balances/all` now returns `employee_visible` per type.
+- **Partial-approval LWP in daily attendance log** (`routes/attendance.py` monthly-report ~L1008): daily log uses
+  `routes.monthly_approval._leave_map`, so a 0.5 paid + 0.5 unpaid day shows "X paid leave + Y LWP (without pay)"
+  with an LWP status; `summary.lwp` added. Payroll/Monthly-Approval LWP math unchanged (still authoritative via _leave_map).
+  Future-dated leave shows 'Upcoming' and only annotates LWP once the date arrives (payroll reads leave_requests directly).
+- **Newest-first leave list**: `GET /api/leaves` sorts created_at desc so HOD/HR see latest applications on top.
+- **Independent institute (ITI) roll-up exclusion**: `helpers/entity_tree.get_descendant_entity_ids(root, exclude_independent=True)`
+  — a descendant flagged `independent_unit=true` (and its subtree) is EXCLUDED from an ancestor's roll-up
+  (payroll/attendance/scope) but IS returned when selected directly. Default off = zero change to existing data.
+  Toggle in Branches entity edit (`branches-form-independent`, saved via PUT /api/entities/{id}).
+  ACTION FOR USER (production): open the ITI institute in Branches → turn on "Separate / independent institute"
+  so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
