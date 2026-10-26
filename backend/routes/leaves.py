@@ -912,14 +912,13 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
     current_level = leave.get("current_approval_level", "L1")
     entity_id = leave.get("entity_id")
 
-    # The Principal / Director is the final authority: HR has already done the
-    # verification, so they get exactly two choices — Approve or Reject. No
-    # eligibility prompts, no partial-pay split, and no comp-off validity block.
-    # A rejection MUST carry a reason (staff + HR use it to re-apply correctly).
+    # The Principal / Director is a final authority. They can approve as-is, or
+    # split the leave into paid / without-pay just like HR (the approval dialog now
+    # offers the same Full / Partial / LWP choice to every approver). We only keep
+    # the rejection-reason requirement here; the paid/unpaid split is honoured below
+    # (and any split a previous approver recorded is carried forward).
     is_final_authority = user_role in TOP_APPROVER_ROLES
     if is_final_authority:
-        action.paid_days = None
-        action.special_provision = False
         if action.action == "reject" and not (action.comment or "").strip():
             raise HTTPException(status_code=400,
                                 detail="Please specify the reason for rejection.")

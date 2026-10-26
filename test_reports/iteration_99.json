@@ -1,0 +1,47 @@
+{
+  "summary": "Tested Salary Sheet Templates (backend + UI) and the partial-leave-approval fix. Backend pytest: 11/12 pass. Template CRUD, meta, employees grid, per-employee values, role gating (403 for employee and principal), XLSX generation (template sheet + 'Standard' sheet, correct field/fixed/formula/manual values and auto GROSS/TOTAL DEDUCTION/NET) and inactive-template fallback all work. UI: nav item, create (field/fixed/formula heads, conditional inputs, add/remove/reorder), edit (heads reload, head_ids kept), per-employee grid (only mapped staff, only fixed/manual columns, amounts saved), delete with confirm (cancel keeps it, OK removes it, empty state shown) and required-field validation all work. Partial approval through the UI as super_admin: 1-day CL at 0.5 paid deducted 0.5 and recorded unpaid 0.5. CRITICAL FAIL: as principal, the dialog now shows Partial, but the backend throws away paid_days for principal/dean/director, so the FULL 1.0 day is deducted (paid=1.0, unpaid=0). This is the original bug again, now for final-authority roles, and the user gets no warning.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "PUT /api/leaves/{id}/action", "issue": "process_leave_action (routes/leaves.py ~line 919-921): if user_role is in TOP_APPROVER_ROLES (principal/dean/director), it sets action.paid_days = None. A principal's Partial choice (e.g. 0.5 paid) is silently ignored and the whole leave is deducted from the balance (confirmed via API and UI: CL used +1.0, paid_days=1.0, unpaid_days=0, partial_approval=False). The frontend now shows the Partial option to these roles, so the result is silently wrong.", "priority": "CRITICAL"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/salary-reports/salary-statement (templated)", "issue": "A formula head with base 'gross_earned' uses payroll gross_salary (16000), not the template's GROSS column, which includes fixed earning heads (16200). ESIC 3.25% came out 520, not 526.5. This may be intended, but the label 'Gross Salary (earned)' next to the sheet's GROSS SALARY column will confuse users. Add a 'template gross' base or clarify the label."},
+      {"endpoint": "PUT /api/salary-templates/{id}/employee-values", "issue": "Not scoped by entity. Any manage-role user (e.g. a branch_admin) can write values for any employee_id, including staff in other institutes or staff not mapped to the template. Unknown employee_ids are still counted as 'saved'. Check that each employee exists, is in the caller's scope and matches the template's appointment types."},
+      {"endpoint": "POST/PUT /api/salary-templates", "issue": "No server-side check for an empty name, an empty heads list or empty appointment_types (only the frontend checks). Two templates can claim the same appointment type; the first match wins silently. Reject overlapping appointment types or warn."},
+      {"endpoint": "POST /api/salary-templates", "issue": "If formula_percent or default_amount is an empty string (the user clears the number input), the API returns 422. The frontend then shows a toast reading '[object Object]' because d.detail is an array."},
+      {"endpoint": "POST /api/leaves (pre-existing)", "issue": "A leave applied by super_admin on behalf of an employee is auto-approved, but the leave balance is NOT deducted (used stayed 0.0 after create)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Layout nav - Salary Templates", "issue": "The nav condition includes `|| has('payroll.view')`, so a principal sees 'Salary Templates' in the sidebar. App.js RoleGuard sends them to /dashboard and the backend returns 403 to principal. The link is dead for those roles. Align the nav condition with RoleGuard/MANAGE_ROLES (also note institute_admin is in backend MANAGE_ROLES but not in RoleGuard).", "selector": "nav 'Salary Templates'", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Leave approve dialog as principal/dean/director", "issue": "approve-mode-partial plus paid-days-input are shown and the toast says 'Leave approved at L3 level', but the backend ignores paid_days. The full leave is deducted.", "affected_selectors": ["approve-mode-partial", "paid-days-input", "confirm-approve-btn"]}
+    ],
+    "design_issues": [
+      {"screen": "Template builder dialog", "issues": ["At 1920px, the Field select ('Basic + D.A. (ea...') and the formula '% of' select ('Gross') are truncated in the narrow third column. Widen the column or give the formula base its own row.", "The Cancel buttons in the builder and values dialogs have no data-testid."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter99_salary_templates.py", "/app/backend/tests/iter99_seed.py", "/app/backend/tests/iter99_gen_check.py", "/app/backend/tests/iter99_leave_ui.py", "/app/test_reports/pytest/pytest_iter99.xml"],
+  "action_items": [
+    "CRITICAL: in routes/leaves.py process_leave_action, stop clearing action.paid_days for TOP_APPROVER_ROLES (keep the special_provision restriction if wanted). Otherwise principal/dean/director partial approvals deduct the full leave. Re-run test_iter99_salary_templates.py::TestPartialApproval::test_principal_partial.",
+    "Make the Salary Templates nav condition match the RoleGuard / backend MANAGE_ROLES (drop has('payroll.view') or extend the guards).",
+    "Optional: entity-scope and validate employee_ids in PUT /salary-templates/{id}/employee-values; validate name/heads/appointment_types server-side; block overlapping appointment types across templates.",
+    "Optional: clarify which gross the formula base uses (payroll gross vs the template GROSS column).",
+    "Optional: show a readable message for 422 errors (array detail) in SalaryTemplates.js saveTemplate."
+  ],
+  "critical_code_review_comments": [
+    "routes/leaves.py ~919: `if is_final_authority: action.paid_days = None` contradicts the new unified dialog. This is the root cause of the remaining partial-deduction bug.",
+    "salary_templates.save_employee_values: $set on salary_head_values.{template_id} replaces the whole map (intended), but there are no employee existence or scope checks.",
+    "salary_reports._active_templates loads every template across all entities (templates are global). Fine for now, but templates are not entity-scoped if institutes need different sheets for the same appointment type name.",
+    "Editing keeps head_id values, so per-employee amounts survive edits (verified)."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter99_salary_templates.py", "/app/backend/tests/iter99_seed.py", "/app/backend/tests/iter99_gen_check.py", "/app/backend/tests/iter99_leave_ui.py"],
+  "success_rate": {"backend": "92% (11/12)", "frontend": "90% (all template flows pass; principal partial approval gives the wrong result; nav item shown to principal)"},
+  "test_credentials": "Super admin sagar.chavan@sginstitute.in/admin123. The seed script creates temp users test_principal_iter99@example.com and test_employee_iter99@example.com (password Test@1234) and removes them on cleanup.",
+  "seed_data_creation": "iter99_seed.py setup creates TESTST99A (appointment_type TEST_GuruAppt99) and TESTST99B (Permanent) on entity_a1b1dc51, payroll for 2026-12, and the temp principal/employee users. Cleanup removes employees, payroll, leave_requests, leave_balances, users and TEST_ templates. Everything was cleaned up (verified 0 left).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run `pytest /app/backend/tests/test_iter99_salary_templates.py -v`; it seeds and cleans up by itself. To test the principal at L3, the test pushes the leave to current_approval_level L3 / status pending_l3 directly in the DB, because the default hierarchy is L1=hod, L2=hr, L3=principal. Leaves created by super_admin are auto-approved, so for UI approval tests reset the status to pending_l3 in the DB (super_admin's my-approvals only lists L3 items). UI: /salary-templates; MultiSelect options use template-appt-types-opt-<value>."
+}

@@ -116,12 +116,20 @@ export default function SalaryTemplates() {
     try {
       const isNew = editing?.isNew;
       const url = isNew ? `${API_URL}/api/salary-templates` : `${API_URL}/api/salary-templates/${editing.template_id}`;
+      const cleanHeads = form.heads.map(h => ({
+        ...h,
+        formula_percent: h.formula_percent === '' || h.formula_percent == null ? 0 : (parseFloat(h.formula_percent) || 0),
+        default_amount: h.default_amount === '' || h.default_amount == null ? 0 : (parseFloat(h.default_amount) || 0),
+      }));
       const res = await fetch(url, {
         method: isNew ? 'POST' : 'PUT', headers: getHeaders(), credentials: 'include',
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, heads: cleanHeads }),
       });
       const d = await res.json();
-      if (!res.ok) throw new Error(d.detail || 'Save failed');
+      if (!res.ok) {
+        const msg = Array.isArray(d.detail) ? (d.detail[0]?.msg || 'Invalid input') : (d.detail || 'Save failed');
+        throw new Error(msg);
+      }
       toast.success(isNew ? 'Template created' : 'Template updated');
       setEditing(null); setForm(null);
       load();

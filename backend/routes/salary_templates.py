@@ -183,8 +183,25 @@ async def save_employee_values(template_id: str, body: EmployeeHeadValues,
     if not tmpl:
         raise HTTPException(status_code=404, detail="Template not found")
     valid_heads = {h["head_id"] for h in tmpl.get("heads", []) if h.get("source_type") in ("fixed", "manual")}
+    # Only accept employees that actually exist, match the template's appointment
+    # type(s) and sit within the caller's entity scope — a crafted request can't
+    # write amounts onto unrelated staff.
+    appts = {a.strip().lower() for a in (tmpl.get("appointment_types") or [])}
+    role = (current_user.get("role") or "").lower()
+    scope_q = {}
+    if role != "super_admin" and current_user.get("entity_id"):
+        scope_q["entity_id"] = {"$in": await get_descendant_entity_ids(current_user["entity_id"])}
+    req_ids = list((body.values or {}).keys())
+    allowed = set()
+    if req_ids:
+        rows = await db.employees.find({**scope_q, "employee_id": {"$in": req_ids}},
+                                       {"_id": 0, "employee_id": 1, "appointment_type": 1}).to_list(len(req_ids) + 5)
+        allowed = {r["employee_id"] for r in rows
+                   if (r.get("appointment_type") or "").strip().lower() in appts}
     saved = 0
     for emp_id, head_vals in (body.values or {}).items():
+        if emp_id not in allowed:
+            continue
         clean = {}
         for hid, amt in (head_vals or {}).items():
             if hid not in valid_heads:

@@ -127,7 +127,7 @@ const getNavItems = (userRole, userPerms = [], institute = null, hiddenModules =
   }
 
   // Salary Sheet Templates (custom per-appointment-type salary sheet layouts)
-  if (isRole('super_admin', 'admin', 'hr', 'finance', 'finance_head', 'branch_admin') || has('payroll.view')) {
+  if (isRole('super_admin', 'admin', 'hr', 'finance', 'finance_head', 'branch_admin', 'institute_admin')) {
     baseItems.push({ path: '/salary-templates', label: 'Salary Templates', icon: Table2 });
   }
 

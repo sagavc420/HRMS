@@ -206,4 +206,43 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   ledger — existing credits are never altered/removed (verified: add #2 kept credit #1 byte-identical, balance summed).
 - Hardening: `PUT /employees/{id}/leave-balance` now rejects `add_days <= 0` (a negative add would silently
   reduce a balance with no ledger row); comp-off notification now reports the actual credited days.
+
+## Partial leave approval — full fix (Iter 100 — 2026-06)
+- Bug: approving a leave as Partial (e.g. 0.5 paid) deducted the FULL leave from balance.
+- Causes: (1) the paid/unpaid split + deduction happened only at the FINAL approval step, so an
+  intermediate HR split was lost; (2) `process_leave_action` cleared `action.paid_days` for
+  TOP_APPROVER_ROLES (principal/dean/director) and the final-authority UI had no Partial option.
+- Fix (`routes/leaves.py`): added `leave_true_total()`; the split is now PERSISTED on every approve
+  step and CARRIED FORWARD to final approval (priority: explicit action > prior recorded split > full);
+  removed the `action.paid_days = None` reset for top approvers. Frontend (`Leaves.js`): the approval
+  dialog now shows Full / Partial / LWP to EVERY approver (openApprove + confirmApprove unified).
+- Verified: 1-day CL @0.5 → −0.5; carry-forward across levels → −0.5; principal partial @0.5 → −0.5;
+  2-day @1.5 → −1.5; full → −1.0.
+
+## Salary Sheet Templates (per-appointment-type custom salary sheets) (Iter 100 — 2026-06)
+- Need: the "Gurumauli Services" outsourced-staff salary sheet uses completely different heads than the
+  standard SGI sheet (Basic+DA, Washing/Conveyance/Canteen Allowance, Service Charges, Arrears, ESIC @3.25%,
+  Bus Charges, Advance). User wants multiple salary-sheet layouts, chosen by appointment type.
+- Design (user-approved): match template by APPOINTMENT TYPE; each head's value source chosen per head
+  (built-in field / % formula / fixed per-employee / manual); statutory %s auto-calc; ONE standard page
+  layout, only columns change; templates ADDED alongside the existing sheet (unmapped staff → standard SGI sheet).
+- Backend:
+  - `routes/salary_templates.py`: CRUD `/api/salary-templates`, `/meta` (field catalog + formula bases +
+    appointment types), `GET /{id}/employees` (mapped staff + saved amounts), `PUT /{id}/employee-values`
+    (bulk per-employee amounts; entity+appointment scoped — bogus/out-of-scope ids ignored).
+    Manage roles: super_admin, admin, hr, institute_admin, branch_admin, finance, finance_head.
+  - `helpers/salary_templates.py`: FIELD_CATALOG (27 fields), FORMULA_BASES, `head_value`/`resolve_row`/
+    `template_for_appointment`. Per-employee amounts stored on `employee.salary_head_values[template_id]`.
+  - `helpers/salary_sheets.py` `build_templated_statement`: dynamic-column A3 sheet reusing the SGI frame;
+    auto-appends GROSS SALARY / TOTAL DEDUCTION / NET PAYABLE.
+  - `routes/salary_reports.py`: `detailed_salary_statement` & `full_monthly_workbook` group staff by their
+    template (one worksheet per template, named after it) + a 'Standard' sheet for unmapped staff
+    (helpers `_active_templates`/`_split_by_template`/`_templated_rows`). Reads generated db.payroll.
+- Frontend: `pages/SalaryTemplates.js` — builder (name, appointment-type multiselect, add/reorder/delete heads
+  with per-head bucket + source + conditional field/formula/fixed inputs) and a per-employee amounts grid.
+  Nav 'Salary Templates' + route (RoleGuard aligned to backend manage roles).
+- Verified E2E: field + fixed(per-emp override) + formula(ESIC 3.25%) heads resolve correctly; separate sheet
+  per template; computed Gross/Deduction/Net correct; scope guard drops bogus employee ids.
+- BACKLOG (optional, flagged by QA): clarify formula base 'gross_earned' vs the sheet's computed GROSS column;
+  warn on two templates claiming the same appointment type; templates are currently global (not entity-scoped).
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
