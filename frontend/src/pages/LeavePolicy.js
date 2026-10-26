@@ -1267,7 +1267,7 @@ export default function LeavePolicy() {
           <CorrectUsedTab selectedEntity={selectedEntity} />
         </TabsContent>
         <TabsContent value="comp-off">
-          <CompOffRegister selectedEntity={selectedEntity} />
+          <CompOffRegister selectedEntity={selectedEntity} canAdd={['hr', 'admin', 'super_admin'].includes(userRole)} />
         </TabsContent>
         <TabsContent value="logs">
           <ChangeLogTab selectedEntity={selectedEntity} isSuperAdmin={isSuperAdmin} />
