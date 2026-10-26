@@ -19,6 +19,36 @@ from helpers.names import full_name
 from helpers.entity_tree import get_descendant_entity_ids
 from routes.payroll import _ctc_components
 from helpers import salary_sheets as S
+from helpers import salary_templates as T
+
+
+async def _active_templates() -> list:
+    return await db.salary_templates.find({"is_active": {"$ne": False}}, {"_id": 0}).to_list(500)
+
+
+def _templated_rows(template: dict, grp_items: list, monthly_days: float) -> list:
+    """Resolve each employee into the template's columns."""
+    rows = []
+    for it in grp_items:
+        emp, p = it["emp"], it["p"]
+        ctc = _ctc_components(emp)
+        overrides = (emp.get("salary_head_values") or {}).get(template["template_id"], {})
+        rows.append(T.resolve_row(template, emp, p, ctc, monthly_days, overrides,
+                                  full_name(emp) or emp.get("employee_id", "")))
+    return rows
+
+
+def _split_by_template(items: list, templates: list):
+    """Return (list of (template, items) in name order, leftover items with no template)."""
+    buckets, leftover = {}, []
+    for it in items:
+        tmpl = T.template_for_appointment(templates, it["emp"].get("appointment_type"))
+        if tmpl:
+            buckets.setdefault(tmpl["template_id"], {"tmpl": tmpl, "items": []})["items"].append(it)
+        else:
+            leftover.append(it)
+    ordered = sorted(buckets.values(), key=lambda b: (b["tmpl"].get("name") or "").lower())
+    return ordered, leftover
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -218,19 +248,48 @@ async def detailed_salary_statement(entity_id: str, month: str,
     else:
         header_label = "STAFF"
     report_title = f"{header_label} SALARY STATEMENT - {S.month_label(month)}"
+    inst_name = entity.get("name") or "Sanjay Ghodawat Institute"
+    mdays = _monthly_days(items)
+
+    # Route each employee to the salary template mapped to their appointment type.
+    # Employees with no matching template fall back to the standard SGI layout, so
+    # nothing breaks for unmapped staff.
+    templates = await _active_templates()
+    templated, leftover = _split_by_template(items, templates)
 
     wb = Workbook()
-    ws = wb.active
-    sheet_hint = (title or category or "Salary")
-    ws.title = _safe_sheet(sheet_hint + " Statement", set())
-    S.build_detailed_statement(
-        ws,
-        institute_name=entity.get("name") or "Sanjay Ghodawat Institute",
-        title=report_title,
-        monthly_days=_monthly_days(items),
-        rows=[_statement_row(it["emp"], it["p"]) for it in items],
-        rows_per_page=12,
-    )
+    used = set()
+    first_ws = wb.active
+
+    if not templated:
+        # No template applies — unchanged single standard sheet.
+        first_ws.title = _safe_sheet((title or category or "Salary") + " Statement", used)
+        S.build_detailed_statement(
+            first_ws, institute_name=inst_name, title=report_title,
+            monthly_days=mdays, rows=[_statement_row(it["emp"], it["p"]) for it in items],
+            rows_per_page=12)
+    else:
+        made_first = False
+        for grp in templated:
+            tmpl = grp["tmpl"]
+            ws = first_ws if not made_first else wb.create_sheet()
+            ws.title = _safe_sheet(tmpl["name"], used)
+            made_first = True
+            S.build_templated_statement(
+                ws, institute_name=inst_name,
+                title=f"{tmpl['name'].upper()} SALARY STATEMENT - {S.month_label(month)}",
+                monthly_days=mdays,
+                heads=[{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"]}
+                       for h in tmpl.get("heads", [])],
+                rows=_templated_rows(tmpl, grp["items"], mdays),
+                rows_per_page=12)
+        if leftover:
+            ws = first_ws if not made_first else wb.create_sheet()
+            ws.title = _safe_sheet("Standard", used)
+            S.build_detailed_statement(
+                ws, institute_name=inst_name, title=report_title, monthly_days=mdays,
+                rows=[_statement_row(it["emp"], it["p"]) for it in leftover], rows_per_page=12)
+
     await log_audit(current_user, "download", "salary_statement", None,
                     f"Detailed salary statement {entity_id}/{month}/{title or category or 'ALL'} — {len(items)} staff")
     safe_cat = (title or category or "ALL").replace(" ", "_")
@@ -423,15 +482,34 @@ async def full_monthly_workbook(entity_id: Optional[str] = None, month: str = ""
     group_rows, grand, _ = await _build_summary_data(entity_ids, month)
     S.build_summary_statement(ws_sum, month=month, group_rows=group_rows, grand=grand)
 
-    # 2) Detailed statement per (entity, group)
+    # 2) Detailed statement per (entity, group) — templated staff get their own
+    #    per-template sheet; everyone else keeps the standard per-(entity × category) sheet.
     def group_key(it):
         eid = it["emp"].get("entity_id")
         code = (ent_map.get(eid) or {}).get("code", "")
         gi = GROUP_ORDER.index(it["group"]) if it["group"] in GROUP_ORDER else 99
         return (code, gi)
 
+    templates = await _active_templates()
+    templated, leftover = _split_by_template(items, templates)
+
+    for grp in templated:
+        tmpl = grp["tmpl"]
+        grp_items = sorted(grp["items"], key=lambda it: (
+            it["emp"].get("display_order") if isinstance(it["emp"].get("display_order"), (int, float)) else 999999,
+            (it["emp"].get("first_name") or "").lower()))
+        ws = wb.create_sheet(_safe_sheet(tmpl["name"], used))
+        _first_ent = ent_map.get((grp_items[0]["emp"].get("entity_id")) if grp_items else None) or {}
+        S.build_templated_statement(
+            ws, institute_name=_first_ent.get("name") or "Sanjay Ghodawat Institute",
+            title=f"{tmpl['name'].upper()} SALARY STATEMENT - {S.month_label(month)}",
+            monthly_days=mdays,
+            heads=[{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"]}
+                   for h in tmpl.get("heads", [])],
+            rows=_templated_rows(tmpl, grp_items, mdays), rows_per_page=12)
+
     seen = {}
-    for it in items:
+    for it in leftover:
         seen.setdefault((it["emp"].get("entity_id"), it["group"]), []).append(it)
     for key in sorted(seen, key=lambda k: ((ent_map.get(k[0]) or {}).get("code", ""),
                                            GROUP_ORDER.index(k[1]) if k[1] in GROUP_ORDER else 99)):

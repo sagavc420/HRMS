@@ -5,7 +5,7 @@ import { useTheme } from '../context/ThemeContext';
 import {
   LayoutDashboard, Users, Calendar, FileText, DollarSign,
   BarChart3, Settings, LogOut, Menu, X, Sun, Moon,
-  ChevronDown, Bell, Building2, Shield, ShieldAlert, UserCog, Award, GitBranch, FolderOpen, Megaphone, UserPlus, BookOpen, ClipboardList, TrendingUp, HelpCircle, Lock, Loader2
+  ChevronDown, Bell, Building2, Shield, ShieldAlert, UserCog, Award, GitBranch, FolderOpen, Megaphone, UserPlus, BookOpen, ClipboardList, TrendingUp, HelpCircle, Lock, Loader2, Table2
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -124,6 +124,11 @@ const getNavItems = (userRole, userPerms = [], institute = null, hiddenModules =
   // Salary Revisions
   if (isRole('super_admin', 'admin', 'hr', 'finance', 'principal') || has('salary_revision.view')) {
     baseItems.push({ path: '/salary-revisions', label: 'Salary Revisions', icon: TrendingUp });
+  }
+
+  // Salary Sheet Templates (custom per-appointment-type salary sheet layouts)
+  if (isRole('super_admin', 'admin', 'hr', 'finance', 'finance_head', 'branch_admin') || has('payroll.view')) {
+    baseItems.push({ path: '/salary-templates', label: 'Salary Templates', icon: Table2 });
   }
 
   // Super Admin Panel — now also contains Roles, Data Integrity (moved out of sidebar)

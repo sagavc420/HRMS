@@ -1,0 +1,202 @@
+"""Salary-sheet templates: define per-appointment-type column layouts (heads) and
+per-employee amounts for fixed/manual heads. Generation lives in routes/salary_reports.py.
+"""
+import uuid
+import logging
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from fastapi import APIRouter, HTTPException, Depends
+from pydantic import BaseModel
+
+from database import db
+from auth import get_current_user
+from helpers.audit import log_audit
+from helpers.names import full_name
+from helpers.entity_tree import get_descendant_entity_ids
+from helpers.salary_templates import FIELD_CATALOG, FORMULA_BASES, FIELD_KEYS
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+MANAGE_ROLES = ("super_admin", "admin", "hr", "institute_admin", "branch_admin", "finance", "finance_head")
+
+
+def _require_manage(current_user: dict):
+    if (current_user.get("role") or "").lower() not in MANAGE_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Finance can manage salary templates")
+
+
+class SalaryHead(BaseModel):
+    head_id: Optional[str] = None
+    label: str
+    bucket: str = "earning"          # earning | deduction | info
+    source_type: str = "fixed"       # field | formula | fixed | manual
+    field_key: Optional[str] = None
+    formula_base: Optional[str] = None
+    formula_percent: Optional[float] = None
+    default_amount: float = 0
+    prorate: bool = False
+    order: int = 0
+
+
+class SalaryTemplateIn(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    appointment_types: List[str] = []
+    heads: List[SalaryHead] = []
+    is_active: bool = True
+
+
+class EmployeeHeadValues(BaseModel):
+    # { employee_id: { head_id: amount } }
+    values: dict
+
+
+def _clean_heads(heads: List[SalaryHead]) -> list:
+    out = []
+    for i, h in enumerate(heads):
+        d = h.dict()
+        d["head_id"] = d.get("head_id") or f"head_{uuid.uuid4().hex[:8]}"
+        d["order"] = i
+        if d["bucket"] not in ("earning", "deduction", "info"):
+            d["bucket"] = "earning"
+        if d["source_type"] not in ("field", "formula", "fixed", "manual"):
+            d["source_type"] = "fixed"
+        if d["source_type"] == "field" and d.get("field_key") not in FIELD_KEYS:
+            raise HTTPException(status_code=400, detail=f"Unknown field '{d.get('field_key')}' in head '{d['label']}'")
+        out.append(d)
+    return out
+
+
+@router.get("/salary-templates/meta")
+async def template_meta(current_user: dict = Depends(get_current_user)):
+    """Catalog for the builder: available fields, formula bases, appointment types."""
+    _require_manage(current_user)
+    appts = await db.employees.distinct("appointment_type")
+    appts = sorted([a for a in appts if a and str(a).strip()])
+    return {"fields": FIELD_CATALOG, "formula_bases": FORMULA_BASES, "appointment_types": appts}
+
+
+@router.get("/salary-templates")
+async def list_templates(current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    rows = await db.salary_templates.find({}, {"_id": 0}).sort("name", 1).to_list(500)
+    return rows
+
+
+@router.post("/salary-templates")
+async def create_template(body: SalaryTemplateIn, current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    doc = {
+        "template_id": f"tmpl_{uuid.uuid4().hex[:8]}",
+        "name": body.name.strip(),
+        "description": (body.description or "").strip(),
+        "appointment_types": [a.strip() for a in body.appointment_types if a and a.strip()],
+        "heads": _clean_heads(body.heads),
+        "is_active": body.is_active,
+        "created_by": current_user.get("name"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.salary_templates.insert_one(doc)
+    await log_audit(current_user, "create", "salary_template", doc["template_id"],
+                    f"Created salary template '{doc['name']}' ({len(doc['heads'])} heads)")
+    doc.pop("_id", None)
+    return doc
+
+
+@router.put("/salary-templates/{template_id}")
+async def update_template(template_id: str, body: SalaryTemplateIn,
+                          current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    existing = await db.salary_templates.find_one({"template_id": template_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Template not found")
+    update = {
+        "name": body.name.strip(),
+        "description": (body.description or "").strip(),
+        "appointment_types": [a.strip() for a in body.appointment_types if a and a.strip()],
+        "heads": _clean_heads(body.heads),
+        "is_active": body.is_active,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.salary_templates.update_one({"template_id": template_id}, {"$set": update})
+    await log_audit(current_user, "update", "salary_template", template_id,
+                    f"Updated salary template '{update['name']}'")
+    doc = await db.salary_templates.find_one({"template_id": template_id}, {"_id": 0})
+    return doc
+
+
+@router.delete("/salary-templates/{template_id}")
+async def delete_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    res = await db.salary_templates.delete_one({"template_id": template_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Template not found")
+    await log_audit(current_user, "delete", "salary_template", template_id, "Deleted salary template")
+    return {"message": "Template deleted"}
+
+
+@router.get("/salary-templates/{template_id}/employees")
+async def template_employees(template_id: str, entity_id: Optional[str] = None,
+                             include_descendants: bool = True,
+                             current_user: dict = Depends(get_current_user)):
+    """Staff whose appointment type maps to this template, with their saved per-head
+    amounts — used by the 'Per-employee amounts' grid for fixed/manual heads."""
+    _require_manage(current_user)
+    tmpl = await db.salary_templates.find_one({"template_id": template_id}, {"_id": 0})
+    if not tmpl:
+        raise HTTPException(status_code=404, detail="Template not found")
+    appts = {a.strip().lower() for a in (tmpl.get("appointment_types") or [])}
+    if not appts:
+        return {"heads": [], "employees": []}
+    q = {"is_active": True}
+    role = (current_user.get("role") or "").lower()
+    target = entity_id if role == "super_admin" else (entity_id or current_user.get("entity_id"))
+    if target:
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(target)} if include_descendants else target
+    emps = await db.employees.find(q, {"_id": 0}).to_list(5000)
+    emps = [e for e in emps if (e.get("appointment_type") or "").strip().lower() in appts]
+    emps.sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
+                             (e.get("first_name") or "").lower()))
+    manual_heads = [h for h in tmpl.get("heads", []) if h.get("source_type") in ("fixed", "manual")]
+    return {
+        "template": {"template_id": template_id, "name": tmpl.get("name")},
+        "heads": [{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"],
+                   "default_amount": h.get("default_amount", 0)} for h in manual_heads],
+        "employees": [{
+            "employee_id": e["employee_id"], "name": full_name(e), "designation": e.get("designation", ""),
+            "department": e.get("department", ""),
+            "values": (e.get("salary_head_values") or {}).get(template_id, {}),
+        } for e in emps],
+    }
+
+
+@router.put("/salary-templates/{template_id}/employee-values")
+async def save_employee_values(template_id: str, body: EmployeeHeadValues,
+                               current_user: dict = Depends(get_current_user)):
+    """Bulk-save per-employee amounts for this template's fixed/manual heads.
+    Stored under employee.salary_head_values[template_id] = {head_id: amount}."""
+    _require_manage(current_user)
+    tmpl = await db.salary_templates.find_one({"template_id": template_id}, {"_id": 0})
+    if not tmpl:
+        raise HTTPException(status_code=404, detail="Template not found")
+    valid_heads = {h["head_id"] for h in tmpl.get("heads", []) if h.get("source_type") in ("fixed", "manual")}
+    saved = 0
+    for emp_id, head_vals in (body.values or {}).items():
+        clean = {}
+        for hid, amt in (head_vals or {}).items():
+            if hid not in valid_heads:
+                continue
+            try:
+                clean[hid] = float(amt)
+            except (TypeError, ValueError):
+                continue
+        await db.employees.update_one(
+            {"employee_id": emp_id},
+            {"$set": {f"salary_head_values.{template_id}": clean}})
+        saved += 1
+    await log_audit(current_user, "update", "salary_template", template_id,
+                    f"Saved per-employee amounts for {saved} staff on template '{tmpl.get('name')}'")
+    return {"message": f"Saved amounts for {saved} staff member(s)"}

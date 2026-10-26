@@ -125,6 +125,24 @@ def leave_paid_days(leave: dict) -> float:
         return 0.0
 
 
+def leave_true_total(leave: dict) -> float:
+    """The FULL size of the leave request, ignoring any paid/unpaid split already
+    recorded. Used to resolve how many days a partial approval should pay."""
+    for key in ("total_days", "days"):
+        v = leave.get(key)
+        if v not in (None, ""):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+    try:
+        s = datetime.strptime((leave.get("start_date") or "")[:10], "%Y-%m-%d")
+        e = datetime.strptime((leave.get("end_date") or "")[:10], "%Y-%m-%d")
+        return float((e - s).days + 1)
+    except Exception:
+        return 0.0
+
+
 def norm_type(t: str) -> str:
     """Normalised leave-type key: case and whitespace insensitive."""
     return re.sub(r"\s+", " ", (t or "")).strip().lower()
@@ -1004,28 +1022,41 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
             "$push": {"approval_history": approval_entry}
         }
 
+        # Resolve the paid / without-pay split for the WHOLE leave. Priority:
+        #   1) an explicit choice in THIS action (LWP, or paid_days)
+        #   2) a split a previous approver (e.g. HR) already recorded on the leave
+        #   3) default — all days paid.
+        # The split is persisted on EVERY approve step (even intermediate HOD/HR ones),
+        # so it carries forward to the final approval instead of silently reverting to
+        # "full" when the final authority signs off without re-entering it.
+        true_total = leave_true_total(leave)
+        prior_paid = leave.get("paid_days")
+        if action.lwp:
+            resolved_paid, resolved_lwp = 0.0, True
+        elif action.paid_days is not None:
+            resolved_paid, resolved_lwp = max(0.0, min(float(action.paid_days), true_total)), False
+        elif leave.get("lwp"):
+            resolved_paid, resolved_lwp = 0.0, True
+        elif prior_paid is not None and (leave.get("partial_approval") or float(prior_paid) < true_total):
+            resolved_paid, resolved_lwp = max(0.0, min(float(prior_paid), true_total)), False
+        else:
+            resolved_paid, resolved_lwp = true_total, False
+        resolved_unpaid = round(true_total - resolved_paid, 1)
+        update_data["paid_days"] = resolved_paid
+        update_data["unpaid_days"] = resolved_unpaid
+        update_data["lwp"] = resolved_lwp
+        update_data["partial_approval"] = bool(resolved_unpaid > 0 and not resolved_lwp)
+
         if next_status == "approved":
             update_data["approved_by"] = current_user.get("user_id")
-            total_days = leave_paid_days(leave)
-            # Leave Without Pay: the whole leave is unpaid — it comes off the monthly
-            # attendance / payable days only, and the leave balance is left untouched.
-            if action.lwp:
-                paid_days = 0.0
-            else:
-                # Partial approval: HR can pay only some days; the rest become without-pay (LOP)
-                paid_days = total_days
-                if action.paid_days is not None:
-                    paid_days = max(0.0, min(float(action.paid_days), total_days))
-            unpaid_days = round(total_days - paid_days, 1)
-            update_data["paid_days"] = paid_days
-            update_data["unpaid_days"] = unpaid_days
-            update_data["lwp"] = bool(action.lwp)
-            if action.lwp:
+            total_days = true_total
+            paid_days = resolved_paid
+            unpaid_days = resolved_unpaid
+            if resolved_lwp:
                 approval_entry["comment"] = ((action.comment or "") +
                     f" [LEAVE WITHOUT PAY — {total_days} day(s) deducted from attendance / payable days, "
                     f"leave balance NOT deducted]").strip()
             elif unpaid_days > 0:
-                update_data["partial_approval"] = True
                 approval_entry["comment"] = ((action.comment or "") +
                     f" [Approved {paid_days} day(s) paid, {unpaid_days} day(s) without pay]").strip()
             # Deduct only the PAID days from the leave balance

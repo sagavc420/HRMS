@@ -197,14 +197,10 @@ export default function Leaves() {
   const openApprove = (leave) => {
     setLwp(false);
     setApproveMode('full');
-    if (isFinalAuthority) {
-      setApproveDialog(leave);
-      return;
-    }
     const isComp = /compensatory|comp[- ]?off/i.test(leave.leave_type || '');
     // HR / final approvers confirm eligibility & can split paid / without-pay days.
     // Comp-off always opens the dialog so even a HOD sees a lapsed-validity warning.
-    if (canEdit || isComp) {
+    if (canEdit || isComp || isFinalAuthority) {
       setApproveDialog(leave);
       setApproveMode('full');
       setPaidDaysInput('');
@@ -226,12 +222,6 @@ export default function Leaves() {
   };
 
   const confirmApprove = async () => {
-    if (isFinalAuthority) {
-      await handleApprovalAction(approveDialog.leave_id, 'approve', null,
-        lwp ? { lwp: true } : null);
-      setApproveDialog(null);
-      return;
-    }
     const total = Number(approveDialog?.days) || 0;
     let paid = null;
     if (approveMode === 'partial') {
@@ -1602,28 +1592,10 @@ export default function Leaves() {
             <DialogDescription>
               {approveDialog?.leave_type} · {approveDialog?.start_date} to {approveDialog?.end_date} · <strong>{approveDialog?.days} day(s)</strong>.
               {isFinalAuthority
-                ? ' HR has already verified this request. Approving will deduct the days from the respective leave balance.'
+                ? ' HR has already verified this request. Approve all days, or pay only some days and mark the rest without pay.'
                 : ' Check eligibility before approving. You can approve all days, or pay only some days and mark the rest without pay (as per organisation policy).'}
             </DialogDescription>
           </DialogHeader>
-          {isFinalAuthority ? (
-            <div className="space-y-3">
-              <label className="flex items-start gap-2 p-3 rounded-lg border border-amber-300 bg-amber-50 cursor-pointer">
-                <input type="checkbox" className="mt-0.5 w-4 h-4 accent-[#DC2626]" checked={lwp}
-                  onChange={e => setLwp(e.target.checked)} data-testid="final-lwp-checkbox" />
-                <span className="text-xs text-amber-900">
-                  <strong>Mark as Leave Without Pay (LWP)</strong> — the day is deducted from the
-                  monthly attendance / payable days only. Nothing is deducted from the leave balance.
-                </span>
-              </label>
-              <div className="flex justify-end gap-3" data-testid="final-approve-actions">
-              <Button variant="outline" onClick={() => setApproveDialog(null)}>Cancel</Button>
-              <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={confirmApprove} data-testid="confirm-approve-btn">
-                {lwp ? 'Approve as LWP' : 'Approve'}
-              </Button>
-              </div>
-            </div>
-          ) : (
           <>
           {/* Leave balance panel so approvers see sufficiency at a glance */}
           <div className="rounded-md border bg-slate-50 p-3" data-testid="approve-balance-panel">
@@ -1740,7 +1712,6 @@ export default function Leaves() {
             </div>
           </div>
           </>
-          )}
         </DialogContent>
       </Dialog>
 

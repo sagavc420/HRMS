@@ -377,3 +377,152 @@ def _signature_block(ws, *, start_row, last_col):
         cc = ws.cell(row=r, column=start_c, value=label)
         cc.alignment = CENTER
         cc.font = Font(name="Arial", size=9, bold=True)
+
+
+
+# ======================= TEMPLATED (CUSTOM-HEAD) STATEMENT =======================
+
+def build_templated_statement(ws, *, institute_name, title, monthly_days, heads, rows,
+                              rows_per_page=12):
+    """A salary statement whose COLUMNS come from a salary template.
+
+    heads : ordered list of {head_id, label, bucket}  (bucket: earning|deduction|info)
+    rows  : list of {name, designation, values:{head_id: number}}
+
+    Reuses the standard SGI page frame (trust/institute/title, EARNINGS/DEDUCTIONS
+    super-headers, TOTAL row, signatory footer). Three columns are always computed
+    and appended: GROSS SALARY (sum of earnings), TOTAL DEDUCTION (sum of deductions)
+    and NET PAYABLE (gross − deductions)."""
+    info = [h for h in heads if h.get("bucket") == "info"]
+    earns = [h for h in heads if h.get("bucket") == "earning"]
+    deds = [h for h in heads if h.get("bucket") == "deduction"]
+
+    # Ordered column plan: (kind, head_or_None). kind drives the value + totalling.
+    col_defs = [("sr", None), ("name", None), ("desig", None)]
+    col_defs += [("head", h) for h in info]
+    col_defs += [("head", h) for h in earns]
+    col_defs.append(("gross", None))
+    col_defs += [("head", h) for h in deds]
+    col_defs.append(("totded", None))
+    col_defs.append(("net", None))
+    col_defs.append(("sign", None))
+
+    headers = []
+    for kind, h in col_defs:
+        headers.append({"sr": "SR. NO.", "name": "NAME OF THE EMPLOYEE", "desig": "DESIGNATION",
+                        "gross": "GROSS SALARY", "totded": "TOTAL DEDUCTION", "net": "NET PAYABLE",
+                        "sign": "SIGN"}.get(kind, (h or {}).get("label", "").upper()))
+    last_col = len(headers)
+    last_letter = get_column_letter(last_col)
+
+    _title_cell(ws, 1, last_letter, TRUST_NAME, 12)
+    _title_cell(ws, 2, last_letter, institute_name, 12)
+    _title_cell(ws, 3, last_letter, title, 11)
+
+    md = ws.cell(row=4, column=last_col, value=f"MONTHLY DAYS :  {monthly_days}")
+    md.font = Font(name="Arial", size=10, bold=True)
+    md.alignment = Alignment(horizontal="right", vertical="center")
+
+    # Column index ranges for the EARNINGS / DEDUCTIONS super-headers (row 5)
+    info_start = 4
+    earn_start = info_start + len(info)
+    gross_col = earn_start + len(earns)
+    ded_start = gross_col + 1
+    totded_col = ded_start + len(deds)
+
+    def _super(c1, c2, text):
+        if c2 < c1:
+            return
+        ws.merge_cells(f"{get_column_letter(c1)}5:{get_column_letter(c2)}5")
+        cc = ws[f"{get_column_letter(c1)}5"]
+        cc.value = text
+        cc.font = Font(name="Arial", size=10, bold=True)
+        cc.alignment = CENTER; cc.fill = GREY; cc.border = BOX
+
+    if earns:
+        _super(earn_start, gross_col, "EARNINGS")
+    if deds:
+        _super(ded_start, totded_col, "DEDUCTIONS")
+
+    for idx, h in enumerate(headers, start=1):
+        cc = ws.cell(row=6, column=idx, value=h)
+        cc.font = Font(name="Arial", size=8, bold=True)
+        cc.alignment = CENTER; cc.fill = GREY; cc.border = BOX
+
+    data_start = 7
+    money_cols = {}  # col -> running sum (skip info columns in totals)
+    for ri, r in enumerate(rows):
+        row = data_start + ri
+        vals = r.get("values") or {}
+        gross = round(sum(float(vals.get(h["head_id"]) or 0) for h in earns), 2)
+        totded = round(sum(float(vals.get(h["head_id"]) or 0) for h in deds), 2)
+        net = round(gross - totded, 2)
+        for ci, (kind, h) in enumerate(col_defs, start=1):
+            cell = ws.cell(row=row, column=ci)
+            cell.border = BOX
+            cell.font = Font(name="Arial", size=9)
+            if kind == "sr":
+                cell.value = ri + 1; cell.alignment = CENTER
+            elif kind == "name":
+                cell.value = r.get("name", ""); cell.alignment = LEFT
+            elif kind == "desig":
+                cell.value = r.get("designation", ""); cell.alignment = LEFT
+                cell.font = Font(name="Arial", size=8)
+            elif kind == "sign":
+                cell.value = ""
+            else:
+                if kind == "head":
+                    v = round(float(vals.get(h["head_id"]) or 0), 2)
+                    is_info = h.get("bucket") == "info"
+                    cell.number_format = MONEY_D if is_info else MONEY
+                    if not is_info:
+                        money_cols[ci] = money_cols.get(ci, 0.0) + v
+                elif kind == "gross":
+                    v = gross; cell.number_format = MONEY; money_cols[ci] = money_cols.get(ci, 0.0) + v
+                elif kind == "totded":
+                    v = totded; cell.number_format = MONEY; money_cols[ci] = money_cols.get(ci, 0.0) + v
+                else:  # net
+                    v = net; cell.number_format = MONEY; money_cols[ci] = money_cols.get(ci, 0.0) + v
+                cell.value = v; cell.alignment = CENTER
+        ws.row_dimensions[row].height = 24
+        if (ri + 1) % rows_per_page == 0 and (ri + 1) < len(rows):
+            ws.row_breaks.append(Break(id=row))
+
+    # TOTAL row
+    total_row = data_start + len(rows)
+    t2 = ws.cell(row=total_row, column=2, value="TOTAL")
+    t2.font = Font(name="Arial", size=10, bold=True); t2.alignment = CENTER; t2.fill = GREY; t2.border = BOX
+    for ci in range(1, last_col + 1):
+        if ci == 2:
+            continue
+        cc = ws.cell(row=total_row, column=ci)
+        cc.border = BOX; cc.fill = GREY; cc.alignment = CENTER
+        cc.font = Font(name="Arial", size=9, bold=True)
+        if ci in money_cols:
+            cc.value = round(money_cols[ci], 2); cc.number_format = MONEY
+
+    # Column widths
+    ws.column_dimensions["A"].width = 6
+    ws.column_dimensions["B"].width = 32
+    ws.column_dimensions["C"].width = 20
+    for ci, (kind, h) in enumerate(col_defs, start=1):
+        if kind in ("sr", "name", "desig"):
+            continue
+        label = headers[ci - 1]
+        ws.column_dimensions[get_column_letter(ci)].width = max(10, min(16, len(label) // 2 + 8))
+    ws.row_dimensions[5].height = 20
+    ws.row_dimensions[6].height = 42
+
+    ws.print_title_rows = "1:6"
+    ws.freeze_panes = f"A{data_start}"
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = 8  # A3
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    ws.print_options.horizontalCentered = True
+    ws.page_margins = PageMargins(left=0.2, right=0.2, top=0.5, bottom=0.6, header=0.3, footer=0.3)
+    ws.oddFooter.center.text = "        ".join(SIGNATORIES)
+    ws.oddFooter.right.text = "Page &P of &N"
+    ws.evenFooter.center.text = ws.oddFooter.center.text
+    ws.evenFooter.right.text = ws.oddFooter.right.text
