@@ -1523,7 +1523,11 @@ async def modify_employee_leave_balance(
     old_total = existing.get("total", 0) if existing else 0
     used = existing.get("used", 0) if existing else 0
     if add_days is not None:
-        # Additive mode (comp-off etc.): add to what's already available
+        # Additive mode (comp-off etc.): add to what's already available.
+        # Guard: never accept a non-positive add — it would silently REDUCE an existing
+        # balance without a ledger entry (the user requires existing comp-offs stay intact).
+        if float(add_days) <= 0:
+            raise HTTPException(status_code=400, detail="Days to add must be greater than 0")
         new_total = float(old_total) + float(add_days)
     if new_total is None:
         raise HTTPException(status_code=400, detail="Provide new_total or add_days")
@@ -1537,6 +1541,7 @@ async def modify_employee_leave_balance(
 
     # Comp-off credits carry 1-month validity from the WORKED-ON-HOLIDAY date (or credit date)
     if "compensatory" in leave_type.lower() and new_total > old_total:
+        credited_days = round(new_total - old_total, 2)
         _today = datetime.now(timezone.utc)
         worked_on = comp_off_date or _today.strftime("%Y-%m-%d")
         try:
@@ -1548,7 +1553,7 @@ async def modify_employee_leave_balance(
         await db.comp_off_credits.insert_one({
             "credit_id": f"cok_{uuid.uuid4().hex[:10]}",
             "employee_id": employee_id, "leave_type": leave_type,
-            "days": new_total - old_total,
+            "days": credited_days,
             "consumed": 0.0,
             "worked_on": worked_on,
             "credited_on": _today.strftime("%Y-%m-%d"), "expires_at": _exp,
@@ -1559,7 +1564,7 @@ async def modify_employee_leave_balance(
         new_balance = synced["available"]
         await push_notification(
             title="🕐 Comp-Off Credited (valid 1 month)",
-            message=f"{new_total - old_total} compensatory off day(s) credited for working on {worked_on}. Valid until {_exp} — apply before expiry or the balance lapses.",
+            message=f"{credited_days} compensatory off day(s) credited for working on {worked_on}. Valid until {_exp} — apply before expiry or the balance lapses.",
             ntype="comp_off", employee_id=employee_id,
             sender_name=current_user.get("name") or "HR")
     

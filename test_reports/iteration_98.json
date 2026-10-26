@@ -1,0 +1,34 @@
+{
+  "summary": "Frontend E2E test of new 'Add Comp-Off' button + dialog in Leave Policy > Comp-Off Register (super_admin). Seeded temp staff TESTCOADD01 on entity_a1b1dc51 with 1 existing credit (cok_045e638010, 1d, worked 2026-10-21, expires 2026-11-21). Via UI: opened dialog, searched staff, selected, entered 2 days / worked 2026-10-24 / reason, submitted. Toast 'Added 2 comp-off day(s) for TESTCoAdd Staff' shown, dialog closed, register refreshed showing both credits and balance 3. DB + GET /api/comp-off/register confirmed original credit byte-identical and new credit cok_5b08d76c62 (2d, exp 2026-11-24) appended; leave_balances total/balance=3. Validation toasts (no staff, 0 days), Change staff, Esc-close all work. Temp data cleaned up.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "PUT /api/employees/{id}/leave-balance", "issue": "add_days not validated server-side (negative/zero add_days accepted; negative silently reduces total without ledger row). Frontend guards it, but backend should reject add_days <= 0."},
+      {"endpoint": "PUT /api/employees/{id}/leave-balance", "issue": "Notification text uses (synced new_total - old leave_balances.total) for credited days; if leave_balances.total had drifted from the ledger the message shows a wrong number. Use add_days / inserted credit days instead."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Add Comp-Off dialog", "issues": ["Worked-on date uses native <input type=date> rather than shadcn Calendar/Popover (consistent with rest of app, minor).", "Cancel button lacks data-testid.", "Staff list shows only first 50 matches with no hint that more exist (search narrows it, acceptable)."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/coadd_setup.py"],
+  "action_items": [
+    "Optional: backend reject add_days <= 0 in PUT /employees/{id}/leave-balance",
+    "Optional: use credited days (add_days) in comp-off notification message",
+    "Optional: add data-testid to dialog Cancel button"
+  ],
+  "critical_code_review_comments": [
+    "Additive path is correct: new comp_off_credits row inserted, existing credits untouched, balance re-synced from ledger.",
+    "Dialog employee fetch without selected entity uses ?is_active=true (fine); with entity it relies on default is_active=True — OK.",
+    "Register intentionally lists only staff with comp-off involvement, so newly credited staff appear after add (verified)."
+  ],
+  "updated_files": ["/app/backend/tests/coadd_setup.py"],
+  "success_rate": {"backend": "N/A (frontend only)", "frontend": "100%"},
+  "seed_data_creation": "Temp employee TESTCOADD01 + 2 credits created and fully deleted (employees, comp_off_credits, leave_balances, leave_policy_logs, notifications).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Use `python3 /app/backend/tests/coadd_setup.py setup|show|cleanup` to seed/inspect/clean a temp staff with one comp-off credit. UI path: /leave-policy > tab-comp-off-register > co-register-add-btn > co-add-staff-search > co-add-staff-<id> > co-add-days/co-add-worked-date/co-add-reason > co-add-submit."
+}

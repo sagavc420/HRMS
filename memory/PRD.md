@@ -194,4 +194,16 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   (payroll/attendance/scope) but IS returned when selected directly. Default off = zero change to existing data.
   Toggle in Branches entity edit (`branches-form-independent`, saved via PUT /api/entities/{id}).
   ACTION FOR USER (production): open the ITI institute in Branches → turn on "Separate / independent institute"
+
+## Add Comp-Off from the register (Iter 100 — 2026-06)
+- Removing the Employee Leaves tab removed the only UI to credit a comp-off. Restored via an "Add Comp-Off"
+  button + dialog INSIDE the Comp-Off Register tab (`components/CompOffRegister.js`, button
+  `co-register-add-btn`, dialog `co-register-add-dialog`). Shown only to hr/admin/super_admin
+  (`canAdd` prop from LeavePolicy).
+- Dialog: searchable staff picker (from `GET /api/employees?entity_id=..&include_descendants=true`),
+  comp-off days, worked-on date, reason. Submits `PUT /api/employees/{id}/leave-balance?leave_type=Compensatory Off&add_days=X&comp_off_date=Y`.
+- ADDITIVE ONLY: the endpoint inserts a NEW `comp_off_credits` ledger row and re-syncs the balance from the
+  ledger — existing credits are never altered/removed (verified: add #2 kept credit #1 byte-identical, balance summed).
+- Hardening: `PUT /employees/{id}/leave-balance` now rejects `add_days <= 0` (a negative add would silently
+  reduce a balance with no ledger row); comp-off notification now reports the actual credited days.
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
