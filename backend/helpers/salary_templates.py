@@ -24,6 +24,7 @@ FIELD_CATALOG = [
     {"key": "ctc_hra", "label": "H.R.A. (fixed CTC)", "bucket": "earning"},
     {"key": "ctc_gross", "label": "Gross Salary (fixed CTC)", "bucket": "earning"},
     {"key": "basic", "label": "Basic (earned)", "bucket": "earning"},
+    {"key": "agp", "label": "A.G.P. (earned)", "bucket": "earning"},
     {"key": "da", "label": "D.A. (earned)", "bucket": "earning"},
     {"key": "hra", "label": "H.R.A. (earned)", "bucket": "earning"},
     {"key": "cla", "label": "C.L.A. (earned)", "bucket": "earning"},
@@ -60,12 +61,21 @@ def field_values(emp: dict, p: dict, ctc: dict, monthly_days: float) -> Dict[str
     """All built-in field values for one employee's month."""
     basic_e = float(p.get("basic_salary") or 0)
     da_e = float(p.get("da") or 0)
+    present = float(p.get("payable_days") or p.get("present_days") or 0)
+    md = float(p.get("month_days") or p.get("working_days") or monthly_days or 0)
+    # Earned A.G.P.: use the stored value if payroll carries one, else prorate the CTC A.G.P.
+    if p.get("agp") not in (None, ""):
+        agp_e = float(p.get("agp"))
+    elif md:
+        agp_e = round(float(ctc.get("agp", 0)) * present / md, 2)
+    else:
+        agp_e = float(ctc.get("agp", 0))
     return {
-        "present_days": float(p.get("payable_days") or p.get("present_days") or 0),
-        "monthly_days": float(p.get("month_days") or p.get("working_days") or monthly_days or 0),
+        "present_days": present,
+        "monthly_days": md,
         "ctc_basic": ctc.get("pay", 0), "ctc_gross_basic": ctc.get("gross_basic", 0),
         "ctc_da": ctc.get("da", 0), "ctc_hra": ctc.get("hra", 0), "ctc_gross": ctc.get("gross", 0),
-        "basic": basic_e, "da": da_e, "hra": float(p.get("hra") or 0),
+        "basic": basic_e, "agp": agp_e, "da": da_e, "hra": float(p.get("hra") or 0),
         "cla": float(p.get("cla") or 0), "hod_allowance": float(p.get("hod_allowance") or 0),
         "special_allowance": float(p.get("special_allowance") or p.get("allowance") or 0),
         "basic_da": basic_e + da_e, "arrears": float(p.get("arrears") or 0),

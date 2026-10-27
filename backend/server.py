@@ -127,6 +127,11 @@ async def startup_db():
                 logging.warning("SELF-HEAL: restored super_admin role to sagar.chavan@sginstitute.in")
     except Exception as e:
         logging.error(f"super-admin self-heal check failed: {e}")
+    try:
+        from helpers.seed_salary_templates import ensure_default_salary_templates
+        await ensure_default_salary_templates()
+    except Exception as e:
+        logging.error(f"salary-template seed failed: {e}")
     asyncio.create_task(daily_jobs_loop())
 
 @app.on_event("shutdown")

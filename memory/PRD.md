@@ -271,4 +271,21 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   shows status ∈ {pending, pending_l2, pending_l3}. All role branches set scope_locked.
 - Verified via API: an orphan On-Duty with a drifted entity_id is now visible to HR (all-leaves), HOD
   (all-leaves) and super_admin (pending queue + all-leaves) — so it can be rejected/cancelled and re-applied.
+
+## Starter salary templates seeded (Iter 103 — 2026-06)
+- Created two ready-made templates from the user's uploaded sheets via a one-time startup seed
+  (`helpers/seed_salary_templates.py`, called from server.py startup; guarded by
+  `app_migrations.seed_salary_templates_v1` so it runs once per DB and never recreates a deleted one):
+  1. **Teaching (Engineering)** — all columns from payroll fields: Present Days, Pay, A.G.P., D.A., H.R.A.,
+     C.L.A., H.O.D. Allowance, Special Allowance, Arrears | PF, Profession Tax, ESIC, TDS, Advance,
+     Electricity, Local Mart Deduction.
+  2. **Gurumauli Services** — Monthly Days, Earned Basic+D.A. (field), H.R.A. (field), Washing/Special/
+     Service Charges/Arrears (fixed per-employee) | ESIC @3.25% (formula: 3.25% of Basic+DA),
+     Bus Charges/Canteen Allowance/Conveyance Allowance/Advance (fixed per-employee).
+- Added `agp` (earned, prorated from CTC) to the salary-template FIELD_CATALOG for the Teaching sheet.
+- appointment_types left EMPTY intentionally — HR assigns each template to its real appointment type in
+  the builder so payroll routing is never mis-guessed. Templates are inert until assigned.
+- Verified: both seeded (idempotent); Gurumauli generation E2E correct (Gross 13163, ESIC 325, Net 10188).
+- ACTION FOR USER: deploy so production runs the seed, then open each template → assign its appointment
+  type; for Gurumauli, enter each person's Washing/Service/Bus/Canteen/Conveyance amounts in "Per-employee amounts".
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
