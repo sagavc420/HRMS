@@ -257,4 +257,18 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 - Duplicate-apply guard (`POST /leaves`) is working as intended: blocks only overlapping dates whose
   status is NOT rejected/cancelled, so the same day can't be double-applied but re-apply after rejection works.
 - Verified via API: On-Duty(0 bal)→paid, no row; Medical(bal5)→deduct1; Medical(bal0)→paid, deduct0; LWP→no deduct.
+
+## Invisible/orphan leave request fix (Iter 102 — 2026-06)
+- Symptom: a staff member (e.g. Suhas Patil) got "Duplicate request: On-Duty already exists (pending)"
+  on re-apply, yet the pending request appeared in NO approver queue (HOD / HR / super_admin).
+- Root cause: the duplicate guard (`POST /leaves`) matches only by employee_id (no scope), but the leave
+  LIST queues (`GET /leaves`) scoped by the leave document's denormalised `entity_id`, which drifts when
+  staff move between branches/wings — hiding valid pending requests from HOD & HR. Super_admin's pending
+  queue also returned [] when the role mapped to no hierarchy level.
+- Fix (`routes/leaves.py get_leave_requests`): HOD now scopes by department staff across the institute
+  subtree, matched by employee_id ONLY (drops the stale leave entity_id filter); HR now uses `_institute_scope`
+  (entity-subtree OR employee-master union, same guard as Principal); super_admin/admin pending queue always
+  shows status ∈ {pending, pending_l2, pending_l3}. All role branches set scope_locked.
+- Verified via API: an orphan On-Duty with a drifted entity_id is now visible to HR (all-leaves), HOD
+  (all-leaves) and super_admin (pending queue + all-leaves) — so it can be rejected/cancelled and re-applied.
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
