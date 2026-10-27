@@ -14,6 +14,8 @@ from auth import get_current_user, require_permission, check_permission, hash_pa
 from helpers.lookup import find_employee_by_email
 from routes.notifications import push_notification
 from config import DEFAULT_LEAVE_APPROVAL_HIERARCHY, ALWAYS_AVAILABLE_LEAVE_TYPES
+
+_ALWAYS_AVAILABLE_LOWER = {t.strip().lower() for t in ALWAYS_AVAILABLE_LEAVE_TYPES}
 from models import (ApprovalHierarchy, ApprovalHierarchyCreate, ApprovalHierarchyUpdate,
                     ApprovalLevel, LeaveApprovalAction, LeaveRequest, LeaveRequestCreate)
 from pydantic import BaseModel
@@ -1087,17 +1089,32 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
                         await comp_off.consume(leave["employee_id"], leave["leave_type"],
                                                paid_days, leave_id, allow_expired=True)
                     else:
-                        available = comp_off.summarise(
-                            await comp_off.credits_of(leave["employee_id"]))["available"] \
-                            if comp_off.is_comp_off(leave["leave_type"]) else None
-                        if available is not None and available + 0.001 < paid_days:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"Only {available} live comp-off day(s) available against {paid_days} requested. "
-                                       f"Approve fewer days, or use the special provision if the validity has lapsed "
-                                       f"(HR / Super Admin).")
-                        await adjust_leave_balance(leave["employee_id"], leave["leave_type"], paid_days,
-                                                   f"approval {leave_id}", leave_id=leave_id)
+                        if comp_off.is_comp_off(leave["leave_type"]):
+                            available = comp_off.summarise(
+                                await comp_off.credits_of(leave["employee_id"]))["available"]
+                            if available + 0.001 < paid_days:
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail=f"Only {available} live comp-off day(s) available against {paid_days} requested. "
+                                           f"Approve fewer days, or use the special provision if the validity has lapsed "
+                                           f"(HR / Super Admin).")
+                            await adjust_leave_balance(leave["employee_id"], leave["leave_type"], paid_days,
+                                                       f"approval {leave_id}", leave_id=leave_id)
+                        else:
+                            # On-Duty / Medical / Casual etc. are approved by HR as PAID days.
+                            # Deduct only what the balance actually holds so it can never go
+                            # negative and `used` never exceeds the allotment. On-Duty / Medical
+                            # with a 0 balance therefore deduct nothing yet still stay fully paid
+                            # (the day counts as paid in attendance & payroll via paid_days).
+                            deduct = paid_days
+                            if leave["leave_type"].strip().lower() in _ALWAYS_AVAILABLE_LOWER:
+                                bdoc = await _find_balance_doc(leave["employee_id"], leave["leave_type"])
+                                avail = max(float((bdoc or {}).get("total") or 0)
+                                            - float((bdoc or {}).get("used") or 0), 0)
+                                deduct = min(paid_days, avail)
+                            if deduct > 0:
+                                await adjust_leave_balance(leave["employee_id"], leave["leave_type"], deduct,
+                                                           f"approval {leave_id}", leave_id=leave_id)
     else:
         update_data = {
             "status": "rejected",

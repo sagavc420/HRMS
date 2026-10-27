@@ -245,4 +245,16 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   per template; computed Gross/Deduction/Net correct; scope guard drops bogus employee ids.
 - BACKLOG (optional, flagged by QA): clarify formula base 'gross_earned' vs the sheet's computed GROSS column;
   warn on two templates claiming the same appointment type; templates are currently global (not entity-scoped).
+
+## On-Duty / Medical paid-grant + LWP no-deduct (Iter 101 — 2026-06)
+- On-Duty / Medical (and other always-available types) are approved by HR as PAID. On approval the
+  balance deduction is now CLAMPED to the available balance (`routes/leaves.py` approval block):
+  On-Duty / Medical with a 0 balance deduct nothing, create no balance row, and never go negative —
+  yet the day stays fully paid (paid_days = full), so attendance/payroll count it as paid. Medical with
+  a real balance still deducts up to what's available. Scoped via `_ALWAYS_AVAILABLE_LOWER`.
+- LWP confirmed/behaving correctly: marking a day LWP sets paid_days=0 → NO leave-balance deduction;
+  only attendance/payable days are reduced. Verified: LWP on Casual left balance (10,0) untouched.
+- Duplicate-apply guard (`POST /leaves`) is working as intended: blocks only overlapping dates whose
+  status is NOT rejected/cancelled, so the same day can't be double-applied but re-apply after rejection works.
+- Verified via API: On-Duty(0 bal)→paid, no row; Medical(bal5)→deduct1; Medical(bal0)→paid, deduct0; LWP→no deduct.
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
