@@ -14,7 +14,7 @@ from auth import get_current_user
 from helpers.audit import log_audit
 from helpers.names import full_name
 from helpers.entity_tree import get_descendant_entity_ids
-from helpers.salary_templates import FIELD_CATALOG, FORMULA_BASES, FIELD_KEYS
+from helpers.salary_templates import FIELD_CATALOG, FORMULA_BASES, FIELD_KEYS, head_value
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -51,6 +51,57 @@ class SalaryTemplateIn(BaseModel):
 class EmployeeHeadValues(BaseModel):
     # { employee_id: { head_id: amount } }
     values: dict
+
+
+class PreviewIn(BaseModel):
+    heads: List[SalaryHead] = []
+
+
+_DEMO_PROFILES = [
+    {"_name": "Ramesh S. Kulkarni", "_desig": "Assistant Professor", "present_days": 31,
+     "basic": 42000, "agp": 7000, "da": 38000, "hra": 4000, "cla": 800, "hod_allowance": 0,
+     "special_allowance": 2000, "arrears": 0, "pf": 1800, "professional_tax": 200, "esic": 0,
+     "tds": 2500, "advance": 0, "electricity": 150, "local_mart": 100, "bus_charges": 500, "staff_quarters": 0},
+    {"_name": "Sunita A. Patil", "_desig": "Lab Assistant", "present_days": 29,
+     "basic": 18000, "agp": 0, "da": 14000, "hra": 2000, "cla": 0, "hod_allowance": 0,
+     "special_allowance": 1000, "arrears": 0, "pf": 1800, "professional_tax": 200, "esic": 455,
+     "tds": 0, "advance": 1000, "electricity": 100, "local_mart": 50, "bus_charges": 300, "staff_quarters": 0},
+    {"_name": "Imran K. Shaikh", "_desig": "Clerk", "present_days": 31,
+     "basic": 10000, "agp": 0, "da": 0, "hra": 2000, "cla": 0, "hod_allowance": 0,
+     "special_allowance": 2000, "arrears": 0, "pf": 0, "professional_tax": 200, "esic": 325,
+     "tds": 0, "advance": 0, "electricity": 0, "local_mart": 0, "bus_charges": 150, "staff_quarters": 0},
+]
+
+
+@router.post("/salary-templates/preview")
+async def preview_template(body: PreviewIn, current_user: dict = Depends(get_current_user)):
+    """Render a template against 3 demo staff so HR can see the sheet before saving/downloading.
+    Accepts the heads directly, so it previews the in-progress (unsaved) builder too."""
+    _require_manage(current_user)
+    heads = _clean_heads(body.heads)
+    md = 31.0
+    rows = []
+    for i, d in enumerate(_DEMO_PROFILES):
+        fv = {k: 0.0 for k in FIELD_KEYS}
+        fv.update({k: float(v) for k, v in d.items() if not k.startswith("_")})
+        fv["monthly_days"] = md
+        fv["basic_da"] = fv["basic"] + fv["da"]
+        fv["ctc_basic"] = fv["basic"]
+        fv["ctc_da"] = fv["da"]
+        fv["ctc_hra"] = fv["hra"]
+        fv["ctc_gross_basic"] = fv["basic"] + fv["agp"]
+        fv["gross_earned"] = (fv["basic"] + fv["agp"] + fv["da"] + fv["hra"] + fv["cla"]
+                              + fv["hod_allowance"] + fv["special_allowance"] + fv["arrears"])
+        fv["ctc_gross"] = fv["gross_earned"]
+        overrides = {}
+        for h in heads:
+            if h["source_type"] in ("fixed", "manual") and not float(h.get("default_amount") or 0):
+                overrides[h["head_id"]] = ([1500, 1200, 900][i] if h["bucket"] == "earning"
+                                           else [300, 250, 200][i])
+        values = {h["head_id"]: head_value(h, fv, overrides, md) for h in heads}
+        rows.append({"name": d["_name"], "designation": d["_desig"], "values": values})
+    columns = [{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"]} for h in heads]
+    return {"columns": columns, "rows": rows}
 
 
 def _clean_heads(heads: List[SalaryHead]) -> list:

@@ -14,7 +14,7 @@ import {
 import { MultiSelect } from '../components/MultiSelect';
 import { toast } from 'sonner';
 import {
-  Plus, Trash2, Pencil, ArrowUp, ArrowDown, Table2, Users, Loader2, GripVertical, Save
+  Plus, Trash2, Pencil, ArrowUp, ArrowDown, Table2, Users, Loader2, GripVertical, Save, Eye
 } from 'lucide-react';
 
 const getHeaders = () => {
@@ -55,6 +55,37 @@ export default function SalaryTemplates() {
   const [gridRows, setGridRows] = useState([]);
   const [gridLoading, setGridLoading] = useState(false);
   const [gridSaving, setGridSaving] = useState(false);
+
+  // preview dialog
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewData, setPreviewData] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewTitle, setPreviewTitle] = useState('');
+
+  const cleanedHeads = (heads) => heads.map(h => ({
+    ...h,
+    formula_percent: h.formula_percent === '' || h.formula_percent == null ? 0 : (parseFloat(h.formula_percent) || 0),
+    default_amount: h.default_amount === '' || h.default_amount == null ? 0 : (parseFloat(h.default_amount) || 0),
+  }));
+
+  const doPreview = async (heads, title) => {
+    const list = (heads || []).filter(h => (h.label || '').trim());
+    if (!list.length) { toast.error('Add at least one column to preview'); return; }
+    setPreviewTitle(title || 'Salary Sheet Preview');
+    setPreviewOpen(true); setPreviewData(null); setPreviewLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-templates/preview`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+        body: JSON.stringify({ heads: cleanedHeads(list) }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        const msg = Array.isArray(d.detail) ? (d.detail[0]?.msg || 'Invalid') : (d.detail || 'Preview failed');
+        throw new Error(msg);
+      }
+      setPreviewData(d);
+    } catch (e) { toast.error(e.message); setPreviewOpen(false); } finally { setPreviewLoading(false); }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -229,6 +260,9 @@ export default function SalaryTemplates() {
                 <Button size="sm" variant="outline" onClick={() => openEdit(t)} data-testid={`edit-template-${t.template_id}`}>
                   <Pencil className="w-3.5 h-3.5 mr-1" /> Edit columns
                 </Button>
+                <Button size="sm" variant="outline" onClick={() => doPreview(t.heads, t.name)} data-testid={`preview-template-${t.template_id}`}>
+                  <Eye className="w-3.5 h-3.5 mr-1" /> Preview
+                </Button>
                 <Button size="sm" variant="outline" onClick={() => openValues(t)} data-testid={`values-template-${t.template_id}`}>
                   <Users className="w-3.5 h-3.5 mr-1" /> Per-employee amounts
                 </Button>
@@ -362,6 +396,9 @@ export default function SalaryTemplates() {
           )}
           <DialogFooter>
             <Button variant="ghost" onClick={() => { setForm(null); setEditing(null); }} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => doPreview(form.heads, form.name || 'Salary Sheet Preview')} disabled={saving} data-testid="preview-builder-btn">
+              <Eye className="w-4 h-4 mr-1.5" /> Preview
+            </Button>
             <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={saveTemplate} disabled={saving} data-testid="save-template-btn">
               {saving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Save className="w-4 h-4 mr-1.5" />} Save Template
             </Button>
@@ -420,6 +457,84 @@ export default function SalaryTemplates() {
                 {gridSaving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Save className="w-4 h-4 mr-1.5" />} Save Amounts
               </Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* ---------------- Preview dialog (demo data) ---------------- */}
+      <Dialog open={previewOpen} onOpenChange={(v) => { if (!v) { setPreviewOpen(false); setPreviewData(null); } }}>
+        <DialogContent className="max-w-[95vw] lg:max-w-6xl max-h-[92vh] overflow-y-auto" data-testid="template-preview-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Eye className="w-5 h-5 text-emerald-600" /> {previewTitle}</DialogTitle>
+            <DialogDescription>Sample layout with 3 demo staff. GROSS, TOTAL DEDUCTION and NET are calculated automatically. Real figures come from payroll + the amounts you enter per employee.</DialogDescription>
+          </DialogHeader>
+          {previewLoading ? (
+            <div className="flex items-center gap-2 text-slate-400 py-12 justify-center"><Loader2 className="w-5 h-5 animate-spin" /> Building preview…</div>
+          ) : !previewData ? null : (() => {
+            const info = previewData.columns.filter(c => c.bucket === 'info');
+            const earns = previewData.columns.filter(c => c.bucket === 'earning');
+            const deds = previewData.columns.filter(c => c.bucket === 'deduction');
+            const money = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const sumFor = (row, cols) => cols.reduce((s, c) => s + Number(row.values[c.head_id] || 0), 0);
+            const totals = {};
+            [...info, ...earns, ...deds].forEach(c => { totals[c.head_id] = previewData.rows.reduce((s, r) => s + Number(r.values[c.head_id] || 0), 0); });
+            let gGross = 0, gDed = 0, gNet = 0;
+            return (
+              <div className="overflow-x-auto border rounded-lg" data-testid="preview-table-wrap">
+                <table className="text-xs border-collapse" data-testid="preview-table">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th className="border px-2 py-1.5 font-semibold text-left sticky left-0 bg-slate-100" colSpan={3}>Employee</th>
+                      {info.map(c => <th key={c.head_id} className="border px-2 py-1.5 font-semibold bg-slate-100">{c.label}</th>)}
+                      {earns.length > 0 && <th className="border px-2 py-1 font-bold bg-emerald-50 text-emerald-800" colSpan={earns.length + 1}>EARNINGS</th>}
+                      {deds.length > 0 && <th className="border px-2 py-1 font-bold bg-rose-50 text-rose-800" colSpan={deds.length + 1}>DEDUCTIONS</th>}
+                      <th className="border px-2 py-1 font-bold bg-slate-200">NET</th>
+                    </tr>
+                    <tr className="bg-slate-50">
+                      <th className="border px-2 py-1.5 font-semibold text-left">#</th>
+                      <th className="border px-2 py-1.5 font-semibold text-left">Name</th>
+                      <th className="border px-2 py-1.5 font-semibold text-left">Designation</th>
+                      {info.map(c => <th key={c.head_id} className="border px-2 py-1.5 whitespace-nowrap">{c.label}</th>)}
+                      {earns.map(c => <th key={c.head_id} className="border px-2 py-1.5 whitespace-nowrap text-right">{c.label}</th>)}
+                      {earns.length > 0 && <th className="border px-2 py-1.5 whitespace-nowrap text-right font-bold">GROSS</th>}
+                      {deds.map(c => <th key={c.head_id} className="border px-2 py-1.5 whitespace-nowrap text-right">{c.label}</th>)}
+                      {deds.length > 0 && <th className="border px-2 py-1.5 whitespace-nowrap text-right font-bold">TOTAL DED.</th>}
+                      <th className="border px-2 py-1.5 whitespace-nowrap text-right font-bold">NET PAYABLE</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {previewData.rows.map((r, idx) => {
+                      const gross = sumFor(r, earns), ded = sumFor(r, deds), net = gross - ded;
+                      gGross += gross; gDed += ded; gNet += net;
+                      return (
+                        <tr key={idx} className="hover:bg-slate-50">
+                          <td className="border px-2 py-1 text-center">{idx + 1}</td>
+                          <td className="border px-2 py-1 whitespace-nowrap font-medium">{r.name}</td>
+                          <td className="border px-2 py-1 whitespace-nowrap text-slate-500">{r.designation}</td>
+                          {info.map(c => <td key={c.head_id} className="border px-2 py-1 text-center">{money(r.values[c.head_id])}</td>)}
+                          {earns.map(c => <td key={c.head_id} className="border px-2 py-1 text-right">{money(r.values[c.head_id])}</td>)}
+                          {earns.length > 0 && <td className="border px-2 py-1 text-right font-semibold bg-emerald-50/50">{money(gross)}</td>}
+                          {deds.map(c => <td key={c.head_id} className="border px-2 py-1 text-right">{money(r.values[c.head_id])}</td>)}
+                          {deds.length > 0 && <td className="border px-2 py-1 text-right font-semibold bg-rose-50/50">{money(ded)}</td>}
+                          <td className="border px-2 py-1 text-right font-bold bg-slate-100">{money(net)}</td>
+                        </tr>
+                      );
+                    })}
+                    <tr className="bg-slate-100 font-bold">
+                      <td className="border px-2 py-1 text-center" colSpan={3}>TOTAL</td>
+                      {info.map(c => <td key={c.head_id} className="border px-2 py-1 text-center">—</td>)}
+                      {earns.map(c => <td key={c.head_id} className="border px-2 py-1 text-right">{money(totals[c.head_id])}</td>)}
+                      {earns.length > 0 && <td className="border px-2 py-1 text-right">{money(gGross)}</td>}
+                      {deds.map(c => <td key={c.head_id} className="border px-2 py-1 text-right">{money(totals[c.head_id])}</td>)}
+                      {deds.length > 0 && <td className="border px-2 py-1 text-right">{money(gDed)}</td>}
+                      <td className="border px-2 py-1 text-right">{money(gNet)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setPreviewOpen(false); setPreviewData(null); }}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

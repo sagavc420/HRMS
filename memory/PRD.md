@@ -288,4 +288,13 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 - Verified: both seeded (idempotent); Gurumauli generation E2E correct (Gross 13163, ESIC 325, Net 10188).
 - ACTION FOR USER: deploy so production runs the seed, then open each template → assign its appointment
   type; for Gurumauli, enter each person's Washing/Service/Bus/Canteen/Conveyance amounts in "Per-employee amounts".
+
+## Salary template live preview (Iter 104 — 2026-06)
+- Added `POST /api/salary-templates/preview` (`routes/salary_templates.py`) — renders the given heads
+  against 3 built-in demo staff and returns {columns, rows} with field/formula/fixed heads resolved.
+  Accepts heads directly, so it previews the in-progress (unsaved) builder too.
+- Frontend (`pages/SalaryTemplates.js`): "Preview" button on each template card (`preview-template-{id}`)
+  and in the builder footer (`preview-builder-btn`) → opens a modal (`template-preview-dialog`) showing the
+  sheet layout with EARNINGS/DEDUCTIONS grouping, per-row GROSS/TOTAL DED./NET and a TOTAL row.
+- Verified: preview of the seeded Gurumauli template returns 3 rows; ESIC @3.25% computes (2600 on 80000 Basic+DA).
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
