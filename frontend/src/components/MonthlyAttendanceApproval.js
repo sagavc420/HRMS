@@ -8,7 +8,7 @@
  *   4. Employee snapshot — filters (department + salary_type), inline-edit per row,
  *      live payable_days calculation
  */
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -271,12 +271,14 @@ export function MonthlyAttendanceApproval({ entityId }) {
   const [whyRow, setWhyRow] = useState(null);   // employee whose payable-day breakdown is open
   const [filterDept, setFilterDept] = useState('all');
   const [filterType, setFilterType] = useState('all');
+  const reqRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!entityId) {
       toast.error('Pick an Institute / Branch in the top selector first.');
       return;
     }
+    const reqId = ++reqRef.current;   // ignore responses from an older month/entity
     setLoading(true);
     try {
       const [statusRes, holRes] = await Promise.all([
@@ -286,17 +288,19 @@ export function MonthlyAttendanceApproval({ entityId }) {
           { headers: headers(), credentials: 'include' }),
       ]);
       const d = await safeJson(statusRes);
+      if (reqId !== reqRef.current) return;   // a newer request started — drop this stale one
       if (!statusRes.ok) throw new Error(d.detail || 'Failed to load monthly approval status');
       setData(d);
       setLateRatio(d.late_to_day_ratio || 3);
       const hols = await safeJson(holRes);
+      if (reqId !== reqRef.current) return;
       setHolidays(Array.isArray(hols) ? hols : []);
       // NOTE: pending overrides are intentionally KEPT across refreshes (e.g. after toggling
       // a holiday) — they are only cleared when the month/entity changes or after locking.
     } catch (e) {
-      toast.error(e.message);
+      if (reqId === reqRef.current) toast.error(e.message);
     } finally {
-      setLoading(false);
+      if (reqId === reqRef.current) setLoading(false);
     }
   }, [entityId, month]);
 
@@ -304,8 +308,9 @@ export function MonthlyAttendanceApproval({ entityId }) {
     if (entityId) refresh();
   }, [entityId, month, refresh]);
 
-  // Clear pending overrides only when switching month / entity
-  useEffect(() => { setOverrides({}); }, [entityId, month]);
+  // Clear pending overrides + any stale snapshot/open panel when switching month / entity
+  // so an open tally panel can never act on a previous month's rows.
+  useEffect(() => { setOverrides({}); setData(null); setWhyRow(null); }, [entityId, month]);
 
   const approve = async () => {
     if (!entityId) return;
@@ -771,7 +776,7 @@ export function MonthlyAttendanceApproval({ entityId }) {
             <PayableTallyPanel
               row={r}
               entityId={entityId}
-              month={month}
+              month={data?.month || month}
               locked={locked}
               onChanged={refresh}
             />

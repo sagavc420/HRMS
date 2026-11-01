@@ -1,0 +1,50 @@
+{
+  "summary": "Frontend-only test of 4 changes (Leaves month filter/Show all, Status Report PAY abbreviations, Monthly Approval new HR day-actions, payable calc). All requested flows PASS end-to-end in UI as super admin on entity_a1b1dc51. Found 1 pre-existing but HIGH-impact race condition in Monthly Approval month switching (stale response overwrites newer month), plus minor issues.",
+  "backend_issues": {"critical": [], "minor": [
+    {"endpoint": "POST /api/attendance/monthly-approval/{entity}/{month}/day-action (leave / half_leave_lwp)", "issue": "Full-day Leave (paid) was accepted against 'Casual Leave (bal 0)' with no warning — paid leave is deducted beyond available balance. Confirm if HR override is intended; otherwise block or warn."}
+  ]},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "MonthlyAttendanceApproval.refresh()", "issue": "Race condition: on tab open the current month (2026-11) is fetched (twice); if the user changes the month picker to 2026-10 the late-arriving 2026-11 response overwrites state. Reproduced 2/2: picker showed 2026-10 / banner 'Pending HR Approval for 2026-10' but table+tally showed 30 days, unaccounted chips '02/11, 03/11…', and day-cells were labelled 2026-10-01..30 using NOVEMBER codes. Clicking a day-action in this state would POST to month=2026-10 with dates derived from November codes (wrong-day writes). Clicking Refresh fixes it. Fix: add a request-id/AbortController guard in refresh() (ignore response if month/entity changed) and/or build day-cell ISO dates from data.month not the component month.", "selector": "[data-testid=ma-month-picker], [data-testid^=day-cell-]", "priority": "HIGH"}
+    ],
+    "integration_issues": [
+      {"flow": "Leaves page initial load", "issue": "4 GET /api/leaves calls on mount (2x '?month=YYYY-MM' without entity_id, then 2x with entity_id) — duplicate fetches; harmless but wasteful and can race similarly.", "affected_selectors": ["[data-testid=leave-month-filter]"]}
+    ],
+    "design_issues": [
+      {"screen": "Leaves > All Leave Requests filter bar", "issues": ["Month filter is a native <input type=month> (browser picker) and its calendar icon is clipped by the 'Show all' button; when cleared it shows '--------- ----'", "Filter bar wraps — 'Delete All' drops to a second line when Department filter is shown", "Stat cards (Total/Approved) are also month-scoped, which may confuse users (shows 0 for current month)"]},
+      {"screen": "Attendance > Status Report legend", "issues": ["Legend lists both 'HO = Holiday' and 'H = Holiday' — ambiguous duplicate abbreviations"]},
+      {"screen": "Leave month default", "issues": ["Default month uses new Date().toISOString().slice(0,7) (UTC) — in IST between 00:00–05:30 on the 1st it defaults to the previous month. Use local date."]}
+    ]
+  },
+  "passed_tests": [
+    "Leaves: leave-month-filter defaults to current month (2026-11 per container clock), toggle reads 'Show all'",
+    "Leaves: clicking toggle -> label 'This month', month cleared, refetch without month, rows 0 -> 3",
+    "Leaves: changing month refetches with ?month= (2026-07 -> 3 rows, 2026-05 -> 0 rows); 'This month' restores current month",
+    "Status Report 2026-05: 51 sr-summary-* lines all show P/HD/L/LWP/A/WO/H/PAY/Dur; PAY == 31 - LWP - A for 51/51; legend contains 'PAY = Payable Days (month − LWP − Absent)'",
+    "Monthly Approval 2026-10: tally panel opens via why-btn; day-action bar renders all 11 buttons with correct testids/labels, disabled when nothing selected",
+    "Leave-type selector lists 4 types with balances",
+    "Full-day Leave (paid) on 2026-10-05 -> toast '1 day(s) marked full-day leave (1 day deducted from Casual Leave)', cell -> L •",
+    "½ Leave + ½ LWP on 2026-10-06 -> toast success, cell -> HL+HLWP, eq 31 − 0.5 LWP − 24 absent = 6.5",
+    "Revert to system on both days -> toast '2 day(s) reset to the system calculation', cells back to A, payable back to 5.0; DB leave_requests for EMP0ABC39AE = 0 and balance unchanged (clean)"
+  ],
+  "test_report_links": [],
+  "action_items": [
+    "HIGH: Fix stale-response race in MonthlyAttendanceApproval.refresh() (guard with request token/AbortController; derive day-cell ISO from data.month) — prevents HR writing decisions to wrong dates",
+    "Dedupe Leaves page initial fetches (wait for entity before fetching)",
+    "Decide/handle paid leave day-action when leave balance is 0 (warn or block)",
+    "Remove duplicate H/HO holiday abbreviation in status-report legend",
+    "Use local date (not UTC) for default current month in Leaves",
+    "Fix clipped month input in Leaves filter bar"
+  ],
+  "critical_code_review_comments": [
+    "MonthlyAttendanceApproval.js is 809 lines and Leaves.js >1100 lines — split into modules",
+    "PayableTallyPanel builds iso dates from the `month` prop while codes come from `row` — any mismatch writes to wrong days; use the row/data month"
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "90% (all 5 requested flows pass; 1 HIGH race bug in month switching)"},
+  "seed_data_creation": "None persisted. Created then reverted 2 day-actions for EMP0ABC39AE in entity_a1b1dc51 2026-10.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login: wait for networkidle before filling login form (early fill gets wiped). Set localStorage 'hrms-active-entity'='entity_a1b1dc51' after login (default entity entity_f4d458e5 has no leaves). Leaves exist only in 2026-07 for EMPE294D70E (3 records). Container date is 2026-11-01. 2026-10 and 2026-11 are unlocked for entity_a1b1dc51. To reproduce race: open Attendance > Monthly Approval, fill ma-month-picker '2026-10' immediately, wait 6s -> panel shows 30 days/Nov chips.",
+  "rca of the issue": "refresh() is a useCallback over [entityId, month]; effects fire for the initial month (twice — entity resolution/StrictMode) and again for the new month. All responses call setData unconditionally, so whichever resolves last wins. Mitigation: let reqId = ++ref.current at start; after await, if (reqId !== ref.current) return."
+}

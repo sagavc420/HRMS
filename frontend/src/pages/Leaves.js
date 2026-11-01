@@ -35,6 +35,13 @@ const DEFAULT_LEAVE_TYPES = [
   "Half Day", "Compensatory Off"
 ];
 
+// Current month (YYYY-MM) using the LOCAL clock, not UTC — avoids defaulting to the
+// previous month during the early hours of the 1st in +05:30.
+const localMonth = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+
 // Leave approval status mapping (Employee → HOD → HR → Principal)
 const STATUS_CONFIG = {
   pending: { label: 'Pending HOD', color: 'bg-yellow-100 text-yellow-800', nextApprover: 'HOD' },
@@ -69,7 +76,7 @@ export default function Leaves() {
   const [leaveTypeFilter, setLeaveTypeFilter] = useState('all');
   const [employeeFilter, setEmployeeFilter] = useState('all');
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
-  const [monthFilter, setMonthFilter] = useState(() => new Date().toISOString().slice(0, 7));
+  const [monthFilter, setMonthFilter] = useState(() => localMonth());
   const [analytics, setAnalytics] = useState(null);
   const [editingLeave, setEditingLeave] = useState(null);
   const [selectedLeaveIds, setSelectedLeaveIds] = useState([]);
@@ -1162,10 +1169,10 @@ export default function Leaves() {
                       {LEAVE_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
                     </SelectContent>
                   </Select>
-                  <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1" data-testid="leave-month-box">
-                    <Input type="month" value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)} className="w-[140px] h-8 border-0 bg-transparent p-0 text-sm" data-testid="leave-month-filter" />
+                  <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1" data-testid="leave-month-box">
+                    <Input type="month" value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)} className="w-[150px] h-8 border-0 bg-transparent px-1 text-sm" data-testid="leave-month-filter" />
                     <Button size="sm" variant={monthFilter ? 'outline' : 'default'} className="h-7 text-xs"
-                      onClick={() => setMonthFilter(monthFilter ? '' : new Date().toISOString().slice(0, 7))}
+                      onClick={() => setMonthFilter(monthFilter ? '' : localMonth())}
                       data-testid="leave-month-toggle">
                       {monthFilter ? 'Show all' : 'This month'}
                     </Button>
