@@ -1,0 +1,36 @@
+{
+  "summary": "Targeted frontend re-test of the HIGH month-switch race in Monthly Attendance Approval (from iteration_100). The fix works. Picker set to 2026-10 right after the tab opened: table, banner, chips and day cells all show 2026-10 (31 cells, day-cell-2026-10-01..31, WO on Oct Sundays 4/11/18/25). Rapid toggling (6 switches 150ms apart and 4 switches 80ms apart) always settled on the final month. Right after a switch, old rows are cleared (rows=0, ma-loading shown). Day-action on 2026-10-06 sent POST /2026-10/day-action with dates ['2026-10-06'] and was reverted.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Tally panel leave-type dropdown", "issue": "Leave balances are fetched only when employee_id changes. After 'Full-day Leave (paid)' took 1 day from Casual Leave, the dropdown still showed '(bal 12)'. The list is not refetched after onChanged.", "affected_selectors": ["[data-testid^=day-action-leave-type-]"]}
+    ],
+    "design_issues": [
+      {"screen": "Monthly Approval day-action toast", "issues": ["Success toast says '1 day(s) marked full-day leave (1 day deducted from Casual Leave)' and does not name the date or month. Adding the date would help HR confirm which day was changed."]}
+    ]
+  },
+  "passed_tests": [
+    "Immediate switch to 2026-10 after tab open: picker, banner ('Pending HR Approval for 2026-10'), month_days=31, 31 day-cells all 2026-10-XX, chips fix-date-2026-10-*",
+    "Day codes match October (Sundays 4/11/18/25 = WO, 02 = HO), not November codes",
+    "Rapid toggle ending 2026-10 -> all data is 2026-10; rapid toggle ending 2026-11 -> 30 cells 2026-11-XX, banner 2026-11",
+    "Old rows cleared during load (rows=0, ma-loading visible right after a month change)",
+    "Full-day Leave (paid) on 2026-10-06 (Casual Leave): POST to /2026-10/day-action with dates ['2026-10-06'], 200; cell becomes L (decided by HR), payable 5->6, picker stays 2026-10",
+    "Revert to system on 2026-10-06: 200, cell back to A, payable back to 5"
+  ],
+  "test_report_links": [],
+  "action_items": [
+    "(minor) Refetch leave balances in PayableTallyPanel after a day-action so the '(bal N)' label updates",
+    "(minor) Add the date or month to the day-action success toast"
+  ],
+  "critical_code_review_comments": [
+    "The reqRef guard plus clearing data/whyRow on [entityId, month] is correct. The clear effect runs after the refresh effect in the same commit, but before any response arrives, so there is no flicker of old data.",
+    "MonthlyAttendanceApproval.js is 813 lines (more than 700). Consider splitting it."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "100%"},
+  "seed_data_creation": "None kept. A leave on 2026-10-06 for EMPA7AD269E was created and then reverted.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Race fix verified on entity_a1b1dc51 with EMPA7AD269E. Login: wait for networkidle before filling the form, then set localStorage hrms-active-entity, then go to /attendance and open tab-monthly-approval. The day grid is shown by default in the tally panel."
+}

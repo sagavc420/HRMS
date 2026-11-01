@@ -1221,7 +1221,8 @@ async def decide_unaccounted_days(
             "clear": "reset to the system calculation"}[action]
     await log_audit(current_user, f"day_action_{action}", "attendance", f"{emp_id}:{month}",
                     f"{applied} day(s) {verb} for {emp_id}")
-    msg = f"{applied} day(s) {verb}"
+    date_lbl = ", ".join(dates) if len(dates) <= 3 else f"{dates[0]} … {dates[-1]} ({len(dates)} days)"
+    msg = f"{applied} day(s) {verb} — {date_lbl}"
     if blocked:
         msg += f" — {len(blocked)} skipped (already on approved leave)"
     return {"message": msg, "applied": applied, "blocked": blocked}

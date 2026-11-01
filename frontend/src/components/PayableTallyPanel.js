@@ -66,6 +66,7 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
   const [leaveTypes, setLeaveTypes] = useState([]);
   const [leaveType, setLeaveType] = useState('Casual Leave');
   const [reason, setReason] = useState('');
+  const [balReload, setBalReload] = useState(0);
 
   const legacy = row.accounted_days === undefined || row.accounted_days === null;
   const codes = useMemo(() => (row.day_codes || '').split('|').filter(Boolean), [row.day_codes]);
@@ -87,7 +88,7 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
       } catch { /* the dialog still works with the default type */ }
     })();
     return () => { alive = false; };
-  }, [row.employee_id]);
+  }, [row.employee_id, balReload]);
 
   const toggle = useCallback((iso) => {
     setSelected((prev) => {
@@ -122,6 +123,7 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
       (d.blocked || []).forEach(b => toast.error(`${b.date}: ${b.reason}`));
       setSelected(new Set());
       setReason('');
+      setBalReload((n) => n + 1);   // refresh the (bal N) labels after a balance change
       onChanged?.();
     } catch (e) {
       toast.error(e.message);

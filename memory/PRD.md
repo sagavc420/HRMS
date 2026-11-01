@@ -306,3 +306,20 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
 - Updated the Excel export summary row and frontend `MonthlyStatusReport.js` (+print view) to the new
   abbreviated format; TOT is bold. Legend extended with H/TOT/Dur.
 - Verified live: May-2026 report — all 80 staff TOT=31=days-in-month, 0 mismatches; Excel row OK.
+
+## Payable days + record visibility + HR day-corrections (Iter 106 — 2026-06)
+- Status Report total changed from gross TOT to **PAY (payable days = month days − LWP − Absent)**;
+  `summary.payable_days` added in `routes/attendance.py`; frontend/Excel/legend show PAY. Verified 51/51 staff.
+- **Missing records fixed**: `/api/leaves` cap 1000→50000 and added `?month=YYYY-MM` overlap filter;
+  `/api/leaves/my-approvals` cap 100→20000; `/api/attendance/decided-approvals` 300→5000.
+- **Leave tab** now defaults to the CURRENT month (local clock, not UTC) via `monthFilter`; filter bar has
+  a month picker (`leave-month-filter`) + `leave-month-toggle` ("Show all"/"This month"). Refetches on change.
+- **HR day-correction (PayableTallyPanel)** completed the matrix — added `leave` (Full-day Paid Leave)
+  and `half_leave_lwp` (½ Leave + ½ LWP) in `routes/monthly_approval.py` DAY_ACTIONS + handler + verbs;
+  relabeled all 11 options clearly. Full set: Full-day Present / Full-day Leave (paid) / ½ Present+½ Leave /
+  ½ Present+½ LWP / ½ Leave+½ LWP / Full-day LWP / Full-day Absent / Holiday / Weekly Off / Working Day / Revert.
+- **HIGH race fixed** in `MonthlyAttendanceApproval.js`: request-id guard in refresh() drops stale month
+  responses; data+whyRow cleared on month/entity change; tally panel gets `month={data.month||month}`.
+  Prevented HR writing day-actions to the wrong month's dates. Re-tested 100% (iteration_101.json).
+- Polish: PayableTallyPanel refetches leave balance after a day-action (bal label updates); day-action
+  success toast now names the date.
