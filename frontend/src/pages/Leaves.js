@@ -52,11 +52,14 @@ const STATUS_CONFIG = {
   cancelled: { label: 'Cancelled', color: 'bg-slate-100 text-slate-800', nextApprover: null }
 };
 
-// Role to approval level mapping (new flow: HOD→HR→Principal)
+// Role to approval level mapping (new flow: HOD→HR→Principal).
+// HR / admin / branch_admin are CENTRAL authorities — they can clear a leave stuck
+// at ANY stage (the backend forwards it to an active Principal, else finalises).
 const ROLE_CAN_APPROVE = {
   hod: ['pending'],
-  hr: ['pending_l2'],
-  admin: ['pending_l2'],
+  hr: ['pending', 'pending_l2', 'pending_l3'],
+  admin: ['pending', 'pending_l2', 'pending_l3'],
+  branch_admin: ['pending', 'pending_l2', 'pending_l3'],
   principal: ['pending_l3'],
   dean: ['pending_l3'],
   director: ['pending_l3'],
@@ -1074,6 +1077,11 @@ export default function Leaves() {
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-semibold" data-testid={`lwp-chip-${leave.leave_id}`}>LWP</span>
                             )}
                             <Badge variant="outline">{leave.leave_type}</Badge>
+                            {STATUS_CONFIG[leave.status] && (
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${STATUS_CONFIG[leave.status].color}`} data-testid={`stage-chip-${leave.leave_id}`}>
+                                Waiting at {STATUS_CONFIG[leave.status].nextApprover || '—'}
+                              </span>
+                            )}
                           </div>
                           <div className="text-sm text-slate-600">
                             <span>{new Date(leave.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>

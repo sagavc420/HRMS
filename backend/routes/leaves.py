@@ -105,6 +105,37 @@ async def _hod_department_names(current_user: dict) -> list:
     return list(names)
 
 
+async def _leave_in_user_scope(leave: dict, current_user: dict) -> bool:
+    """True when the leave belongs to the user's institute (entity subtree or the
+    employee master). Super admin (or a user with no entity) is unrestricted."""
+    if current_user.get("role") == "super_admin" or not current_user.get("entity_id"):
+        return True
+    ent_ids, emp_ids = await _institute_scope(current_user["entity_id"])
+    return leave.get("entity_id") in ent_ids or leave.get("employee_id") in emp_ids
+
+
+async def _level_has_approver(entity_id: str, roles: list, department: Optional[str]) -> bool:
+    """Is there someone who can act at this level? HOD levels are scoped by the
+    applicant's DEPARTMENT (not entity) because HODs are assigned per department;
+    all other roles fall back to the entity/ancestor check."""
+    roles = [r for r in (roles or []) if r != "super_admin"]
+    if not roles:
+        return False
+    if "hod" in roles and department:
+        d = await db.departments.find_one(
+            {"name": department, "hod_id": {"$nin": [None, ""]}}, {"_id": 0, "hod_id": 1})
+        if d:
+            return True
+        u = await db.users.find_one(
+            {"role": "hod", "is_active": {"$ne": False}, "department": department}, {"_id": 0})
+        if u:
+            return True
+        roles = [r for r in roles if r != "hod"]
+        if not roles:
+            return False
+    return await _entity_has_active_approver(entity_id, roles)
+
+
 # ==================== LEAVE BALANCE LEDGER HELPERS ====================
 # Single source of truth for moving days in/out of db.leave_balances so that an
 # approval, an HR edit, a bulk update and a delete can never drift apart.
@@ -410,46 +441,40 @@ async def create_leave_request(leave_data: LeaveRequestCreate, current_user: dic
     entity_id = leave_data.entity_id
     hierarchy_config, hierarchy = await get_entity_approval_hierarchy(entity_id)
     
-    # Determine starting approval level — skip levels where the applicant is the approver
+    # Determine starting approval level — skip levels where the applicant is the
+    # approver (self-approval) AND levels that have no one to act on them (e.g. a
+    # department with no HOD) so a request never gets stuck with nobody able to act.
     user_role = current_user.get("role")
-    first_level = "L1"
-    initial_status = "pending"
-    
+    first_level = None
+    initial_status = "approved"
+
+    # Build the ordered levels + roles (entity's custom hierarchy or campus default)
     if hierarchy and hierarchy.get("levels"):
         sorted_levels = sorted(hierarchy["levels"], key=lambda x: x.get("order", 0))
-        # Find the first level where the user is NOT the approver
-        for level in sorted_levels:
-            level_roles = level.get("roles", [])
-            if user_role not in level_roles:
-                first_level = level["level_id"]
-                # Determine status based on level
-                level_num = level["level_id"].replace("L", "")
-                if level_num == "1":
-                    initial_status = "pending"
-                else:
-                    initial_status = f"pending_{level['level_id'].lower()}"
-                break
-        else:
-            # User is approver at all levels (super_admin) — auto approve
-            first_level = None
-            initial_status = "approved"
+        _level_order = [l["level_id"] for l in sorted_levels]
+        _level_roles = {l["level_id"]: l.get("roles", []) for l in sorted_levels}
     else:
-        # Default hierarchy: L1=hod, L2=hr, L3=principal/super_admin
-        if user_role in ["hod"]:
-            # HOD skips L1 (self), goes to L2 (HR)
-            first_level = "L2"
-            initial_status = "pending_l2"
-        elif user_role in ["hr", "admin"]:
-            # HR skips L2 (self), goes to L3 (Principal)
-            first_level = "L3"
-            initial_status = "pending_l3"
-        elif user_role in ["principal", "dean"]:
-            # Principal skips L3 (self), auto-approved
-            first_level = None
-            initial_status = "approved"
-        elif user_role == "super_admin":
-            first_level = None
-            initial_status = "approved"
+        _level_order = ["L1", "L2", "L3"]
+        _level_roles = dict(DEFAULT_LEAVE_APPROVAL_HIERARCHY)
+
+    # Department of the applicant — used to decide whether an HOD step is staffed.
+    _applicant_emp = await db.employees.find_one(
+        {"employee_id": leave_data.employee_id}, {"_id": 0, "department": 1})
+    _applicant_dept = (_applicant_emp or {}).get("department") or current_user.get("department")
+
+    for _lid in _level_order:
+        _roles = _level_roles.get(_lid, [])
+        if user_role in _roles:
+            continue  # skip the applicant's own level (no self-approval)
+        # Only auto-skip a level that is an HOD-only step with no HOD for this
+        # department (the concrete "dept has no HOD" stuck case). Every other level
+        # is kept even if its approver lookup is uncertain — HR can clear it later.
+        if _roles and all(r == "hod" for r in _roles):
+            if not await _level_has_approver(entity_id, _roles, _applicant_dept):
+                continue
+        first_level = _lid
+        initial_status = "pending" if _lid == "L1" else f"pending_{_lid.lower()}"
+        break
     
     # Block duplicate / overlapping leave requests for the same employee & dates
     overlaps = await db.leave_requests.find({
@@ -882,35 +907,48 @@ async def leave_analytics(
 
 @router.get("/leaves/my-approvals")
 async def get_my_pending_approvals(current_user: dict = Depends(get_current_user)):
-    """Get leaves pending current user's approval based on hierarchy"""
+    """Leaves awaiting action. Central authorities (HR / admin / branch_admin) and
+    super admin see EVERY outstanding request in their institute across all stages
+    (waiting at HOD / HR / Principal) so nothing stays hidden or stuck. HOD and other
+    level approvers keep a strict queue scoped to their own level / department."""
     user_role = current_user.get("role")
+    CENTRAL_ROLES = ("hr", "admin", "branch_admin")
+    ALL_PENDING = ["pending", "pending_l2", "pending_l3"]
     query = {}
+
+    # --- Scope ---
     if current_user.get("entity_id"):
-        if user_role in TOP_APPROVER_ROLES:
-            # Institute head: own institute + branches below it, matched on entity
-            # subtree OR employee master (drifted entity_id on the leave doc used to
-            # hide everything from the Principal).
+        if user_role in TOP_APPROVER_ROLES or user_role in CENTRAL_ROLES:
+            # Institute head / central authority: own institute + branches below it,
+            # matched on entity subtree OR employee master (drifted entity_id on the
+            # leave doc used to hide requests).
             ent_ids, emp_ids = await _institute_scope(current_user["entity_id"])
             query["$or"] = [{"entity_id": {"$in": ent_ids}}, {"employee_id": {"$in": emp_ids}}]
         else:
             query["entity_id"] = current_user["entity_id"]
 
-    # Which level does this user handle in THIS entity's configured hierarchy?
-    level_id, level_status = await _resolve_user_approval_level(current_user)
-    if not level_id:
-        return []
-    query["current_approval_level"] = level_id
-    query["status"] = level_status
-    if level_id == "L1" or user_role == "hod":
-        # HOD should only see their department(s)' leaves — may head multiple depts
-        hod_depts = await _hod_department_names(current_user)
-        if hod_depts:
-            dept_employees = await db.employees.find(
-                {"department": {"$in": hod_depts}},
-                {"employee_id": 1, "_id": 0}
-            ).to_list(20000)
-            query["employee_id"] = {"$in": [e["employee_id"] for e in dept_employees]}
-    
+    # --- Which requests ---
+    if user_role in CENTRAL_ROLES or user_role == "super_admin":
+        # See every outstanding request across all stages (super_admin with no
+        # entity is intentionally unscoped → the whole campus).
+        query["status"] = {"$in": ALL_PENDING}
+    else:
+        # Strict per-level queue (HOD, or a custom-hierarchy approver).
+        level_id, level_status = await _resolve_user_approval_level(current_user)
+        if not level_id:
+            return []
+        query["current_approval_level"] = level_id
+        query["status"] = level_status
+        if level_id == "L1" or user_role == "hod":
+            # HOD should only see their department(s)' leaves — may head multiple depts
+            hod_depts = await _hod_department_names(current_user)
+            if hod_depts:
+                dept_employees = await db.employees.find(
+                    {"department": {"$in": hod_depts}},
+                    {"employee_id": 1, "_id": 0}
+                ).to_list(20000)
+                query["employee_id"] = {"$in": [e["employee_id"] for e in dept_employees]}
+
     leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(20000)
     # Backfill blank employee names for the approvals list
     missing = [l for l in leaves if not (l.get("employee_name") or "").strip()]
@@ -1016,14 +1054,30 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
         next_status = "approved"
         next_level = None
 
-    # ORG POLICY: HR approval is final ONLY when there is no higher level with a
-    # real approver. When the institute's flow is HOD → HR → Principal (and an
-    # active Principal/Dean/Director exists), HR approval must move the request UP
-    # to the Principal instead of closing it — that step going missing is what
-    # emptied the Principal's approval queue.
-    if can_approve and user_role in ("hr", "admin", "branch_admin") and action.action == "approve":
-        if next_level and await _entity_has_active_approver(entity_id, level_roles.get(next_level, [])):
-            next_status = f"pending_{next_level.lower()}"
+    # CENTRAL AUTHORITY: HR / admin / branch_admin can clear a leave stuck at ANY
+    # stage within their institute (e.g. a department with no HOD left it waiting at
+    # L1). They act as the central approver — so approving is allowed regardless of
+    # the leave's current level, as long as the leave is inside their scope.
+    hr_central = user_role in ("hr", "admin", "branch_admin")
+    if not can_approve and hr_central and action.action in ("approve", "reject"):
+        if await _leave_in_user_scope(leave, current_user):
+            can_approve = True
+
+    # ORG POLICY: HR approval is final ONLY when there is no higher level with a real
+    # approver. HR approval completes every step up to and including HR, then forwards
+    # the request UP to the Principal when an active Principal/Dean/Director exists
+    # (that step going missing is what emptied the Principal's approval queue).
+    if can_approve and hr_central and action.action == "approve":
+        # HR's own level in this entity's hierarchy, then the level directly above it.
+        hr_level = next((lid for lid in level_order if user_role in level_roles.get(lid, [])), None)
+        fwd = None
+        if hr_level and hr_level in level_order:
+            hr_idx = level_order.index(hr_level)
+            if hr_idx + 1 < len(level_order):
+                fwd = level_order[hr_idx + 1]
+        if fwd and await _entity_has_active_approver(entity_id, level_roles.get(fwd, [])):
+            next_status = f"pending_{fwd.lower()}"
+            next_level = fwd
         else:
             next_status = "approved"
             next_level = None
