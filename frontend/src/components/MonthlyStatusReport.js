@@ -194,7 +194,7 @@ export const MonthlyStatusReport = ({ entityId }) => {
                           <tr data-testid={`sr-emp-${emp.employee_id}`}>
                             <td className="emp" colSpan={(data.days || []).length + 1}>
                               Emp. Code: {emp.emp_code} &nbsp;&nbsp;&nbsp; Emp. Name: {emp.name}
-                              &nbsp;&nbsp;&nbsp;<span style={{ fontWeight: 400 }}>Total: {emp.summary.total_hours} · P {emp.summary.present} · A {emp.summary.absent} · L {emp.summary.leave} · LWP {emp.summary.lwp || 0}</span>
+                              &nbsp;&nbsp;&nbsp;<span style={{ fontWeight: 400 }} data-testid={`sr-summary-${emp.employee_id}`}>P {emp.summary.present} · HD {emp.summary.half_day} · L {emp.summary.leave} · LWP {emp.summary.lwp || 0} · A {emp.summary.absent} · WO {emp.summary.week_off} · H {emp.summary.holiday} · <b>TOT {emp.summary.total_days}</b> · Dur {emp.summary.total_hours}</span>
                             </td>
                           </tr>
                           {[['Status', 'status'], ['InTime', 'in'], ['OutTime', 'out'], ['Total', 'total']].map(([label, key]) => (

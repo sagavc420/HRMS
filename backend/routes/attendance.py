@@ -1289,6 +1289,11 @@ async def monthly_status_report(
             rows["out"].append("")
             rows["total"].append("00:00")
         summary["total_hours"] = hm(summary.pop("hours"))
+        # Day buckets are mutually exclusive — one bucket per calendar day — so
+        # their sum always tallies to the number of days in the month.
+        summary["total_days"] = (summary["present"] + summary["half_day"] + summary["leave"]
+                                 + summary["lwp"] + summary["absent"] + summary["week_off"]
+                                 + summary["holiday"])
         dept = e.get("department") or "Unassigned"
         groups.setdefault(dept, []).append({
             "employee_id": e["employee_id"],
@@ -1305,7 +1310,8 @@ async def monthly_status_report(
         "printed_on": now_ist().strftime("%b %d %Y %H:%M"),
         "days": day_labels,
         "legend": {"P": "Present", "A": "Absent", "WO": "Weekly Off", "HO": "Holiday",
-                   "L": "On Leave", "LWP": "Leave Without Pay", "HD": "Half Day"},
+                   "L": "On Leave", "LWP": "Leave Without Pay", "HD": "Half Day",
+                   "H": "Holiday", "TOT": "Total Days", "Dur": "Total Duration"},
         "departments": [{"name": k, "employees": v} for k, v in sorted(groups.items())],
     }
     if format == "excel":
@@ -1363,9 +1369,12 @@ def _status_report_excel(p: dict):
                     c.border = box
                 ws[f"A{ws.max_row}"].font = Font(size=8, bold=True)
             s = emp["summary"]
-            ws.append([f"Present: {s['present']}", f"Half Day: {s['half_day']}", f"Leave: {s['leave']}",
-                       f"LWP: {s.get('lwp', 0)}", f"Absent: {s['absent']}", f"Weekly Off: {s['week_off']}",
-                       f"Holiday: {s['holiday']}", f"Total Duration: {s['total_hours']}"])
+            ws.append([f"P: {s['present']}", f"HD: {s['half_day']}", f"L: {s['leave']}",
+                       f"LWP: {s.get('lwp', 0)}", f"A: {s['absent']}", f"WO: {s['week_off']}",
+                       f"H: {s['holiday']}", f"TOT: {s['total_days']}", f"Dur: {s['total_hours']}"])
+            ws[f"A{ws.max_row}"].font = Font(bold=True, size=8)
+            for c in ws[ws.max_row][:9]:
+                c.font = Font(bold=True, size=8)
             ws.append([])
 
     ws.column_dimensions["A"].width = 16

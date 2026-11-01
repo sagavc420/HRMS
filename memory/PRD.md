@@ -298,3 +298,11 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   sheet layout with EARNINGS/DEDUCTIONS grouping, per-row GROSS/TOTAL DED./NET and a TOTAL row.
 - Verified: preview of the seeded Gurumauli template returns 3 rows; ESIC @3.25% computes (2600 on 80000 Basic+DA).
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
+## Monthly Status Report — abbreviated tallying summary (Iter 105 — 2026-06)
+- Per-employee summary line in Monthly Status Report now uses abbreviations only (no full words):
+  P (Present) · HD (Half Day) · L (Leave) · LWP · A (Absent) · WO (Weekly Off) · H (Holiday) · TOT (Total Days) · Dur (Total Duration).
+- Added `summary.total_days` in `routes/attendance.py` = P+HD+L+LWP+A+WO+H. Day buckets are mutually
+  exclusive (one per calendar day), so TOT always tallies to the number of days in the month.
+- Updated the Excel export summary row and frontend `MonthlyStatusReport.js` (+print view) to the new
+  abbreviated format; TOT is bold. Legend extended with H/TOT/Dur.
+- Verified live: May-2026 report — all 80 staff TOT=31=days-in-month, 0 mismatches; Excel row OK.
