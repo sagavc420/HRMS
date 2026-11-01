@@ -1294,6 +1294,8 @@ async def monthly_status_report(
         summary["total_days"] = (summary["present"] + summary["half_day"] + summary["leave"]
                                  + summary["lwp"] + summary["absent"] + summary["week_off"]
                                  + summary["holiday"])
+        # Payable days = all month days minus the unpaid ones (LWP + unapproved absent).
+        summary["payable_days"] = round(summary["total_days"] - summary["lwp"] - summary["absent"], 1)
         dept = e.get("department") or "Unassigned"
         groups.setdefault(dept, []).append({
             "employee_id": e["employee_id"],
@@ -1311,7 +1313,7 @@ async def monthly_status_report(
         "days": day_labels,
         "legend": {"P": "Present", "A": "Absent", "WO": "Weekly Off", "HO": "Holiday",
                    "L": "On Leave", "LWP": "Leave Without Pay", "HD": "Half Day",
-                   "H": "Holiday", "TOT": "Total Days", "Dur": "Total Duration"},
+                   "H": "Holiday", "PAY": "Payable Days (month − LWP − Absent)", "Dur": "Total Duration"},
         "departments": [{"name": k, "employees": v} for k, v in sorted(groups.items())],
     }
     if format == "excel":
@@ -1371,7 +1373,7 @@ def _status_report_excel(p: dict):
             s = emp["summary"]
             ws.append([f"P: {s['present']}", f"HD: {s['half_day']}", f"L: {s['leave']}",
                        f"LWP: {s.get('lwp', 0)}", f"A: {s['absent']}", f"WO: {s['week_off']}",
-                       f"H: {s['holiday']}", f"TOT: {s['total_days']}", f"Dur: {s['total_hours']}"])
+                       f"H: {s['holiday']}", f"PAY: {s['payable_days']}", f"Dur: {s['total_hours']}"])
             ws[f"A{ws.max_row}"].font = Font(bold=True, size=8)
             for c in ws[ws.max_row][:9]:
                 c.font = Font(bold=True, size=8)
@@ -1401,7 +1403,7 @@ async def get_decided_attendance_approvals(entity_id: Optional[str] = None,
     ent = entity_id or (current_user.get("entity_id") if current_user.get("role") != "super_admin" else None)
     if ent:
         q["entity_id"] = {"$in": await get_descendant_entity_ids(ent)}
-    records = await db.attendance.find(q, {"_id": 0}).sort("hr_decision.decided_at", -1).to_list(300)
+    records = await db.attendance.find(q, {"_id": 0}).sort("hr_decision.decided_at", -1).to_list(5000)
     emp_ids = list({r.get("employee_id") for r in records if r.get("employee_id")})
     emps = await db.employees.find({"employee_id": {"$in": emp_ids}},
                                    {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1, "department": 1}).to_list(len(emp_ids) + 5)

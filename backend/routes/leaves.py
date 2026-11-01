@@ -506,6 +506,7 @@ async def get_leave_requests(
     leave_type: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    month: Optional[str] = None,
     status: Optional[str] = None,
     pending_approval: Optional[bool] = None,
     include_descendants: bool = False,
@@ -622,6 +623,17 @@ async def get_leave_requests(
         # Overlap match: leave.start_date <= filter.end_date AND leave.end_date >= filter.start_date
         query["start_date"] = {"$lte": end_date}
         query["end_date"] = {"$gte": start_date}
+    elif month:
+        # Default the tab to a single month so large histories stay fast; any leave
+        # overlapping the month is included. Explicit start/end above takes priority.
+        try:
+            import calendar as _cal
+            y, m = int(month[:4]), int(month[5:7])
+            ld = _cal.monthrange(y, m)[1]
+            query["start_date"] = {"$lte": f"{month}-{ld:02d}"}
+            query["end_date"] = {"$gte": f"{month}-01"}
+        except (ValueError, IndexError):
+            pass
     if status:
         query["status"] = status
     
@@ -641,7 +653,7 @@ async def get_leave_requests(
             else:
                 return []
     
-    leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(1000)
+    leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(50000)
     # Newest applications first (benefits HOD/HR approval queues so fresh requests surface at
     # the top and reach HR without delay). Fall back to start_date when created_at is missing.
     leaves.sort(key=lambda l: (l.get("created_at") or l.get("applied_on") or l.get("start_date") or ""), reverse=True)
@@ -896,10 +908,10 @@ async def get_my_pending_approvals(current_user: dict = Depends(get_current_user
             dept_employees = await db.employees.find(
                 {"department": {"$in": hod_depts}},
                 {"employee_id": 1, "_id": 0}
-            ).to_list(1000)
+            ).to_list(20000)
             query["employee_id"] = {"$in": [e["employee_id"] for e in dept_employees]}
     
-    leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(100)
+    leaves = await db.leave_requests.find(query, {"_id": 0}).to_list(20000)
     # Backfill blank employee names for the approvals list
     missing = [l for l in leaves if not (l.get("employee_name") or "").strip()]
     if missing:

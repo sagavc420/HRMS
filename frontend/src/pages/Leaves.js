@@ -69,6 +69,7 @@ export default function Leaves() {
   const [leaveTypeFilter, setLeaveTypeFilter] = useState('all');
   const [employeeFilter, setEmployeeFilter] = useState('all');
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
+  const [monthFilter, setMonthFilter] = useState(() => new Date().toISOString().slice(0, 7));
   const [analytics, setAnalytics] = useState(null);
   const [editingLeave, setEditingLeave] = useState(null);
   const [selectedLeaveIds, setSelectedLeaveIds] = useState([]);
@@ -152,7 +153,7 @@ export default function Leaves() {
   useEffect(() => {
     fetchData();
     if (isEmployee) fetchMyProfile();
-  }, [selectedEntity]);
+  }, [selectedEntity, monthFilter]);
 
   const [approveDialog, setApproveDialog] = useState(null); // leave being approved by HR
   const [approveMode, setApproveMode] = useState('full');
@@ -296,7 +297,10 @@ export default function Leaves() {
       const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
       
       const requests = [
-        fetch(`${API_URL}/api/leaves${selectedEntity ? `?entity_id=${selectedEntity.entity_id}` : ''}`, 
+        fetch(`${API_URL}/api/leaves?${new URLSearchParams({
+          ...(selectedEntity ? { entity_id: selectedEntity.entity_id } : {}),
+          ...(monthFilter ? { month: monthFilter } : {}),
+        }).toString()}`,
           { headers, credentials: 'include' }),
         fetch(`${API_URL}/api/leaves/my-approvals`, 
           { headers, credentials: 'include' })
@@ -1158,6 +1162,14 @@ export default function Leaves() {
                       {LEAVE_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
                     </SelectContent>
                   </Select>
+                  <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1" data-testid="leave-month-box">
+                    <Input type="month" value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)} className="w-[140px] h-8 border-0 bg-transparent p-0 text-sm" data-testid="leave-month-filter" />
+                    <Button size="sm" variant={monthFilter ? 'outline' : 'default'} className="h-7 text-xs"
+                      onClick={() => setMonthFilter(monthFilter ? '' : new Date().toISOString().slice(0, 7))}
+                      data-testid="leave-month-toggle">
+                      {monthFilter ? 'Show all' : 'This month'}
+                    </Button>
+                  </div>
                   <Input type="date" value={dateRange.start} onChange={(e) => setDateRange({ ...dateRange, start: e.target.value })} className="w-[150px]" data-testid="leave-date-start" />
                   <Input type="date" value={dateRange.end} onChange={(e) => setDateRange({ ...dateRange, end: e.target.value })} className="w-[150px]" data-testid="leave-date-end" />
                   {canEdit && (

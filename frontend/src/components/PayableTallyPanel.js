@@ -40,10 +40,12 @@ const CODE_STYLE = {
 
 const ACTIONS = [
   { key: 'present', label: 'Full-day Present', cls: 'border-emerald-400 text-emerald-800 hover:bg-emerald-50' },
-  { key: 'half_day', label: 'Half Day (paid leave)', cls: 'border-blue-400 text-blue-800 hover:bg-blue-50' },
-  { key: 'half_day_lwp', label: 'Half Work + Half LWP', cls: 'border-orange-400 text-orange-800 hover:bg-orange-50' },
-  { key: 'lwp', label: 'Leave Without Pay', cls: 'border-red-400 text-red-800 hover:bg-red-50' },
-  { key: 'absent', label: 'Absent (unpaid)', cls: 'border-rose-400 text-rose-800 hover:bg-rose-50' },
+  { key: 'leave', label: 'Full-day Leave (paid)', cls: 'border-blue-500 text-blue-900 hover:bg-blue-50' },
+  { key: 'half_day', label: '½ Present + ½ Leave', cls: 'border-blue-400 text-blue-800 hover:bg-blue-50' },
+  { key: 'half_day_lwp', label: '½ Present + ½ LWP', cls: 'border-orange-400 text-orange-800 hover:bg-orange-50' },
+  { key: 'half_leave_lwp', label: '½ Leave + ½ LWP', cls: 'border-purple-400 text-purple-800 hover:bg-purple-50' },
+  { key: 'lwp', label: 'Full-day LWP', cls: 'border-red-400 text-red-800 hover:bg-red-50' },
+  { key: 'absent', label: 'Full-day Absent', cls: 'border-rose-400 text-rose-800 hover:bg-rose-50' },
   { key: 'holiday', label: 'Holiday', cls: 'border-amber-400 text-amber-800 hover:bg-amber-50' },
   { key: 'weekly_off', label: 'Weekly Off', cls: 'border-slate-400 text-slate-700 hover:bg-slate-100' },
   { key: 'working_day', label: 'Working Day', cls: 'border-teal-400 text-teal-700 hover:bg-teal-50' },
@@ -101,8 +103,8 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
       toast.error('Select the date(s) first — tap them in the day-by-day grid.');
       return;
     }
-    if (action === 'half_day' && !leaveType) {
-      toast.error('Pick the leave type the half day should be deducted from.');
+    if (['leave', 'half_day', 'half_leave_lwp'].includes(action) && !leaveType) {
+      toast.error('Pick the leave type this leave should be deducted from.');
       return;
     }
     setBusy(true);
@@ -262,7 +264,7 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[10px] text-slate-500">Half day deducts 0.5 from</span>
+                  <span className="text-[10px] text-slate-500">Leave deducts from</span>
                   <Select value={leaveType} onValueChange={setLeaveType}>
                     <SelectTrigger className="h-7 w-52 text-[11px]" data-testid={`day-action-leave-type-${row.employee_id}`}>
                       <SelectValue placeholder="Leave type" />
@@ -280,11 +282,12 @@ export function PayableTallyPanel({ row, entityId, month, locked, onChanged }) {
                     data-testid={`day-action-reason-${row.employee_id}`} />
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  Full-day Present adds the day with no leave deducted · Half Day (paid leave) = 0.5
-                  present + 0.5 paid leave off the balance · Half Work + Half LWP = 0.5 present (paid)
-                  + 0.5 Leave Without Pay (unpaid, no balance touched) · LWP and Absent stay out of net
-                  payable days · Holiday and Weekly Off apply to the whole institute · Reset undoes an
-                  earlier manual decision and gives the leave balance back.
+                  Full-day Present = day worked, no leave deducted · Full-day Leave (paid) = 1 day off
+                  the chosen balance · ½ Present + ½ Leave = 0.5 worked + 0.5 paid leave · ½ Present + ½
+                  LWP = 0.5 worked + 0.5 unpaid · ½ Leave + ½ LWP = 0.5 paid leave + 0.5 unpaid · Full-day
+                  LWP and Full-day Absent stay out of net payable days · Holiday and Weekly Off apply to
+                  the whole institute · Revert to system undoes an earlier manual decision and gives the
+                  leave balance back.
                 </p>
               </>
             )}

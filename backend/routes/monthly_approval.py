@@ -984,7 +984,7 @@ async def set_weekly_off_policy_route(
 # declare the date a holiday / weekly off. Whatever HR decides, the month still tallies:
 # month days = present + paid leave + LWP + holidays + weekly offs + absent.
 
-DAY_ACTIONS = ("present", "half_day", "half_day_lwp", "lwp", "absent", "holiday", "weekly_off", "working_day", "clear")
+DAY_ACTIONS = ("present", "leave", "half_day", "half_day_lwp", "half_leave_lwp", "lwp", "absent", "holiday", "weekly_off", "working_day", "clear")
 ENTITY_WIDE_ACTIONS = ("holiday", "weekly_off", "working_day")
 MANUAL_REASON = "Decided by HR from Monthly Approval"
 
@@ -1182,6 +1182,10 @@ async def decide_unaccounted_days(
         if action == "present":
             await _set_day_attendance(entity_id, emp_id, iso, "present", None,
                                       action, current_user, reason)
+        elif action == "leave":
+            # Full-day approved paid leave of the chosen type (1 day off that balance).
+            await _create_manual_leave(entity_id, emp, iso, leave_type, 1.0, False,
+                                       current_user, reason)
         elif action == "half_day":
             await _set_day_attendance(entity_id, emp_id, iso, "present", True,
                                       action, current_user, reason)
@@ -1193,6 +1197,12 @@ async def decide_unaccounted_days(
                                       action, current_user, reason)
             await _create_manual_leave(entity_id, emp, iso, "Leave Without Pay", 0.5, True,
                                        current_user, reason)
+        elif action == "half_leave_lwp":
+            # Half paid leave (off the chosen balance) + half Leave Without Pay — no work.
+            await _create_manual_leave(entity_id, emp, iso, leave_type, 0.5, False,
+                                       current_user, reason)
+            await _create_manual_leave(entity_id, emp, iso, "Leave Without Pay", 0.5, True,
+                                       current_user, reason)
         elif action == "lwp":
             await _create_manual_leave(entity_id, emp, iso, "Leave Without Pay", 1.0, True,
                                        current_user, reason)
@@ -1202,8 +1212,10 @@ async def decide_unaccounted_days(
         applied += 1
 
     verb = {"present": "marked full-day present",
+            "leave": f"marked full-day leave (1 day deducted from {leave_type})",
             "half_day": f"marked half day (0.5 deducted from {leave_type})",
             "half_day_lwp": "marked half day worked + half day Leave Without Pay",
+            "half_leave_lwp": f"marked half leave ({leave_type}) + half Leave Without Pay",
             "lwp": "marked Leave Without Pay",
             "absent": "marked absent (unpaid)",
             "clear": "reset to the system calculation"}[action]
