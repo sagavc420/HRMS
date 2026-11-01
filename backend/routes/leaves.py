@@ -1302,8 +1302,14 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
         logger.error(f"In-app notification failed: {e}")
 
     await log_audit(current_user, f"leave_{action.action}", "leave", leave_id, f"Leave {action.action}d at {current_level} for employee {leave['employee_id']}")
-    verb = "approved" if action.action == "approve" else "rejected"
-    return {"message": f"Leave {verb} at {current_level} level"}
+    if action.action == "reject":
+        msg = "Leave rejected"
+    elif next_status == "approved":
+        msg = "Leave approved (final)"
+    else:
+        stage = {"pending": "HOD", "pending_l2": "HR", "pending_l3": "Principal"}.get(next_status, next_status)
+        msg = f"Leave approved — forwarded to {stage} for final approval"
+    return {"message": msg}
 
 @router.put("/leaves/{leave_id}/approve")
 async def approve_leave(leave_id: str, current_user: dict = Depends(get_current_user)):

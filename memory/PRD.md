@@ -323,3 +323,23 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   Prevented HR writing day-actions to the wrong month's dates. Re-tested 100% (iteration_101.json).
 - Polish: PayableTallyPanel refetches leave balance after a day-action (bal label updates); day-action
   success toast now names the date.
+
+## HR central approval authority + all-stage visibility (Iter 107 — 2026-06)
+- HR complaint: couldn't see leaves pending at HOD/Principal, and couldn't approve a leave shown
+  pending in the attendance log (it was stuck at the HOD step with no HOD to act).
+- User decision: HR/admin/branch_admin are CENTRAL authorities — can SEE and APPROVE a leave at ANY
+  stage within their institute. HR approval forwards to an active Principal if one exists, else finalises.
+- `GET /api/leaves/my-approvals` (routes/leaves.py): central roles + super_admin now return all pending
+  (pending/pending_l2/pending_l3) within institute scope; HOD/others stay strict per level+department.
+- `PUT /api/leaves/{id}/action`: added central-authority override — HR/admin/branch_admin can approve
+  any-stage leave in scope (`_leave_in_user_scope`); forwarding computed from HR's own level up (active
+  Principal → pending_l3, else approved). Toast now "Leave approved (final)" / "forwarded to <stage>".
+- Apply-time: new leaves auto-skip an HOD-only step that has no HOD for the applicant's department
+  (`_level_has_approver`, dept-scoped) so they don't get stuck; all other levels kept (conservative to
+  avoid false-skips when approver users have null entity_id). Verified dept-with-HOD still → pending/L1.
+- Frontend (Leaves.js): ROLE_CAN_APPROVE gives hr/admin/branch_admin all three pending statuses; added
+  a stage chip (`stage-chip-<leave_id>`) reading "Waiting at HOD/HR/Principal" on Pending My Approval cards.
+- Verified: HR sees all 3 stages, approves stuck L1 + L3 (no 403), forwarding finalises when no Principal,
+  HOD queue stays strict, apply flow intact. Testing agent iteration_102 = 100% frontend pass.
+- Known low/UX: Leaves stat cards (Total/Pending/Approved) follow the current-month filter while
+  "My Approvals" counts all-stage pending — can look mismatched for older-month pendings (not fixed).

@@ -1,0 +1,28 @@
+{
+  "summary": "Frontend tested the HR central approval authority and the all-stage 'Pending My Approval' queue. HR (hr.multi) sees all 3 seeded QA leaves, each with the correct stage chip (Waiting at HOD / HR / Principal). HR approved leave_QA_HOD (L1) and leave_QA_PRIN (L3) through the full-approval dialog: PUT /action returned 200 both times, a success toast appeared, there was no 403, the cards were removed, and the DB status is 'approved' (finalised, since no active Principal). Regressions pass: the All Leave Requests month picker defaults to 2026-11, the 'Show all' toggle works, and the Pending HOD/HR/Principal status filters return the right rows. The HOD (hod.cs) queue shows only their own department's L1 leave and never the HR-stage leave.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Approve success toast", "issue": "When HR finalises a leave that was waiting at HOD or Principal, the toast reads 'Leave approved at L1 level' / 'Leave approved at L3 level'. The leave is actually fully approved, so the message is misleading. It should say 'Leave approved (final)' or name the stage it was forwarded to.", "selector": "[data-sonner-toast]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Leaves page for HR", "issues": ["The stat cards (Total/Pending/Approved) follow the current-month filter and show 0, while 'My Approvals' shows 3 for older pending leaves. Users may find this confusing."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "(Low) Make the approve toast reflect the real result: finalised, or forwarded to Principal.",
+    "(Low/info) The approval_history entry records level 'L1'/'L3' with role 'hr' when HR overrides a stage. Consider adding a flag such as 'override_by_central': true for audit clarity."
+  ],
+  "critical_code_review_comments": [
+    "routes/leaves.py is 2751 lines. It should be split into modules.",
+    "Casual Leave approvals deduct nothing when total<used (the _ALWAYS_AVAILABLE path). Balances were unchanged after the QA approvals. This is existing policy, flagged in case it is not intended."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "100%"},
+  "seed_data_creation": "Used the main agent's seeded leave_QA_HOD/HR/PRIN. leave_QA_PRIN was temporarily reset to pending/L1 to check the HOD's positive queue. All 3 rows were then DELETED from db.leave_requests. No balance deductions occurred (balances were checked before and after), so nothing had to be reverted.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "HR my-approvals spans all stages, and stage-chip-<id> is present on the cards. The HOD queue is strict: L1 only and department-scoped (HOD dept 'Computer Science'; employees in 'CSE' are not visible to hod.cs). The status filter only shows older-month leaves after clicking leave-month-toggle ('Show all')."
+}
