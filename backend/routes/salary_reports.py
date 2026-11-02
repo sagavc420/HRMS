@@ -23,7 +23,22 @@ from helpers import salary_templates as T
 
 
 async def _active_templates() -> list:
-    return await db.salary_templates.find({"is_active": {"$ne": False}}, {"_id": 0}).to_list(500)
+    """Templates that drive payroll generation — only finalised (locked) ones."""
+    return await db.salary_templates.find({"locked": True}, {"_id": 0}).to_list(500)
+
+
+async def _entity_chains(entity_ids) -> dict:
+    """entity_id -> {entity_id} ∪ its ancestors, for institute-scoped template matching."""
+    ids = list({e for e in entity_ids if e})
+    m = {}
+    if ids:
+        docs = await db.entities.find({"entity_id": {"$in": ids}},
+                                      {"_id": 0, "entity_id": 1, "ancestors": 1}).to_list(len(ids) + 5)
+        for d in docs:
+            m[d["entity_id"]] = {d["entity_id"]} | set(d.get("ancestors") or [])
+    for e in ids:
+        m.setdefault(e, {e})
+    return m
 
 
 def _templated_rows(template: dict, grp_items: list, monthly_days: float) -> list:
@@ -38,11 +53,14 @@ def _templated_rows(template: dict, grp_items: list, monthly_days: float) -> lis
     return rows
 
 
-def _split_by_template(items: list, templates: list):
-    """Return (list of (template, items) in name order, leftover items with no template)."""
+def _split_by_template(items: list, templates: list, chain_map: dict):
+    """Return (list of (template, items) in name order, leftover items with no template).
+    Routing is by the employee's institute (+ appointment type)."""
     buckets, leftover = {}, []
     for it in items:
-        tmpl = T.template_for_appointment(templates, it["emp"].get("appointment_type"))
+        emp = it["emp"]
+        chain = chain_map.get(emp.get("entity_id"), {emp.get("entity_id")})
+        tmpl = T.template_for_employee(templates, emp, chain)
         if tmpl:
             buckets.setdefault(tmpl["template_id"], {"tmpl": tmpl, "items": []})["items"].append(it)
         else:
@@ -255,7 +273,8 @@ async def detailed_salary_statement(entity_id: str, month: str,
     # Employees with no matching template fall back to the standard SGI layout, so
     # nothing breaks for unmapped staff.
     templates = await _active_templates()
-    templated, leftover = _split_by_template(items, templates)
+    chain_map = await _entity_chains({it["emp"].get("entity_id") for it in items})
+    templated, leftover = _split_by_template(items, templates, chain_map)
 
     wb = Workbook()
     used = set()
@@ -280,7 +299,7 @@ async def detailed_salary_statement(entity_id: str, month: str,
                 title=f"{tmpl['name'].upper()} SALARY STATEMENT - {S.month_label(month)}",
                 monthly_days=mdays,
                 heads=[{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"]}
-                       for h in tmpl.get("heads", [])],
+                       for h in T.visible_heads(tmpl)],
                 rows=_templated_rows(tmpl, grp["items"], mdays),
                 rows_per_page=12)
         if leftover:
@@ -491,7 +510,8 @@ async def full_monthly_workbook(entity_id: Optional[str] = None, month: str = ""
         return (code, gi)
 
     templates = await _active_templates()
-    templated, leftover = _split_by_template(items, templates)
+    chain_map = await _entity_chains({it["emp"].get("entity_id") for it in items})
+    templated, leftover = _split_by_template(items, templates, chain_map)
 
     for grp in templated:
         tmpl = grp["tmpl"]
@@ -505,7 +525,7 @@ async def full_monthly_workbook(entity_id: Optional[str] = None, month: str = ""
             title=f"{tmpl['name'].upper()} SALARY STATEMENT - {S.month_label(month)}",
             monthly_days=mdays,
             heads=[{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"]}
-                   for h in tmpl.get("heads", [])],
+                   for h in T.visible_heads(tmpl)],
             rows=_templated_rows(tmpl, grp_items, mdays), rows_per_page=12)
 
     seen = {}

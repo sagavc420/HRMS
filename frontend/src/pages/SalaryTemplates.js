@@ -14,7 +14,7 @@ import {
 import { MultiSelect } from '../components/MultiSelect';
 import { toast } from 'sonner';
 import {
-  Plus, Trash2, Pencil, ArrowUp, ArrowDown, Table2, Users, Loader2, GripVertical, Save, Eye
+  Plus, Trash2, Pencil, ArrowUp, ArrowDown, Table2, Users, Loader2, GripVertical, Save, Eye, Lock, Unlock
 } from 'lucide-react';
 
 const getHeaders = () => {
@@ -28,10 +28,11 @@ const BUCKETS = [
   { value: 'info', label: 'Info (not added to totals)' },
 ];
 const SOURCES = [
-  { value: 'field', label: 'Built-in field' },
-  { value: 'formula', label: 'Percentage formula' },
-  { value: 'fixed', label: 'Fixed amount (per employee)' },
-  { value: 'manual', label: 'Manual entry (per employee)' },
+  { value: 'fixed', label: 'Fixed amount' },
+  { value: 'manual', label: 'Per-employee amount' },
+  { value: 'formula', label: 'Percentage of…' },
+  { value: 'field', label: 'From payroll field' },
+  { value: 'none', label: 'Not applicable (hide column)' },
 ];
 
 const blankHead = () => ({
@@ -39,9 +40,39 @@ const blankHead = () => ({
   formula_base: 'gross_earned', formula_percent: 0, default_amount: 0, prorate: false,
 });
 
+// Demo employee (mirrors the backend's first preview profile) so the builder can show a
+// LIVE value for each column the instant you change a %, base, or fixed amount.
+const DEMO = (() => {
+  const d = { present_days: 31, monthly_days: 31, basic: 42000, agp: 7000, da: 38000,
+    hra: 4000, cla: 800, hod_allowance: 0, special_allowance: 2000, arrears: 0,
+    pf: 1800, professional_tax: 200, esic: 0, tds: 2500, advance: 0, electricity: 150,
+    local_mart: 100, bus_charges: 500, staff_quarters: 0 };
+  d.basic_da = d.basic + d.da;
+  d.ctc_basic = d.basic; d.ctc_da = d.da; d.ctc_hra = d.hra;
+  d.ctc_gross_basic = d.basic + d.agp;
+  d.gross_earned = d.basic + d.agp + d.da + d.hra + d.cla + d.hod_allowance + d.special_allowance + d.arrears;
+  d.ctc_gross = d.gross_earned;
+  d.total_deductions = 0; d.net = 0;
+  return d;
+})();
+
+// One column's live demo value. Fixed/manual with no amount fall back to a sample.
+const liveValue = (h) => {
+  const st = h.source_type;
+  if (st === 'none') return null;
+  if (st === 'field') return Number(DEMO[h.field_key] || 0);
+  if (st === 'formula') {
+    const base = Number(DEMO[h.formula_base || 'gross_earned'] || 0);
+    return Math.round(base * (parseFloat(h.formula_percent) || 0) / 100 * 100) / 100;
+  }
+  const amt = parseFloat(h.default_amount) || 0;
+  return amt || (h.bucket === 'earning' ? 1500 : 300);
+};
+const money = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 export default function SalaryTemplates() {
   const [templates, setTemplates] = useState([]);
-  const [meta, setMeta] = useState({ fields: [], formula_bases: [], appointment_types: [] });
+  const [meta, setMeta] = useState({ fields: [], formula_bases: [], appointment_types: [], entities: [] });
   const [loading, setLoading] = useState(true);
 
   // builder dialog
@@ -95,7 +126,7 @@ export default function SalaryTemplates() {
         fetch(`${API_URL}/api/salary-templates/meta`, { headers: getHeaders(), credentials: 'include' }).then(r => r.json()),
       ]);
       setTemplates(Array.isArray(t) ? t : []);
-      setMeta(m && m.fields ? m : { fields: [], formula_bases: [], appointment_types: [] });
+      setMeta(m && m.fields ? m : { fields: [], formula_bases: [], appointment_types: [], entities: [] });
     } catch (e) {
       toast.error('Failed to load salary templates');
     } finally {
@@ -107,15 +138,17 @@ export default function SalaryTemplates() {
 
   const openNew = () => {
     setEditing({ isNew: true });
-    setForm({ name: '', description: '', appointment_types: [], heads: [blankHead()], is_active: true });
+    setForm({ name: '', description: '', entity_ids: [], appointment_types: [], heads: [blankHead()], is_active: true, locked: false });
   };
   const openEdit = (t) => {
     setEditing(t);
     setForm({
       name: t.name || '', description: t.description || '',
+      entity_ids: t.entity_ids || [],
       appointment_types: t.appointment_types || [],
       heads: (t.heads || []).map(h => ({ ...h })),
       is_active: t.is_active !== false,
+      locked: !!t.locked,
     });
   };
 
@@ -135,13 +168,12 @@ export default function SalaryTemplates() {
     setHead(i, { field_key: key, bucket: fld?.bucket || 'earning', label: form.heads[i].label || fld?.label || '' });
   };
 
-  const saveTemplate = async () => {
+  const saveTemplate = async (lockAfter = null) => {
     if (!form.name.trim()) { toast.error('Template name is required'); return; }
-    if (!form.appointment_types.length) { toast.error('Assign at least one appointment type'); return; }
     if (!form.heads.length) { toast.error('Add at least one column (head)'); return; }
     for (const h of form.heads) {
       if (!h.label.trim()) { toast.error('Every column needs a name'); return; }
-      if (h.source_type === 'field' && !h.field_key) { toast.error(`Pick a field for "${h.label}"`); return; }
+      if (h.source_type === 'field' && !h.field_key) { toast.error(`Pick a payroll field for "${h.label}"`); return; }
     }
     setSaving(true);
     try {
@@ -152,19 +184,32 @@ export default function SalaryTemplates() {
         formula_percent: h.formula_percent === '' || h.formula_percent == null ? 0 : (parseFloat(h.formula_percent) || 0),
         default_amount: h.default_amount === '' || h.default_amount == null ? 0 : (parseFloat(h.default_amount) || 0),
       }));
+      const locked = lockAfter === null ? form.locked : lockAfter;
       const res = await fetch(url, {
         method: isNew ? 'POST' : 'PUT', headers: getHeaders(), credentials: 'include',
-        body: JSON.stringify({ ...form, heads: cleanHeads }),
+        body: JSON.stringify({ ...form, heads: cleanHeads, locked }),
       });
       const d = await res.json();
       if (!res.ok) {
         const msg = Array.isArray(d.detail) ? (d.detail[0]?.msg || 'Invalid input') : (d.detail || 'Save failed');
         throw new Error(msg);
       }
-      toast.success(isNew ? 'Template created' : 'Template updated');
+      toast.success(locked ? 'Template finalised & locked' : (isNew ? 'Template saved as draft' : 'Template updated'));
       setEditing(null); setForm(null);
       load();
     } catch (e) { toast.error(e.message); } finally { setSaving(false); }
+  };
+
+  const toggleLock = async (t) => {
+    try {
+      const res = await fetch(`${API_URL}/api/salary-templates/${t.template_id}/${t.locked ? 'unlock' : 'lock'}`, {
+        method: 'POST', headers: getHeaders(), credentials: 'include',
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed');
+      toast.success(d.message || 'Done');
+      load();
+    } catch (e) { toast.error(e.message); }
   };
 
   const deleteTemplate = async (t) => {
@@ -212,6 +257,8 @@ export default function SalaryTemplates() {
     } catch (e) { toast.error(e.message); } finally { setGridSaving(false); }
   };
 
+  const entName = (id) => (meta.entities.find(e => e.entity_id === id) || {}).name || id;
+
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto" data-testid="salary-templates-page">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
@@ -220,9 +267,10 @@ export default function SalaryTemplates() {
             <Table2 className="w-6 h-6 text-emerald-600" /> Salary Sheet Templates
           </h1>
           <p className="text-sm text-slate-500 mt-1 max-w-2xl">
-            Build a salary sheet layout per appointment type. Each template's columns decide how that
-            type's salary statement looks when payroll is downloaded. Staff with no matching template
-            use the standard SGI sheet.
+            Build each institute its own salary sheet — add, rename or remove any column, set it to a
+            fixed amount, a percentage of a base, a payroll field or Not Applicable, and watch the total
+            update live. <b>Finalize &amp; Lock</b> a template to make it the sheet payroll uses. Staff whose
+            institute has no locked template keep the standard SGI sheet.
           </p>
         </div>
         <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={openNew} data-testid="new-template-btn">
@@ -246,16 +294,23 @@ export default function SalaryTemplates() {
                   <p className="font-semibold text-slate-800">{t.name}</p>
                   {t.description ? <p className="text-xs text-slate-500 mt-0.5">{t.description}</p> : null}
                 </div>
-                {t.is_active === false && <Badge variant="outline" className="border-slate-300 text-slate-400">Inactive</Badge>}
+                {t.locked
+                  ? <Badge className="bg-emerald-600 text-white" data-testid={`badge-locked-${t.template_id}`}><Lock className="w-3 h-3 mr-1" />Locked</Badge>
+                  : <Badge variant="outline" className="border-amber-300 text-amber-600" data-testid={`badge-draft-${t.template_id}`}>Draft</Badge>}
               </div>
               <div className="flex flex-wrap gap-1 mt-3">
+                {(t.entity_ids || []).length === 0
+                  ? <Badge variant="outline" className="text-[11px] border-slate-300 text-slate-500">All institutes</Badge>
+                  : (t.entity_ids || []).map(id => (
+                    <Badge key={id} className="text-[11px] bg-indigo-50 text-indigo-700 border border-indigo-200">{entName(id)}</Badge>
+                  ))}
                 {(t.appointment_types || []).length === 0
-                  ? <span className="text-[11px] text-amber-600">No appointment type assigned</span>
+                  ? <Badge variant="outline" className="text-[11px] border-slate-300 text-slate-400">All types</Badge>
                   : (t.appointment_types || []).map(a => (
                     <Badge key={a} variant="secondary" className="text-[11px]">{a}</Badge>
                   ))}
               </div>
-              <p className="text-[11px] text-slate-400 mt-2">{(t.heads || []).length} column(s)</p>
+              <p className="text-[11px] text-slate-400 mt-2">{(t.heads || []).length} column(s){!t.locked && ' · draft (not used for payroll until locked)'}</p>
               <div className="flex flex-wrap gap-2 mt-3">
                 <Button size="sm" variant="outline" onClick={() => openEdit(t)} data-testid={`edit-template-${t.template_id}`}>
                   <Pencil className="w-3.5 h-3.5 mr-1" /> Edit columns
@@ -265,6 +320,9 @@ export default function SalaryTemplates() {
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => openValues(t)} data-testid={`values-template-${t.template_id}`}>
                   <Users className="w-3.5 h-3.5 mr-1" /> Per-employee amounts
+                </Button>
+                <Button size="sm" variant={t.locked ? 'outline' : 'default'} className={t.locked ? '' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} onClick={() => toggleLock(t)} data-testid={`lock-template-${t.template_id}`}>
+                  {t.locked ? <><Unlock className="w-3.5 h-3.5 mr-1" /> Unlock</> : <><Lock className="w-3.5 h-3.5 mr-1" /> Finalize &amp; Lock</>}
                 </Button>
                 <Button size="sm" variant="ghost" className="text-red-600 hover:text-red-700" onClick={() => deleteTemplate(t)} data-testid={`delete-template-${t.template_id}`}>
                   <Trash2 className="w-3.5 h-3.5" />
@@ -280,23 +338,40 @@ export default function SalaryTemplates() {
         <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto" data-testid="template-builder-dialog">
           <DialogHeader>
             <DialogTitle>{editing?.isNew ? 'New Salary Template' : `Edit — ${editing?.name}`}</DialogTitle>
-            <DialogDescription>Define the columns (heads) and which appointment types use this sheet.</DialogDescription>
+            <DialogDescription>Pick the institute(s) this sheet belongs to, then build its columns. Blank institute = all institutes; blank appointment type = all types.</DialogDescription>
           </DialogHeader>
           {form && (
             <div className="space-y-4">
-              <div className="grid sm:grid-cols-2 gap-3">
+              {form.locked && (
+                <div className="rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-xs px-3 py-2" data-testid="builder-locked-note">
+                  This template is <b>Locked</b> and drives payroll. Saving keeps it locked. Use <b>Unlock</b> on its card first if you want to pause it while experimenting.
+                </div>
+              )}
+              <div className="grid sm:grid-cols-3 gap-3">
                 <div>
                   <Label>Template name *</Label>
                   <Input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
                     placeholder="e.g. Gurumauli Services" data-testid="template-name" />
                 </div>
                 <div>
-                  <Label>Appointment type(s) *</Label>
+                  <Label>Institute(s)</Label>
+                  <MultiSelect
+                    options={meta.entities.map(e => e.name)}
+                    selected={form.entity_ids.map(id => entName(id))}
+                    onChange={(names) => setForm(f => ({ ...f, entity_ids: names.map(n => (meta.entities.find(e => e.name === n) || {}).entity_id).filter(Boolean) }))}
+                    placeholder="All institutes"
+                    allLabel="All institutes"
+                    testId="template-entities"
+                    emptyText="No institutes available"
+                  />
+                </div>
+                <div>
+                  <Label>Appointment type(s)</Label>
                   <MultiSelect
                     options={meta.appointment_types}
                     selected={form.appointment_types}
                     onChange={(v) => setForm(f => ({ ...f, appointment_types: v }))}
-                    placeholder="Assign appointment types"
+                    placeholder="All types"
                     allLabel="All appointment types"
                     testId="template-appt-types"
                     emptyText="No appointment types in master data"
@@ -308,10 +383,6 @@ export default function SalaryTemplates() {
                 <Input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
                   placeholder="Optional note" data-testid="template-description" />
               </div>
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <Switch checked={form.is_active} onCheckedChange={(v) => setForm(f => ({ ...f, is_active: v }))} data-testid="template-active" />
-                Active (used when generating salary sheets)
-              </label>
 
               <div className="border-t pt-3">
                 <div className="flex items-center justify-between mb-2">
@@ -380,6 +451,9 @@ export default function SalaryTemplates() {
                                 onChange={e => setHead(i, { default_amount: e.target.value })} data-testid={`head-default-${i}`} />
                             </>
                           )}
+                          {h.source_type === 'none' && (
+                            <p className="text-[11px] text-slate-400 mt-5 italic">Hidden from the salary sheet.</p>
+                          )}
                         </div>
                       </div>
                       {(h.source_type === 'fixed' || h.source_type === 'manual') && h.bucket === 'earning' && (
@@ -388,8 +462,29 @@ export default function SalaryTemplates() {
                           Prorate by present / payable days
                         </label>
                       )}
+                      {h.source_type !== 'none' && (
+                        <p className="text-[11px] text-slate-500 mt-2" data-testid={`head-live-${i}`}>
+                          Live (demo): <b className="text-slate-700">₹{money(liveValue(h))}</b>
+                          {h.source_type === 'formula' && (
+                            <span className="text-slate-400"> — {h.formula_percent || 0}% of {(meta.formula_bases.find(b => b.key === h.formula_base) || {}).label || h.formula_base}</span>
+                          )}
+                        </p>
+                      )}
                     </div>
                   ))}
+                </div>
+                <div className="mt-3 rounded-lg bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center gap-x-6 gap-y-1 text-xs" data-testid="builder-live-summary">
+                  {(() => {
+                    const vis = form.heads.filter(h => h.source_type !== 'none' && (h.label || '').trim());
+                    const g = vis.filter(h => h.bucket === 'earning').reduce((s, h) => s + (liveValue(h) || 0), 0);
+                    const d = vis.filter(h => h.bucket === 'deduction').reduce((s, h) => s + (liveValue(h) || 0), 0);
+                    return (<>
+                      <span className="text-slate-300">Live demo (updates instantly):</span>
+                      <span>GROSS <b className="text-emerald-300">₹{money(g)}</b></span>
+                      <span>DEDUCTIONS <b className="text-rose-300">₹{money(d)}</b></span>
+                      <span>NET PAYABLE <b className="text-white">₹{money(g - d)}</b></span>
+                    </>);
+                  })()}
                 </div>
               </div>
             </div>
@@ -399,8 +494,11 @@ export default function SalaryTemplates() {
             <Button variant="outline" onClick={() => doPreview(form.heads, form.name || 'Salary Sheet Preview')} disabled={saving} data-testid="preview-builder-btn">
               <Eye className="w-4 h-4 mr-1.5" /> Preview
             </Button>
-            <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={saveTemplate} disabled={saving} data-testid="save-template-btn">
-              {saving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Save className="w-4 h-4 mr-1.5" />} Save Template
+            <Button variant="outline" onClick={() => saveTemplate(false)} disabled={saving} data-testid="save-draft-btn">
+              {saving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Save className="w-4 h-4 mr-1.5" />} Save as Draft
+            </Button>
+            <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => saveTemplate(true)} disabled={saving} data-testid="save-lock-btn">
+              {saving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Lock className="w-4 h-4 mr-1.5" />} Finalize &amp; Lock
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -95,6 +95,8 @@ def head_value(head: dict, fv: Dict[str, float], overrides: Optional[dict],
                monthly_days: float) -> float:
     """Resolve one head to a number for one employee."""
     st = (head.get("source_type") or "fixed").lower()
+    if st == "none":
+        return 0.0
     if st == "field":
         return round(float(fv.get(head.get("field_key") or "", 0.0) or 0), 2)
     if st == "formula":
@@ -109,12 +111,19 @@ def head_value(head: dict, fv: Dict[str, float], overrides: Optional[dict],
     return round(val, 2)
 
 
+def visible_heads(template: dict) -> List[dict]:
+    """Heads shown as columns — a 'none' (Not applicable) head stays in the template
+    definition so HR can toggle it back, but is omitted from the generated sheet."""
+    return [h for h in (template.get("heads") or [])
+            if (h.get("source_type") or "").lower() != "none"]
+
+
 def resolve_row(template: dict, emp: dict, p: dict, ctc: dict,
                 monthly_days: float, overrides: Optional[dict], name: str) -> dict:
     """{name, designation, values:{head_id: number}} for the templated statement."""
     fv = field_values(emp, p, ctc, monthly_days)
     values = {}
-    for h in template.get("heads", []):
+    for h in visible_heads(template):
         values[h["head_id"]] = head_value(h, fv, overrides, monthly_days)
     return {"name": name, "designation": emp.get("designation", ""), "values": values}
 
@@ -131,3 +140,33 @@ def template_for_appointment(templates: List[dict], appt_type: str) -> Optional[
             if (at or "").strip().lower() == a:
                 return t
     return None
+
+
+def template_for_employee(templates: List[dict], emp: dict, entity_chain: set,
+                          require_locked: bool = True) -> Optional[dict]:
+    """Best salary template for one employee.
+
+    Matched on the employee's INSTITUTE (entity_chain = {entity_id} ∪ its ancestors)
+    and APPOINTMENT TYPE. A template with no entity_ids applies to every institute;
+    with no appointment_types, to every type. The most specific match wins (exact
+    institute beats campus-wide; a type match beats type-agnostic). When
+    require_locked, only finalised (locked) templates drive payroll generation.
+    """
+    appt = (emp.get("appointment_type") or "").strip().lower()
+    chain = {e for e in (entity_chain or set()) if e}
+    best, best_score = None, -1
+    for t in templates:
+        if require_locked and not t.get("locked"):
+            continue
+        if not require_locked and t.get("is_active") is False:
+            continue
+        ents = {e for e in (t.get("entity_ids") or []) if e}
+        if ents and not (chain & ents):
+            continue
+        appts = {(a or "").strip().lower() for a in (t.get("appointment_types") or []) if a}
+        if appts and appt not in appts:
+            continue
+        score = (2 if ents else 0) + (1 if appts else 0)
+        if score > best_score:
+            best, best_score = t, score
+    return best

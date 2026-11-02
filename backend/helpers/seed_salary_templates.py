@@ -63,9 +63,21 @@ def _full(heads):
 
 async def ensure_default_salary_templates():
     try:
+        now = datetime.now(timezone.utc).isoformat()
+        # Backfill the new per-institute + lock fields on any pre-existing templates
+        # (runs every startup, idempotent). Starter templates are locked so they keep
+        # driving payroll; every other legacy template defaults to draft (unlocked).
+        await db.salary_templates.update_many(
+            {"entity_ids": {"$exists": False}}, {"$set": {"entity_ids": []}})
+        await db.salary_templates.update_many(
+            {"locked": {"$exists": False},
+             "template_id": {"$in": ["tmpl_seed_teaching", "tmpl_seed_gurumauli"]}},
+            {"$set": {"locked": True}})
+        await db.salary_templates.update_many(
+            {"locked": {"$exists": False}}, {"$set": {"locked": False}})
+
         if await db.app_migrations.find_one({"key": "seed_salary_templates_v1"}):
             return
-        now = datetime.now(timezone.utc).isoformat()
         for tid, name, desc, heads in [
             ("tmpl_seed_teaching", "Teaching (Engineering)",
              "Standard teaching-staff salary sheet (engineering). Assign your teaching appointment type.", TEACHING_HEADS),
@@ -77,7 +89,8 @@ async def ensure_default_salary_templates():
                 continue
             await db.salary_templates.insert_one({
                 "template_id": tid, "name": name, "description": desc,
-                "appointment_types": [], "heads": _full(heads), "is_active": True,
+                "entity_ids": [], "appointment_types": [], "heads": _full(heads),
+                "is_active": True, "locked": True,
                 "created_by": "System (starter template)", "created_at": now, "updated_at": now,
             })
         await db.app_migrations.insert_one({"key": "seed_salary_templates_v1", "done_at": now})

@@ -14,7 +14,7 @@ from auth import get_current_user
 from helpers.audit import log_audit
 from helpers.names import full_name
 from helpers.entity_tree import get_descendant_entity_ids
-from helpers.salary_templates import FIELD_CATALOG, FORMULA_BASES, FIELD_KEYS, head_value
+from helpers.salary_templates import FIELD_CATALOG, FORMULA_BASES, FIELD_KEYS, head_value, visible_heads
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -31,7 +31,7 @@ class SalaryHead(BaseModel):
     head_id: Optional[str] = None
     label: str
     bucket: str = "earning"          # earning | deduction | info
-    source_type: str = "fixed"       # field | formula | fixed | manual
+    source_type: str = "fixed"       # field | formula | fixed | manual | none
     field_key: Optional[str] = None
     formula_base: Optional[str] = None
     formula_percent: Optional[float] = None
@@ -43,9 +43,11 @@ class SalaryHead(BaseModel):
 class SalaryTemplateIn(BaseModel):
     name: str
     description: Optional[str] = ""
+    entity_ids: List[str] = []        # institutes/branches this template applies to ([] = all)
     appointment_types: List[str] = []
     heads: List[SalaryHead] = []
     is_active: bool = True
+    locked: bool = False              # finalised → drives payroll generation
 
 
 class EmployeeHeadValues(BaseModel):
@@ -78,7 +80,7 @@ async def preview_template(body: PreviewIn, current_user: dict = Depends(get_cur
     """Render a template against 3 demo staff so HR can see the sheet before saving/downloading.
     Accepts the heads directly, so it previews the in-progress (unsaved) builder too."""
     _require_manage(current_user)
-    heads = _clean_heads(body.heads)
+    heads = [h for h in _clean_heads(body.heads) if h["source_type"] != "none"]
     md = 31.0
     rows = []
     for i, d in enumerate(_DEMO_PROFILES):
@@ -112,7 +114,7 @@ def _clean_heads(heads: List[SalaryHead]) -> list:
         d["order"] = i
         if d["bucket"] not in ("earning", "deduction", "info"):
             d["bucket"] = "earning"
-        if d["source_type"] not in ("field", "formula", "fixed", "manual"):
+        if d["source_type"] not in ("field", "formula", "fixed", "manual", "none"):
             d["source_type"] = "fixed"
         if d["source_type"] == "field" and d.get("field_key") not in FIELD_KEYS:
             raise HTTPException(status_code=400, detail=f"Unknown field '{d.get('field_key')}' in head '{d['label']}'")
@@ -122,11 +124,17 @@ def _clean_heads(heads: List[SalaryHead]) -> list:
 
 @router.get("/salary-templates/meta")
 async def template_meta(current_user: dict = Depends(get_current_user)):
-    """Catalog for the builder: available fields, formula bases, appointment types."""
+    """Catalog for the builder: available fields, formula bases, appointment types, institutes."""
     _require_manage(current_user)
     appts = await db.employees.distinct("appointment_type")
     appts = sorted([a for a in appts if a and str(a).strip()])
-    return {"fields": FIELD_CATALOG, "formula_bases": FORMULA_BASES, "appointment_types": appts}
+    role = (current_user.get("role") or "").lower()
+    eq = {}
+    if role != "super_admin" and current_user.get("entity_id"):
+        eq["entity_id"] = {"$in": await get_descendant_entity_ids(current_user["entity_id"])}
+    ents = await db.entities.find(eq, {"_id": 0, "entity_id": 1, "name": 1}).sort("name", 1).to_list(2000)
+    return {"fields": FIELD_CATALOG, "formula_bases": FORMULA_BASES, "appointment_types": appts,
+            "entities": [{"entity_id": e["entity_id"], "name": e.get("name") or e["entity_id"]} for e in ents]}
 
 
 @router.get("/salary-templates")
@@ -143,9 +151,11 @@ async def create_template(body: SalaryTemplateIn, current_user: dict = Depends(g
         "template_id": f"tmpl_{uuid.uuid4().hex[:8]}",
         "name": body.name.strip(),
         "description": (body.description or "").strip(),
+        "entity_ids": [e for e in (body.entity_ids or []) if e and e.strip()],
         "appointment_types": [a.strip() for a in body.appointment_types if a and a.strip()],
         "heads": _clean_heads(body.heads),
         "is_active": body.is_active,
+        "locked": bool(body.locked),
         "created_by": current_user.get("name"),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -167,9 +177,11 @@ async def update_template(template_id: str, body: SalaryTemplateIn,
     update = {
         "name": body.name.strip(),
         "description": (body.description or "").strip(),
+        "entity_ids": [e for e in (body.entity_ids or []) if e and e.strip()],
         "appointment_types": [a.strip() for a in body.appointment_types if a and a.strip()],
         "heads": _clean_heads(body.heads),
         "is_active": body.is_active,
+        "locked": bool(body.locked),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.salary_templates.update_one({"template_id": template_id}, {"$set": update})
@@ -177,6 +189,32 @@ async def update_template(template_id: str, body: SalaryTemplateIn,
                     f"Updated salary template '{update['name']}'")
     doc = await db.salary_templates.find_one({"template_id": template_id}, {"_id": 0})
     return doc
+
+
+@router.post("/salary-templates/{template_id}/lock")
+async def lock_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    """Finalise & lock — the template becomes the official structure payroll generates from."""
+    _require_manage(current_user)
+    res = await db.salary_templates.update_one(
+        {"template_id": template_id},
+        {"$set": {"locked": True, "updated_at": datetime.now(timezone.utc).isoformat()}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Template not found")
+    await log_audit(current_user, "lock", "salary_template", template_id, "Finalised & locked salary template")
+    return {"message": "Template finalised & locked — it now drives payroll generation"}
+
+
+@router.post("/salary-templates/{template_id}/unlock")
+async def unlock_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    """Unlock to edit again. While unlocked (draft) it is NOT used for payroll generation."""
+    _require_manage(current_user)
+    res = await db.salary_templates.update_one(
+        {"template_id": template_id},
+        {"$set": {"locked": False, "updated_at": datetime.now(timezone.utc).isoformat()}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Template not found")
+    await log_audit(current_user, "unlock", "salary_template", template_id, "Unlocked salary template for editing")
+    return {"message": "Template unlocked — edit freely, then Finalize & Lock again"}
 
 
 @router.delete("/salary-templates/{template_id}")
@@ -200,15 +238,20 @@ async def template_employees(template_id: str, entity_id: Optional[str] = None,
     if not tmpl:
         raise HTTPException(status_code=404, detail="Template not found")
     appts = {a.strip().lower() for a in (tmpl.get("appointment_types") or [])}
-    if not appts:
-        return {"heads": [], "employees": []}
+    tmpl_ents = [e for e in (tmpl.get("entity_ids") or []) if e]
     q = {"is_active": True}
     role = (current_user.get("role") or "").lower()
     target = entity_id if role == "super_admin" else (entity_id or current_user.get("entity_id"))
     if target:
         q["entity_id"] = {"$in": await get_descendant_entity_ids(target)} if include_descendants else target
     emps = await db.employees.find(q, {"_id": 0}).to_list(5000)
-    emps = [e for e in emps if (e.get("appointment_type") or "").strip().lower() in appts]
+    if tmpl_ents:
+        allowed_ents = set()
+        for e in tmpl_ents:
+            allowed_ents |= set(await get_descendant_entity_ids(e))
+        emps = [e for e in emps if e.get("entity_id") in allowed_ents]
+    if appts:
+        emps = [e for e in emps if (e.get("appointment_type") or "").strip().lower() in appts]
     emps.sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
                              (e.get("first_name") or "").lower()))
     manual_heads = [h for h in tmpl.get("heads", []) if h.get("source_type") in ("fixed", "manual")]
@@ -234,10 +277,16 @@ async def save_employee_values(template_id: str, body: EmployeeHeadValues,
     if not tmpl:
         raise HTTPException(status_code=404, detail="Template not found")
     valid_heads = {h["head_id"] for h in tmpl.get("heads", []) if h.get("source_type") in ("fixed", "manual")}
-    # Only accept employees that actually exist, match the template's appointment
-    # type(s) and sit within the caller's entity scope — a crafted request can't
-    # write amounts onto unrelated staff.
+    # Only accept employees that actually exist, match the template's institute(s)
+    # and appointment type(s), and sit within the caller's entity scope — a crafted
+    # request can't write amounts onto unrelated staff.
     appts = {a.strip().lower() for a in (tmpl.get("appointment_types") or [])}
+    tmpl_ents = [e for e in (tmpl.get("entity_ids") or []) if e]
+    allowed_ents = None
+    if tmpl_ents:
+        allowed_ents = set()
+        for e in tmpl_ents:
+            allowed_ents |= set(await get_descendant_entity_ids(e))
     role = (current_user.get("role") or "").lower()
     scope_q = {}
     if role != "super_admin" and current_user.get("entity_id"):
@@ -246,9 +295,13 @@ async def save_employee_values(template_id: str, body: EmployeeHeadValues,
     allowed = set()
     if req_ids:
         rows = await db.employees.find({**scope_q, "employee_id": {"$in": req_ids}},
-                                       {"_id": 0, "employee_id": 1, "appointment_type": 1}).to_list(len(req_ids) + 5)
-        allowed = {r["employee_id"] for r in rows
-                   if (r.get("appointment_type") or "").strip().lower() in appts}
+                                       {"_id": 0, "employee_id": 1, "appointment_type": 1, "entity_id": 1}).to_list(len(req_ids) + 5)
+        for r in rows:
+            if appts and (r.get("appointment_type") or "").strip().lower() not in appts:
+                continue
+            if allowed_ents is not None and r.get("entity_id") not in allowed_ents:
+                continue
+            allowed.add(r["employee_id"])
     saved = 0
     for emp_id, head_vals in (body.values or {}).items():
         if emp_id not in allowed:
