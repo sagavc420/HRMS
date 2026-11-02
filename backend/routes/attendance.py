@@ -1218,7 +1218,7 @@ async def monthly_status_report(
         {"employee_id": {"$in": emp_ids}, "status": "approved",
          "start_date": {"$lte": m_end}, "end_date": {"$gte": m_start}},
         {"_id": 0, "employee_id": 1, "start_date": 1, "end_date": 1, "days": 1,
-         "lwp": 1, "paid_days": 1}).to_list(20000)
+         "total_days": 1, "lwp": 1, "paid_days": 1}).to_list(20000)
     leave_by_emp = {}
     for lv in leaves:
         leave_by_emp.setdefault(lv["employee_id"], []).append(lv)
@@ -1285,8 +1285,15 @@ async def monthly_status_report(
                 portion = 0.5 if (single and float(lv.get("days") or 1) == 0.5) else 1.0
                 if lv.get("lwp"):
                     lwp_frac += portion
-                else:
-                    leave_frac += portion
+                    continue
+                # Honour a PARTIAL approval (HR paid only some of the days): split this
+                # day's portion into its paid (leave) and without-pay (LWP) shares using
+                # the leave's paid ratio, so the Status Report matches payable days.
+                total = float(lv.get("total_days") or lv.get("days") or 0) or portion
+                paid = lv.get("paid_days")
+                ratio = 1.0 if paid is None else max(0.0, min(1.0, (float(paid) / total) if total else 1.0))
+                leave_frac += portion * ratio
+                lwp_frac += portion * (1.0 - ratio)
             # Fit leave/LWP into the room left after the worked portion
             room = max(0.0, 1.0 - present_frac)
             tot_lv = leave_frac + lwp_frac

@@ -1631,7 +1631,9 @@ export default function Leaves() {
             </DialogDescription>
           </DialogHeader>
           <>
-          {/* Leave balance panel so approvers see sufficiency at a glance */}
+          {/* Leave balance panel so approvers see sufficiency at a glance (hidden for the
+              final authority — HR already decided the split, so it would only confuse). */}
+          {!isFinalAuthority && (
           <div className="rounded-md border bg-slate-50 p-3" data-testid="approve-balance-panel">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">Employee Leave Balances</p>
             {approveBalances === null ? (
@@ -1658,6 +1660,7 @@ export default function Leaves() {
               </div>
             )}
           </div>
+          )}
           {/* Comp-off special provision: applied in time but the 1-month validity lapsed */}
           {(() => {
             const isComp = /compensatory|comp[- ]?off/i.test(approveDialog?.leave_type || '');

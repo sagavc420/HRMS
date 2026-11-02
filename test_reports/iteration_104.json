@@ -1,0 +1,32 @@
+{
+  "summary": "Frontend-only test of SGI HRMS iteration items. ITEM 4 PASS: Principal approve dialog for lv_PRIN_TEST has no approve-mode-full/partial/lwp radios, shows final-approve-note, one confirm-approve-btn labelled 'Approve'; clicking it shows toast 'Leave approved (final)'; DB keeps HR split (paid 0.5 / unpaid 0.5, partial_approval true). Reject button opens the Reject dialog with a required reason. ITEM 4 regression PASS: HR (hr.multi) approve dialog on a temp pending_l2 leave still shows all 3 radios and 'Confirm Approval'. ITEM 1/3: Status Report renders with no errors for Sep/Oct 2026 as super admin. Summary shows P/HD/L/LWP/A/WO/H/PAY, PAY = month - LWP - A (e.g. 30 - 25A = 5). Absent days show 'A'. BUG FOUND (item 3): after the principal approved lv_PRIN_TEST (1-day CL, HR split 0.5 paid + 0.5 LWP), AlphaTest's 2 Sep 2026 cell showed 'L' and the summary showed L 1 / LWP 0 / PAY 5. The expected result was ½L½LWP, L 0.5, LWP 0.5, PAY 4.5.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/attendance/status-report", "issue": "Partial approvals (paid_days < days, partial_approval=true) are ignored. In routes/attendance.py around lines 1283-1289, the loop treats any leave without lwp=true as fully paid. paid_days is read from the DB at line 1221 but never used, so the HR paid/without-pay split never shows as LWP in the Status Report and PAY is overstated. The Monthly Report (_lwp_note, around line 1072) does handle the split, so the two reports disagree.", "priority": "HIGH"}
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Principal approve dialog", "issues": ["The employee balance panel still shows a red 'INSUFFICIENT — requested 1' warning to the Principal even though HR already split the leave as 0.5 paid / 0.5 LWP. This may confuse the final approver. Consider hiding it or showing the HR split (paid X / LWP Y) in the final-approve-note."]},
+      {"screen": "Monthly Status Report", "issues": ["The summary still shows an 'HD' bucket even though half days are now split into P/L/LWP fractions (HD is always 0), so it could be removed from the summary/legend.", "Console: React hydration warning because a <span> wrapper (from the visual-edit tool) sits inside <tr>/<th> in the table header. Harmless in prod."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "status-report: for each approved leave with paid_days set and paid_days < days (or partial_approval), split the day portion into leave_frac = portion*paid/days and lwp_frac = the remainder, so the cell reads ½L½LWP (or ½P½LWP) and PAY drops by the LWP.",
+    "Optional: show HR's paid/LWP split inside final-approve-note and hide the INSUFFICIENT badge for the Principal."
+  ],
+  "critical_code_review_comments": [
+    "routes/attendance.py status-report: paid_days is fetched but unused, so partial approvals are not reflected (see the critical issue above).",
+    "Leaves.js: isFinalAuthority is role-based (principal/dean/director). If a principal ever acts at a non-final level, they would still lose the split options. Acceptable per spec."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (skipped)", "frontend": "90% (ITEM 4 + HR regression pass; status report renders, but the partial-split leave shows as a full L)"},
+  "seed_data_creation": "Temporarily inserted lv_HR_TEST (pending_l2) for the HR regression. Both lv_PRIN_TEST (approved by principal during the test) and lv_HR_TEST were deleted from db.leave_requests afterwards. The principal.test user was kept.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Principal UI is verified. To retest the status-report fix, seed a 1-day approved leave with paid_days 0.5, unpaid_days 0.5, partial_approval true. Then check that the status-report cell is ½L½LWP and the summary is L 0.5 / LWP 0.5. Super admin's default entity is Sou. Sushila (entity_f4d...), and AlphaTest (EMP2F99DE90) appears under CSE."
+}

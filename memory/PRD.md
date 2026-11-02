@@ -373,3 +373,24 @@ Verified: backend curl (DA 38%→15960, PF 12% of Basic+DA→9600, CLA none excl
 delete); testing agent iteration_103 = 95% (all functional flows pass); fixed flagged dialog width +
 "None selected"→"All institutes" + delete-orphan + meta case-dup. Known low: cleanedHeads duplicated;
 client DEMO may drift from backend preview profile (matched this run).
+
+## Attendance/leave fixes — manual marks, half-day splits, duty, principal approve (Iter 109 — 2026-06)
+Four user asks, all implemented + verified:
+1. MANUAL MARKS REFLECT (routes/attendance.py status-report): the per-day loop now honours the
+   attendance record's actual `status` (a manual 'absent' shows **A**, not P) and the `half_day` flag.
+   Monthly Approval already honoured manual marks (no change needed there).
+2. HALF-DAY ON DUTY: On-Duty is applied by staff and approved by HR as PAID with NO balance check or
+   deduction (routes/leaves.py — any leave_type containing 'duty' deducts 0 on approval). The other
+   half resolves naturally via attendance (worked) / approved leave / HR day-action.
+3. STATUS REPORT HALF-DAY SPLIT (routes/attendance.py): per-day present/leave/lwp/absent are now
+   FRACTIONAL. A half-day leave shows as **½P½L**; a PARTIAL approval (paid_days<days) splits into
+   **½L½LWP** using the leave's paid ratio; day cell code built from the fractions; summary P/L/LWP/A
+   fractional; total_days no longer double-counts a half-day bucket; PAY = total − LWP − Absent.
+   Verified: ½P½L (P0.5/L0.5, PAY5); partial ½L½LWP (L0.5/LWP0.5, PAY4.5); manual absent → A.
+4. PRINCIPAL APPROVE = ONLY APPROVE/REJECT (Leaves.js): isFinalAuthority (principal/dean/director)
+   no longer sees Full/Partial/LWP radios — confirmApprove approves with paid=null so HR's split is
+   preserved (backend keeps prior_paid/partial). Balance/INSUFFICIENT panel hidden for final authority.
+   HR/super_admin still get all 3 options. Verified by testing agent iteration_104 (ITEM 4 + HR regression PASS).
+
+Test account added: principal.test@sginstitute.in / principal123 (entity_a1b1dc51) — see test_credentials.md.
+Testing agent iteration_104 flagged the partial-approval gap in item 3 (HIGH) → fixed + self-verified.
