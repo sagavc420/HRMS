@@ -1,0 +1,36 @@
+{
+  "summary": "Frontend E2E test of the per-institute Salary Sheet Templates builder (/salary-templates) as super admin. Every requested flow works: the starter cards show Locked + All institutes + All types; institute and appointment-type MultiSelects work; all value sources work (payroll field, % of base, fixed, not applicable); live per-column values and the live GROSS/DED/NET strip update instantly; Preview leaves out the N/A column and totals are correct; Save as Draft, Finalize & Lock and Unlock badges flip correctly; the per-employee grid saves and the value persists; the starter edit opens 16 columns with the locked note; delete works. One real design bug: the builder and per-employee dialogs are capped at 512px wide on desktop and their content overflows horizontally.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "DELETE /api/salary-templates/{id}", "issue": "Deleting a template leaves orphan employees.salary_head_values.<template_id> entries. I removed the test entry manually."},
+      {"endpoint": "GET /api/salary-templates/meta", "issue": "appointment_types contains case duplicates ('Permanent' and 'permanent'), so the selector shows both. Matching is case-insensitive, so this is cosmetic, but the list should be de-duplicated."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Builder dialog and Per-employee amounts dialog", "issue": "The base DialogContent has 'sm:max-w-lg'. tailwind-merge does not override it with the unprefixed 'max-w-4xl', so at desktop the computed max-width is 512px. Measured: clientWidth 510, scrollWidth 584, so content overflows horizontally. Column rows touch or clip at the dialog edges, the '% of' select is truncated to 'Basic (e', and the 'Finalize & Lock' footer button is clipped at the right edge. Fix: use 'sm:max-w-4xl' (and 'sm:max-h-[92vh]') in SalaryTemplates.js lines 338 and 509.", "selector": "[data-testid=template-builder-dialog], [data-testid=template-values-dialog]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Builder - Institute(s) / Appointment type(s)", "issues": ["When a template has entity_ids=[] (meaning all institutes), the MultiSelect trigger shows 'None selected' instead of 'All institutes' / 'All types'. The meaning is the opposite of the card badges and is confusing. Show the placeholder when selected is empty."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Change max-w-4xl to sm:max-w-4xl on the builder and values DialogContent so the dialog widens on desktop and stops overflowing.",
+    "Show 'All institutes' / 'All types' instead of 'None selected' when the MultiSelect selection is empty in the builder.",
+    "(Low) On template delete, $unset employees.salary_head_values.<template_id>.",
+    "(Low) De-duplicate appointment_types case-insensitively in /meta."
+  ],
+  "critical_code_review_comments": [
+    "The cleanedHeads logic is duplicated in saveTemplate (lines 182-186). Reuse cleanedHeads().",
+    "The live demo DEMO object is a client-side copy of the backend preview profile, so the two can drift. Values matched in this run (DA 15,960; PF 9,600; Net 48,860)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "95% (all functional flows pass; one dialog-width layout bug)"},
+  "seed_data_creation": "Created TEST_Junior Contract Sheet (tmpl_a8564b0d; Junior College + contractual) and then deleted it through the UI. Saved 750 for EMP9C8B0B6A and then $unset it in the DB. The starter templates are untouched and still locked.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Junior College (entity_a1b1dc51) + 'contractual' has only 1 is_active employee (EMP9C8B0B6A); 9 exist in total. Field options use labels like 'Basic / Pay (fixed CTC)' and 'Basic (earned)'; formula bases are 'Basic (earned)' and 'Basic + D.A. (earned)'. MultiSelect option testids follow the pattern <testId>-opt-<name>. Delete uses window.confirm, so register a page.on('dialog') accept handler."
+}

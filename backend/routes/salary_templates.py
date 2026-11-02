@@ -126,8 +126,13 @@ def _clean_heads(heads: List[SalaryHead]) -> list:
 async def template_meta(current_user: dict = Depends(get_current_user)):
     """Catalog for the builder: available fields, formula bases, appointment types, institutes."""
     _require_manage(current_user)
-    appts = await db.employees.distinct("appointment_type")
-    appts = sorted([a for a in appts if a and str(a).strip()])
+    raw = await db.employees.distinct("appointment_type")
+    seen = {}
+    for a in raw:
+        if a and str(a).strip():
+            k = str(a).strip().lower()
+            seen.setdefault(k, str(a).strip())
+    appts = sorted(seen.values(), key=lambda s: s.lower())
     role = (current_user.get("role") or "").lower()
     eq = {}
     if role != "super_admin" and current_user.get("entity_id"):
@@ -223,6 +228,10 @@ async def delete_template(template_id: str, current_user: dict = Depends(get_cur
     res = await db.salary_templates.delete_one({"template_id": template_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Template not found")
+    # Drop any per-employee amounts saved under this template so no orphans remain.
+    await db.employees.update_many(
+        {f"salary_head_values.{template_id}": {"$exists": True}},
+        {"$unset": {f"salary_head_values.{template_id}": ""}})
     await log_audit(current_user, "delete", "salary_template", template_id, "Deleted salary template")
     return {"message": "Template deleted"}
 

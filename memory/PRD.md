@@ -343,3 +343,33 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   HOD queue stays strict, apply flow intact. Testing agent iteration_102 = 100% frontend pass.
 - Known low/UX: Leaves stat cards (Total/Pending/Approved) follow the current-month filter while
   "My Approvals" counts all-stage pending — can look mismatched for older-month pendings (not fixed).
+
+## Universal, per-institute customizable Salary module (Iter 108 — 2026-06)
+User choices (confirmed): template = per Institute + Appointment Type; "Finalize & Lock" locks the
+template STRUCTURE and only locked templates drive payroll; staff whose institute has no locked
+template fall back to the standard SGI sheet; per-employee salary fields editable in Employee module
+(ALREADY existed via EmployeeMasterGrid + masterFields.js — not rebuilt).
+
+Backend:
+- helpers/salary_templates.py: source_type adds "none" (Not applicable → value 0, omitted via
+  visible_heads()); template_for_employee(templates, emp, entity_chain, require_locked) matches by
+  institute (entity + ancestors) + appointment type, most-specific wins, locked-only for payroll.
+- routes/salary_templates.py: SalaryTemplateIn adds entity_ids ([]=all) + locked; POST /{id}/lock & /unlock;
+  /meta returns entities (scoped) + case-deduped appointment_types; preview excludes "none"; template_employees
+  + employee-values match institute+appt scope; DELETE $unset employees.salary_head_values.<template_id>.
+- routes/salary_reports.py: generation uses locked templates; routes each employee by institute via
+  _entity_chains + _split_by_template(items, templates, chain_map); visible_heads only.
+- helpers/seed_salary_templates.py: starter templates seeded locked:true, entity_ids:[]; startup backfills
+  locked/entity_ids on legacy templates (starter→locked, others→draft) idempotently.
+
+Frontend (SalaryTemplates.js):
+- Institute MultiSelect (template-entities) + optional appointment types; blank = all (MultiSelect emptyLabel).
+- Value modes: Fixed / Per-employee / Percentage of… / From payroll field / Not applicable. Client-side DEMO +
+  liveValue() give each column a live value (head-live-<i>) and a live GROSS/DED/NET strip (builder-live-summary).
+- Draft/Locked badges; Finalize & Lock / Unlock (lock-template-<id>); footer Save as Draft + Finalize & Lock.
+- Dialog width fixed to sm:max-w-4xl (was clipping at 512px).
+
+Verified: backend curl (DA 38%→15960, PF 12% of Basic+DA→9600, CLA none excluded, institute scope + lock +
+delete); testing agent iteration_103 = 95% (all functional flows pass); fixed flagged dialog width +
+"None selected"→"All institutes" + delete-orphan + meta case-dup. Known low: cleanedHeads duplicated;
+client DEMO may drift from backend preview profile (matched this run).

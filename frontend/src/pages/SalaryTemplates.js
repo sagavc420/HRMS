@@ -335,7 +335,7 @@ export default function SalaryTemplates() {
 
       {/* ---------------- Builder dialog ---------------- */}
       <Dialog open={!!form} onOpenChange={(v) => { if (!v && !saving) { setForm(null); setEditing(null); } }}>
-        <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto" data-testid="template-builder-dialog">
+        <DialogContent className="max-w-[95vw] sm:max-w-4xl sm:max-h-[92vh] overflow-y-auto" data-testid="template-builder-dialog">
           <DialogHeader>
             <DialogTitle>{editing?.isNew ? 'New Salary Template' : `Edit — ${editing?.name}`}</DialogTitle>
             <DialogDescription>Pick the institute(s) this sheet belongs to, then build its columns. Blank institute = all institutes; blank appointment type = all types.</DialogDescription>
@@ -361,6 +361,7 @@ export default function SalaryTemplates() {
                     onChange={(names) => setForm(f => ({ ...f, entity_ids: names.map(n => (meta.entities.find(e => e.name === n) || {}).entity_id).filter(Boolean) }))}
                     placeholder="All institutes"
                     allLabel="All institutes"
+                    emptyLabel="All institutes"
                     testId="template-entities"
                     emptyText="No institutes available"
                   />
@@ -373,6 +374,7 @@ export default function SalaryTemplates() {
                     onChange={(v) => setForm(f => ({ ...f, appointment_types: v }))}
                     placeholder="All types"
                     allLabel="All appointment types"
+                    emptyLabel="All types"
                     testId="template-appt-types"
                     emptyText="No appointment types in master data"
                   />
@@ -506,7 +508,7 @@ export default function SalaryTemplates() {
 
       {/* ---------------- Per-employee amounts dialog ---------------- */}
       <Dialog open={!!valuesFor} onOpenChange={(v) => { if (!v && !gridSaving) setValuesFor(null); }}>
-        <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto" data-testid="template-values-dialog">
+        <DialogContent className="max-w-[95vw] sm:max-w-4xl sm:max-h-[92vh] overflow-y-auto" data-testid="template-values-dialog">
           <DialogHeader>
             <DialogTitle>Per-employee amounts — {valuesFor?.name}</DialogTitle>
             <DialogDescription>Enter the fixed/manual amounts for each staff member. Field &amp; formula columns compute automatically and are not shown here.</DialogDescription>

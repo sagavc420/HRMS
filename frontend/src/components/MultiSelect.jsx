@@ -15,6 +15,7 @@ export const MultiSelect = ({
   onChange,
   placeholder = 'Select…',
   allLabel = 'All',
+  emptyLabel = null,
   testId,
   emptyText = 'No options',
 }) => {
@@ -25,10 +26,10 @@ export const MultiSelect = ({
   const label = useMemo(() => {
     if (options.length === 0) return emptyText;
     if (allSelected) return allLabel;
-    if (selected.length === 0) return 'None selected';
+    if (selected.length === 0) return emptyLabel || 'None selected';
     if (selected.length === 1) return selected[0];
     return `${selected.length} selected`;
-  }, [options, allSelected, selected, allLabel, emptyText]);
+  }, [options, allSelected, selected, allLabel, emptyLabel, emptyText]);
 
   const toggleOne = (opt) => {
     const next = new Set(selSet);
