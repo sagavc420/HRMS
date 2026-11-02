@@ -1210,7 +1210,7 @@ async def monthly_status_report(
     att_rows = await db.attendance.find(
         {"employee_id": {"$in": emp_ids}, "date": {"$gte": m_start, "$lte": m_end}},
         {"_id": 0, "employee_id": 1, "date": 1, "check_in": 1, "check_out": 1,
-         "status": 1, "work_hours": 1}).to_list(200000)
+         "status": 1, "half_day": 1, "work_hours": 1}).to_list(200000)
     att = {}
     for r in att_rows:
         att[(r["employee_id"], r["date"])] = r
@@ -1241,14 +1241,22 @@ async def monthly_status_report(
     groups = {}
     for e in emps:
         rows = {"status": [], "in": [], "out": [], "total": []}
-        summary = {"present": 0, "absent": 0, "leave": 0, "lwp": 0, "week_off": 0,
+        summary = {"present": 0.0, "absent": 0.0, "leave": 0.0, "lwp": 0.0, "week_off": 0,
                    "holiday": 0, "half_day": 0, "hours": 0.0}
         emp_leaves = leave_by_emp.get(e["employee_id"], [])
         ecal = holiday_cals.get(e.get("entity_id")) or {"holiday_dates": set(), "week_off_dates": set()}
+
+        def _frac_tag(lbl, fr):
+            if fr >= 1.0:
+                return lbl
+            if abs(fr - 0.5) < 0.01:
+                return "½" + lbl
+            return f"{fr:g}{lbl}"
+
         for d in range(1, last_day + 1):
             ds = f"{month}-{d:02d}"
             rec = att.get((e["employee_id"], ds))
-            lv = next((x for x in emp_leaves if x.get("start_date", "") <= ds <= x.get("end_date", "")), None)
+            day_lv = [x for x in emp_leaves if x.get("start_date", "") <= ds <= x.get("end_date", "")]
             # Weekly off / declared holiday always wins — these are paid days and must
             # read the same here as in the Monthly Approval tally.
             if ds in ecal["holiday_dates"] or ds in ecal["week_off_dates"]:
@@ -1261,39 +1269,55 @@ async def monthly_status_report(
                 if rec:
                     summary["hours"] += float(rec.get("work_hours") or 0)
                 continue
+            # Worked portion from the attendance record — honours a manual 'absent' mark
+            # (HR marking a day absent must show as absent, not present).
+            present_frac = 0.0
             if rec:
-                half = "half" in (rec.get("status") or "").lower()
-                code = "HD" if half else "P"
-                if half:
-                    summary["half_day"] += 1
-                else:
-                    summary["present"] += 1
-                summary["hours"] += float(rec.get("work_hours") or 0)
-                rows["status"].append(code)
-                rows["in"].append((rec.get("check_in") or "")[:5])
-                rows["out"].append((rec.get("check_out") or "")[:5])
-                rows["total"].append(hm(rec.get("work_hours")))
-                continue
-            if lv:
+                st = (rec.get("status") or "present").lower()
+                if "absent" not in st:
+                    present_frac = 0.5 if ("half" in st or rec.get("half_day")) else 1.0
+            # Leave / LWP portions — sum ALL approved leaves overlapping the day (a
+            # half-leave + half-LWP day holds two records), so a half-day leave is
+            # recorded as its two halves rather than one opaque "half day".
+            leave_frac = lwp_frac = 0.0
+            for lv in day_lv:
+                single = lv.get("start_date") == lv.get("end_date")
+                portion = 0.5 if (single and float(lv.get("days") or 1) == 0.5) else 1.0
                 if lv.get("lwp"):
-                    code = "LWP"          # approved, but unpaid — hits payable days
-                    summary["lwp"] = summary.get("lwp", 0) + 1
+                    lwp_frac += portion
                 else:
-                    code = "HD" if float(lv.get("days") or 1) == 0.5 else "L"
-                    summary["leave"] += 1
-            else:
-                code = "A"
-                summary["absent"] += 1
+                    leave_frac += portion
+            # Fit leave/LWP into the room left after the worked portion
+            room = max(0.0, 1.0 - present_frac)
+            tot_lv = leave_frac + lwp_frac
+            if tot_lv > room and tot_lv > 0:
+                leave_frac = round(leave_frac * room / tot_lv, 2)
+                lwp_frac = round(lwp_frac * room / tot_lv, 2)
+            absent_frac = round(max(0.0, 1.0 - (present_frac + leave_frac + lwp_frac)), 2)
+            summary["present"] += present_frac
+            summary["leave"] += leave_frac
+            summary["lwp"] += lwp_frac
+            summary["absent"] += absent_frac
+            if any(abs(fr - 0.5) < 0.01 for fr in (present_frac, leave_frac, lwp_frac, absent_frac)):
+                summary["half_day"] += 1
+            if present_frac > 0 and rec:
+                summary["hours"] += float(rec.get("work_hours") or 0)
+            comps = [(lbl, fr) for lbl, fr in
+                     (("P", present_frac), ("L", leave_frac), ("LWP", lwp_frac), ("A", absent_frac)) if fr > 0]
+            if not comps:
+                comps = [("A", 1.0)]
+            code = _frac_tag(*comps[0]) if len(comps) == 1 else "".join(_frac_tag(l, f) for l, f in comps)
             rows["status"].append(code)
-            rows["in"].append("")
-            rows["out"].append("")
-            rows["total"].append("00:00")
+            rows["in"].append((rec.get("check_in") or "")[:5] if rec and present_frac > 0 else "")
+            rows["out"].append((rec.get("check_out") or "")[:5] if rec and present_frac > 0 else "")
+            rows["total"].append(hm(rec.get("work_hours")) if rec and present_frac > 0 else "00:00")
         summary["total_hours"] = hm(summary.pop("hours"))
-        # Day buckets are mutually exclusive — one bucket per calendar day — so
-        # their sum always tallies to the number of days in the month.
-        summary["total_days"] = (summary["present"] + summary["half_day"] + summary["leave"]
-                                 + summary["lwp"] + summary["absent"] + summary["week_off"]
-                                 + summary["holiday"])
+        for _k in ("present", "leave", "lwp", "absent"):
+            summary[_k] = round(summary[_k], 1)
+        # present / leave / lwp / absent are already fractional day counts, so the
+        # month tally no longer double-counts a separate half-day bucket.
+        summary["total_days"] = round(summary["present"] + summary["leave"] + summary["lwp"]
+                                      + summary["absent"] + summary["week_off"] + summary["holiday"], 1)
         # Payable days = all month days minus the unpaid ones (LWP + unapproved absent).
         summary["payable_days"] = round(summary["total_days"] - summary["lwp"] - summary["absent"], 1)
         dept = e.get("department") or "Unassigned"

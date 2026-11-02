@@ -1188,8 +1188,14 @@ async def process_leave_action(leave_id: str, action: LeaveApprovalAction, curre
                             # negative and `used` never exceeds the allotment. On-Duty / Medical
                             # with a 0 balance therefore deduct nothing yet still stay fully paid
                             # (the day counts as paid in attendance & payroll via paid_days).
+                            lt_l = leave["leave_type"].strip().lower()
                             deduct = paid_days
-                            if leave["leave_type"].strip().lower() in _ALWAYS_AVAILABLE_LOWER:
+                            if "duty" in lt_l:
+                                # On-Duty / Duty = official work. HR approves it as PAID on
+                                # physical evidence WITHOUT checking any balance, and it never
+                                # consumes a leave quota (it is attendance-equivalent, unlimited).
+                                deduct = 0
+                            elif lt_l in _ALWAYS_AVAILABLE_LOWER:
                                 bdoc = await _find_balance_doc(leave["employee_id"], leave["leave_type"])
                                 avail = max(float((bdoc or {}).get("total") or 0)
                                             - float((bdoc or {}).get("used") or 0), 0)

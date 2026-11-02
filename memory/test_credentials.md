@@ -1,5 +1,11 @@
 # SGI HRMS — Test Credentials
 
+## Principal (final authority) — Iter 109, item-4 approve/reject test
+- Email: `principal.test@sginstitute.in`
+- Password: `principal123`
+- Role: principal, entity_id: `entity_a1b1dc51`
+- Added 2026-06 to verify Principal sees ONLY Approve/Reject (no paid/partial/LWP split) and that approve preserves HR's split.
+
 ## Super Admin
 - Email: `sagar.chavan@sginstitute.in`
 - Password: `admin123`

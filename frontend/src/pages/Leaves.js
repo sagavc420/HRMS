@@ -233,6 +233,13 @@ export default function Leaves() {
   };
 
   const confirmApprove = async () => {
+    // Principal / Dean / Director just CONFIRM — HR has already decided the paid /
+    // without-pay split, so the final authority only approves (split is preserved).
+    if (isFinalAuthority) {
+      await handleApprovalAction(approveDialog.leave_id, 'approve', null);
+      setApproveDialog(null);
+      return;
+    }
     const total = Number(approveDialog?.days) || 0;
     let paid = null;
     if (approveMode === 'partial') {
@@ -1619,7 +1626,7 @@ export default function Leaves() {
             <DialogDescription>
               {approveDialog?.leave_type} · {approveDialog?.start_date} to {approveDialog?.end_date} · <strong>{approveDialog?.days} day(s)</strong>.
               {isFinalAuthority
-                ? ' HR has already verified this request. Approve all days, or pay only some days and mark the rest without pay.'
+                ? ' HR has already verified and set the paid / without-pay split. You only Approve or Reject.'
                 : ' Check eligibility before approving. You can approve all days, or pay only some days and mark the rest without pay (as per organisation policy).'}
             </DialogDescription>
           </DialogHeader>
@@ -1701,6 +1708,13 @@ export default function Leaves() {
             );
           })()}
           <div className="space-y-3 mt-2">
+            {isFinalAuthority ? (
+              <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900" data-testid="final-approve-note">
+                HR has already recorded the paid / without-pay split for this leave. As the final authority
+                you only need to <strong>Approve</strong> or <strong>Reject</strong> — the split is kept as HR decided.
+              </div>
+            ) : (
+            <>
             <label className="flex items-center gap-2 text-sm cursor-pointer p-2 rounded border hover:bg-slate-50">
               <input type="radio" name="approve-mode" checked={approveMode === 'full'} onChange={() => setApproveMode('full')} data-testid="approve-mode-full" />
               Approve all <strong>{approveDialog?.days}</strong> day(s) as paid leave
@@ -1731,10 +1745,12 @@ export default function Leaves() {
                 )}
               </div>
             )}
+            </>
+            )}
             <div className="flex justify-end gap-3 pt-2">
               <Button variant="outline" onClick={() => setApproveDialog(null)}>Cancel</Button>
               <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={confirmApprove} data-testid="confirm-approve-btn">
-                Confirm Approval
+                {isFinalAuthority ? 'Approve' : 'Confirm Approval'}
               </Button>
             </div>
           </div>
