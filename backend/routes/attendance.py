@@ -1154,6 +1154,31 @@ async def monthly_attendance_report(
 
 
 
+_LT_ABBR = {
+    "casual leave": "CL", "medical leave": "ML", "sick leave": "SL",
+    "on-duty": "DL", "on duty": "DL", "duty leave": "DL", "on duty leave": "DL",
+    "compensatory off": "CO", "comp off": "CO", "compensatory leave": "CO",
+    "compensatory off leave": "CO", "earned leave": "EL", "privilege leave": "PL",
+    "privileged leave": "PL", "religious leave": "RL", "bereavement leave": "BL",
+    "maternity leave": "MTL", "paternity leave": "PTL", "half day": "HD",
+    "special leave": "SPL", "study leave": "STL", "vacation leave": "VL",
+}
+
+
+def _leave_abbr(name: str) -> str:
+    """Short code for a leave type, e.g. 'Casual Leave' -> 'CL', 'On-Duty' -> 'DL'."""
+    import re as _re
+    key = _re.sub(r"\s+", " ", (name or "").strip().lower())
+    if key in _LT_ABBR:
+        return _LT_ABBR[key]
+    words = [w for w in _re.split(r"[\s\-/]+", key) if w]
+    if not words:
+        return "L"
+    if len(words) == 1:
+        return words[0][:2].upper()
+    return "".join(w[0] for w in words).upper()
+
+
 @router.get("/attendance/status-report")
 async def monthly_status_report(
     month: str,
@@ -1218,7 +1243,7 @@ async def monthly_status_report(
         {"employee_id": {"$in": emp_ids}, "status": "approved",
          "start_date": {"$lte": m_end}, "end_date": {"$gte": m_start}},
         {"_id": 0, "employee_id": 1, "start_date": 1, "end_date": 1, "days": 1,
-         "total_days": 1, "lwp": 1, "paid_days": 1}).to_list(20000)
+         "total_days": 1, "lwp": 1, "paid_days": 1, "leave_type": 1}).to_list(20000)
     leave_by_emp = {}
     for lv in leaves:
         leave_by_emp.setdefault(lv["employee_id"], []).append(lv)
@@ -1241,8 +1266,8 @@ async def monthly_status_report(
     groups = {}
     for e in emps:
         rows = {"status": [], "in": [], "out": [], "total": []}
-        summary = {"present": 0.0, "absent": 0.0, "leave": 0.0, "lwp": 0.0, "week_off": 0,
-                   "holiday": 0, "half_day": 0, "hours": 0.0}
+        summary = {"present": 0.0, "lwp": 0.0, "week_off": 0, "holiday": 0,
+                   "leave_types": {}, "hours": 0.0}
         emp_leaves = leave_by_emp.get(e["employee_id"], [])
         ecal = holiday_cals.get(e.get("entity_id")) or {"holiday_dates": set(), "week_off_dates": set()}
 
@@ -1257,10 +1282,58 @@ async def monthly_status_report(
             ds = f"{month}-{d:02d}"
             rec = att.get((e["employee_id"], ds))
             day_lv = [x for x in emp_leaves if x.get("start_date", "") <= ds <= x.get("end_date", "")]
-            # Weekly off / declared holiday always wins — these are paid days and must
-            # read the same here as in the Monthly Approval tally.
-            if ds in ecal["holiday_dates"] or ds in ecal["week_off_dates"]:
-                is_hol = ds in ecal["holiday_dates"]
+            is_hol = ds in ecal["holiday_dates"]
+            is_wo = ds in ecal["week_off_dates"]
+            # Worked portion from the attendance record. A punch-in with no punch-out
+            # counts as half-day present (HR reviews the remaining half later). A manual
+            # 'absent' mark means no worked portion, so it is not shown as present.
+            present_frac = 0.0
+            if rec:
+                st = (rec.get("status") or "present").lower()
+                ci, co = rec.get("check_in"), rec.get("check_out")
+                if "absent" not in st:
+                    if "half" in st or rec.get("half_day"):
+                        present_frac = 0.5
+                    elif ci and co:
+                        present_frac = 1.0
+                    elif ci or co:
+                        present_frac = 0.5
+                    elif float(rec.get("work_hours") or 0) > 0:
+                        present_frac = 1.0
+            # Leave / LWP portions, split by leave type. A partial approval (HR paid only
+            # some days) divides the day into its paid (leave) and without-pay (LWP) shares.
+            leave_parts = {}
+            lwp_frac = 0.0
+            for lv in day_lv:
+                single = lv.get("start_date") == lv.get("end_date")
+                portion = 0.5 if (single and float(lv.get("days") or 1) == 0.5) else 1.0
+                if lv.get("lwp"):
+                    lwp_frac += portion
+                    continue
+                total = float(lv.get("total_days") or lv.get("days") or 0) or portion
+                paid = lv.get("paid_days")
+                ratio = 1.0 if paid is None else max(0.0, min(1.0, (float(paid) / total) if total else 1.0))
+                abbr = _leave_abbr(lv.get("leave_type"))
+                leave_parts[abbr] = leave_parts.get(abbr, 0.0) + portion * ratio
+                lwp_frac += portion * (1.0 - ratio)
+            # Fit the worked portion into the room left by approved leave: an approved
+            # half-day leave always claims its half, so a full punch on such a day is
+            # capped to the other half (½P½leave) instead of hiding the leave.
+            leave_frac = sum(leave_parts.values())
+            tot_lv = leave_frac + lwp_frac
+            if tot_lv > 1.0 and tot_lv > 0:
+                scale = 1.0 / tot_lv
+                for _k in list(leave_parts):
+                    leave_parts[_k] = round(leave_parts[_k] * scale, 2)
+                lwp_frac = round(lwp_frac * scale, 2)
+                leave_frac = sum(leave_parts.values())
+                tot_lv = leave_frac + lwp_frac
+            present_frac = min(present_frac, max(0.0, 1.0 - tot_lv))
+            covered = present_frac + leave_frac + lwp_frac
+            # A staff member who works on a weekly-off / holiday is counted present for
+            # that day (the off / holiday is not tallied). An empty off / holiday stays a
+            # paid weekly-off / holiday.
+            if covered <= 0 and (is_hol or is_wo):
                 summary["holiday" if is_hol else "week_off"] += 1
                 rows["status"].append("HO" if is_hol else "WO")
                 rows["in"].append((rec.get("check_in") or "")[:5] if rec else "")
@@ -1269,64 +1342,34 @@ async def monthly_status_report(
                 if rec:
                     summary["hours"] += float(rec.get("work_hours") or 0)
                 continue
-            # Worked portion from the attendance record — honours a manual 'absent' mark
-            # (HR marking a day absent must show as absent, not present).
-            present_frac = 0.0
-            if rec:
-                st = (rec.get("status") or "present").lower()
-                if "absent" not in st:
-                    present_frac = 0.5 if ("half" in st or rec.get("half_day")) else 1.0
-            # Leave / LWP portions — sum ALL approved leaves overlapping the day (a
-            # half-leave + half-LWP day holds two records), so a half-day leave is
-            # recorded as its two halves rather than one opaque "half day".
-            leave_frac = lwp_frac = 0.0
-            for lv in day_lv:
-                single = lv.get("start_date") == lv.get("end_date")
-                portion = 0.5 if (single and float(lv.get("days") or 1) == 0.5) else 1.0
-                if lv.get("lwp"):
-                    lwp_frac += portion
-                    continue
-                # Honour a PARTIAL approval (HR paid only some of the days): split this
-                # day's portion into its paid (leave) and without-pay (LWP) shares using
-                # the leave's paid ratio, so the Status Report matches payable days.
-                total = float(lv.get("total_days") or lv.get("days") or 0) or portion
-                paid = lv.get("paid_days")
-                ratio = 1.0 if paid is None else max(0.0, min(1.0, (float(paid) / total) if total else 1.0))
-                leave_frac += portion * ratio
-                lwp_frac += portion * (1.0 - ratio)
-            # Fit leave/LWP into the room left after the worked portion
-            room = max(0.0, 1.0 - present_frac)
-            tot_lv = leave_frac + lwp_frac
-            if tot_lv > room and tot_lv > 0:
-                leave_frac = round(leave_frac * room / tot_lv, 2)
-                lwp_frac = round(lwp_frac * room / tot_lv, 2)
-            absent_frac = round(max(0.0, 1.0 - (present_frac + leave_frac + lwp_frac)), 2)
             summary["present"] += present_frac
-            summary["leave"] += leave_frac
+            for abbr, fr in leave_parts.items():
+                summary["leave_types"][abbr] = summary["leave_types"].get(abbr, 0.0) + fr
             summary["lwp"] += lwp_frac
-            summary["absent"] += absent_frac
-            if any(abs(fr - 0.5) < 0.01 for fr in (present_frac, leave_frac, lwp_frac, absent_frac)):
-                summary["half_day"] += 1
             if present_frac > 0 and rec:
                 summary["hours"] += float(rec.get("work_hours") or 0)
-            comps = [(lbl, fr) for lbl, fr in
-                     (("P", present_frac), ("L", leave_frac), ("LWP", lwp_frac), ("A", absent_frac)) if fr > 0]
+            # Build the day cell. The uncovered remainder (if any) is left for HR to
+            # decide; a fully-empty working day shows '–' (pending) and is NOT counted as
+            # LWP, so it does not reduce payable days until HR acts.
+            comps = [("P", present_frac)]
+            comps += [(abbr, fr) for abbr, fr in leave_parts.items()]
+            comps += [("LWP", lwp_frac)]
+            comps = [(l, f) for l, f in comps if f > 0]
             if not comps:
-                comps = [("A", 1.0)]
+                comps = [("–", 1.0)]
             code = _frac_tag(*comps[0]) if len(comps) == 1 else "".join(_frac_tag(l, f) for l, f in comps)
             rows["status"].append(code)
             rows["in"].append((rec.get("check_in") or "")[:5] if rec and present_frac > 0 else "")
             rows["out"].append((rec.get("check_out") or "")[:5] if rec and present_frac > 0 else "")
             rows["total"].append(hm(rec.get("work_hours")) if rec and present_frac > 0 else "00:00")
         summary["total_hours"] = hm(summary.pop("hours"))
-        for _k in ("present", "leave", "lwp", "absent"):
-            summary[_k] = round(summary[_k], 1)
-        # present / leave / lwp / absent are already fractional day counts, so the
-        # month tally no longer double-counts a separate half-day bucket.
-        summary["total_days"] = round(summary["present"] + summary["leave"] + summary["lwp"]
-                                      + summary["absent"] + summary["week_off"] + summary["holiday"], 1)
-        # Payable days = all month days minus the unpaid ones (LWP + unapproved absent).
-        summary["payable_days"] = round(summary["total_days"] - summary["lwp"] - summary["absent"], 1)
+        summary["present"] = round(summary["present"], 1)
+        summary["lwp"] = round(summary["lwp"], 1)
+        summary["leave_types"] = {k: round(v, 1) for k, v in summary["leave_types"].items() if v > 0}
+        summary["leave"] = round(sum(summary["leave_types"].values()), 1)
+        # Total days = calendar days of the month; Payable days = Total − LWP.
+        summary["total_days"] = last_day
+        summary["payable_days"] = round(last_day - summary["lwp"], 1)
         dept = e.get("department") or "Unassigned"
         groups.setdefault(dept, []).append({
             "employee_id": e["employee_id"],
@@ -1342,9 +1385,10 @@ async def monthly_status_report(
         "month": month, "from": m_start, "to": m_end,
         "printed_on": now_ist().strftime("%b %d %Y %H:%M"),
         "days": day_labels,
-        "legend": {"P": "Present", "A": "Absent", "WO": "Weekly Off", "HO": "Holiday",
-                   "L": "On Leave", "LWP": "Leave Without Pay", "HD": "Half Day",
-                   "H": "Holiday", "PAY": "Payable Days (month − LWP − Absent)", "Dur": "Total Duration"},
+        "legend": {"P": "Present", "WO": "Weekly Off", "HO": "Holiday",
+                   "CL": "Casual", "ML": "Medical", "DL": "Duty", "CO": "Comp-Off",
+                   "LWP": "Leave Without Pay", "–": "Pending (HR decides)",
+                   "PAY": "Payable (Total − LWP)", "Dur": "Total Duration"},
         "departments": [{"name": k, "employees": v} for k, v in sorted(groups.items())],
     }
     if format == "excel":
@@ -1402,11 +1446,13 @@ def _status_report_excel(p: dict):
                     c.border = box
                 ws[f"A{ws.max_row}"].font = Font(size=8, bold=True)
             s = emp["summary"]
-            ws.append([f"P: {s['present']}", f"HD: {s['half_day']}", f"L: {s['leave']}",
-                       f"LWP: {s.get('lwp', 0)}", f"A: {s['absent']}", f"WO: {s['week_off']}",
-                       f"H: {s['holiday']}", f"PAY: {s['payable_days']}", f"Dur: {s['total_hours']}"])
+            cells = [f"P: {s['present']}"]
+            cells += [f"L({k}): {v}" for k, v in (s.get("leave_types") or {}).items()]
+            cells += [f"LWP: {s.get('lwp', 0)}", f"WO: {s['week_off']}", f"H: {s['holiday']}",
+                      f"TOT: {s.get('total_days')}", f"PAY: {s['payable_days']}", f"Dur: {s['total_hours']}"]
+            ws.append(cells)
             ws[f"A{ws.max_row}"].font = Font(bold=True, size=8)
-            for c in ws[ws.max_row][:9]:
+            for c in ws[ws.max_row][:len(cells)]:
                 c.font = Font(bold=True, size=8)
             ws.append([])
 

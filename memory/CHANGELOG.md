@@ -1558,3 +1558,26 @@ Fixes:
   0.5 LWP, payable −0.5; half-day full LWP → no balance change, 0.5 LWP; full approval unaffected; visibility
   hide/show round-trip employee vs HR). UI verified: Leave Allotment shows Show-to-Employees toggles + days.
   Persistent tests: /app/backend/tests/test_iter96_partial_approval_and_visibility.py.
+
+### Iteration 110 (Nov 2, 2026) — Status Report: 4 attendance-accuracy fixes
+All changes in `backend/routes/attendance.py` (`monthly_status_report` + `_status_report_excel`)
+and `frontend/src/components/MonthlyStatusReport.js`. Verified via authoritative status-report API
+across seeded Oct-2026 scenarios + Excel export + UI render.
+1. **Half-day On-Duty (and any half-day leave) now shows ½P½L.** Present was computed from the
+   attendance punch FIRST, so a full punch on a day that also had an approved half-day leave squeezed
+   the leave to 0 and hid it (e.g. Prashant Karpe 16 Oct morning On-Duty + afternoon work showed only
+   "P"). Fixed: approved leave claims its fraction first, then the worked portion is capped to the
+   remaining room → `½P½DL`. New helper `_leave_abbr()` maps leave types to short codes
+   (Casual→CL, Medical→ML, On-Duty→DL, Comp-Off→CO, else initials).
+2. **Check-in without check-out = half-day present.** A punch-in with no punch-out now counts as ½P
+   (was full P). Both punches → full P; status "half"/half_day flag → ½P (e.g. Mayur Nipanikar 28 Oct → `½P`).
+3. **Work on a weekly-off / holiday counts as present.** If a staff member has a worked/leave record on
+   a WO/holiday, the day is counted present (or leave) and the WO/holiday tally is NOT incremented
+   (e.g. Kishor Patil worked 3 Oct Saturday → WO 5→4, that day shows `P`). Empty WO/holiday stays WO/HO.
+4. **Summary simplified + leave shown by type.** Removed `HD` (half-day) and `A` (absent) counts from
+   the summary line and Excel. Leave is now broken out per type: `L(CL) 1.5 · L(ML) 1 · L(DL) 0.5`.
+   `total_days` = calendar days of the month; **`payable_days = total_days − LWP`** (per user: Payable =
+   Total month days − LWP; absent/un-worked leftover is left for HR to decide and is NOT deducted —
+   shown as `–` = Pending). Summary now also prints `TOT` beside `PAY`.
+- Legend updated (P/WO/HO/CL/ML/DL/CO/LWP/–/PAY/Dur). Frontend `cellColor()` colours combined cells
+  (½P½CL amber, LWP red, pending `–` grey). Excel summary row rebuilt to match.

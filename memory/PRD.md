@@ -394,3 +394,16 @@ Four user asks, all implemented + verified:
 
 Test account added: principal.test@sginstitute.in / principal123 (entity_a1b1dc51) — see test_credentials.md.
 Testing agent iteration_104 flagged the partial-approval gap in item 3 (HIGH) → fixed + self-verified.
+
+## Iteration 110 (Nov 2, 2026) — Status Report accuracy (supersedes item 3 above where noted)
+The Monthly Status Report (routes/attendance.py `monthly_status_report`) was refined per user:
+- **Approved leave claims its fraction before the worked portion** so a half-day On-Duty/leave with a
+  full punch renders **½P½L(type)** instead of hiding the leave (was: punch computed first → leave→0).
+- **Check-in with no check-out = ½P** (half-day present); both punches = full P.
+- **Work on a weekly-off / holiday is counted present** (WO/HO tally not incremented for that day).
+- **Leave is shown by type** via `_leave_abbr()` (CL/ML/DL/CO/… ; DL = On-Duty "Duty Leave").
+- **Summary dropped HD & A counts.** `total_days` = calendar days of month; **`payable_days = total_days − LWP`**
+  (absent/un-worked leftover is left to HR and shown as `–` Pending, NOT auto-deducted). `TOT` shown beside `PAY`.
+- Frontend MonthlyStatusReport.js: `cellColor()` + leave_types map in summary; Excel summary row rebuilt; legend updated.
+- Verified end-to-end via status-report API (all 4 scenarios), Excel export, and UI render. No testing_agent run
+  (single-endpoint report logic, each scenario asserted directly). User-confirmed rules: leftover = ½P + HR decides later; Payable = Total − LWP.

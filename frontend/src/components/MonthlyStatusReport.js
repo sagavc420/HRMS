@@ -10,9 +10,19 @@ import { toast } from 'sonner';
 const API_URL = process.env.REACT_APP_BACKEND_URL;
 
 const STATUS_COLOR = {
-  P: 'text-slate-900', A: 'text-red-600', WO: 'text-slate-400',
-  HO: 'text-indigo-600', L: 'text-amber-600', HD: 'text-emerald-600',
+  P: 'text-slate-900', WO: 'text-slate-400',
+  HO: 'text-indigo-600', '–': 'text-slate-300',
   LWP: 'text-red-700 font-semibold',
+};
+
+// Colour a status cell. Combined cells (e.g. ½P½CL) and plain leave-type codes
+// (CL, ML, DL, CO …) are amber; LWP red; present slate.
+const cellColor = (v) => {
+  if (!v) return '';
+  if (STATUS_COLOR[v]) return STATUS_COLOR[v];
+  if (v.includes('LWP')) return 'text-red-700 font-semibold';
+  if (v.replace(/½|P/g, '') !== '') return 'text-amber-600';
+  return 'text-slate-900';
 };
 
 const headers = () => {
@@ -194,14 +204,14 @@ export const MonthlyStatusReport = ({ entityId }) => {
                           <tr data-testid={`sr-emp-${emp.employee_id}`}>
                             <td className="emp" colSpan={(data.days || []).length + 1}>
                               Emp. Code: {emp.emp_code} &nbsp;&nbsp;&nbsp; Emp. Name: {emp.name}
-                              &nbsp;&nbsp;&nbsp;<span style={{ fontWeight: 400 }} data-testid={`sr-summary-${emp.employee_id}`}>P {emp.summary.present} · HD {emp.summary.half_day} · L {emp.summary.leave} · LWP {emp.summary.lwp || 0} · A {emp.summary.absent} · WO {emp.summary.week_off} · H {emp.summary.holiday} · <b>PAY {emp.summary.payable_days}</b> · Dur {emp.summary.total_hours}</span>
+                              &nbsp;&nbsp;&nbsp;<span style={{ fontWeight: 400 }} data-testid={`sr-summary-${emp.employee_id}`}>P {emp.summary.present}{Object.entries(emp.summary.leave_types || {}).map(([k, v]) => ` · L(${k}) ${v}`).join('')} · LWP {emp.summary.lwp || 0} · WO {emp.summary.week_off} · H {emp.summary.holiday} · TOT {emp.summary.total_days} · <b>PAY {emp.summary.payable_days}</b> · Dur {emp.summary.total_hours}</span>
                             </td>
                           </tr>
                           {[['Status', 'status'], ['InTime', 'in'], ['OutTime', 'out'], ['Total', 'total']].map(([label, key]) => (
                             <tr key={key}>
                               <td className="lbl">{label}</td>
                               {emp.rows[key].map((v, i) => (
-                                <td key={i} className={key === 'status' ? (STATUS_COLOR[v] || '') : ''}>{v || ''}</td>
+                                <td key={i} className={key === 'status' ? cellColor(v) : ''}>{v || ''}</td>
                               ))}
                             </tr>
                           ))}
