@@ -103,6 +103,7 @@ export default function SalaryTemplates() {
   const [empQuery, setEmpQuery] = useState('');
   const [builderEmp, setBuilderEmp] = useState(null);      // { employee_id, name, designation }
   const [builderFv, setBuilderFv] = useState(null);        // real field values for live column figures
+  const [empLabels, setEmpLabels] = useState({});          // employee_id -> display label (survives search filtering)
 
   const builderOpen = !!form;
 
@@ -111,9 +112,21 @@ export default function SalaryTemplates() {
       const qs = query ? `?q=${encodeURIComponent(query)}` : '';
       const res = await fetch(`${API_URL}/api/salary-templates/sample-employees${qs}`, { headers: getHeaders(), credentials: 'include' });
       const d = await res.json();
-      setSampleEmps(Array.isArray(d) ? d : []);
+      const list = Array.isArray(d) ? d : [];
+      setSampleEmps(list);
+      setEmpLabels(prev => { const n = { ...prev }; list.forEach(e => { n[e.employee_id] = `${e.name}${e.designation ? ` — ${e.designation}` : ''}`; }); return n; });
     } catch { setSampleEmps([]); }
   }, []);
+
+  // Options for an employee select: always include the currently-selected one,
+  // even when the search filter has excluded it from sampleEmps.
+  const pickerOptions = (selectedId) => {
+    const opts = sampleEmps.map(e => ({ id: e.employee_id, label: `${e.name}${e.designation ? ` — ${e.designation}` : ''}` }));
+    if (selectedId && selectedId !== '__demo' && !opts.some(o => o.id === selectedId)) {
+      opts.unshift({ id: selectedId, label: empLabels[selectedId] || selectedId });
+    }
+    return opts;
+  };
 
   useEffect(() => {
     if (!builderOpen && !previewOpen) return;
@@ -129,6 +142,7 @@ export default function SalaryTemplates() {
       if (!res.ok) throw new Error(d.detail || 'Failed to load employee');
       setBuilderEmp({ employee_id: empId, name: d.name, designation: d.designation });
       setBuilderFv(d.fv);
+      setEmpLabels(prev => ({ ...prev, [empId]: `${d.name}${d.designation ? ` — ${d.designation}` : ''}` }));
     } catch (e) { toast.error(e.message); }
   };
 
@@ -456,8 +470,8 @@ export default function SalaryTemplates() {
                       <SelectTrigger className="bg-white h-9 sm:max-w-[260px]" data-testid="builder-emp-select"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="__demo">Demo staff (sample figures)</SelectItem>
-                        {sampleEmps.map(e => (
-                          <SelectItem key={e.employee_id} value={e.employee_id}>{e.name}{e.designation ? ` — ${e.designation}` : ''}</SelectItem>
+                        {pickerOptions(builderEmp ? builderEmp.employee_id : '__demo').map(o => (
+                          <SelectItem key={o.id} value={o.id}>{o.label}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
@@ -649,8 +663,8 @@ export default function SalaryTemplates() {
               <SelectTrigger className="bg-white h-9 sm:max-w-[280px]" data-testid="preview-emp-select"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="__demo">Demo staff (3 sample profiles)</SelectItem>
-                {sampleEmps.map(e => (
-                  <SelectItem key={e.employee_id} value={e.employee_id}>{e.name}{e.designation ? ` — ${e.designation}` : ''}</SelectItem>
+                {pickerOptions(previewEmp).map(o => (
+                  <SelectItem key={o.id} value={o.id}>{o.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

@@ -297,6 +297,29 @@ Every calendar date of a month lands in EXACTLY ONE bucket per employee:
   and in the builder footer (`preview-builder-btn`) → opens a modal (`template-preview-dialog`) showing the
   sheet layout with EARNINGS/DEDUCTIONS grouping, per-row GROSS/TOTAL DED./NET and a TOTAL row.
 - Verified: preview of the seeded Gurumauli template returns 3 rows; ESIC @3.25% computes (2600 on 80000 Basic+DA).
+
+## Salary template preview with REAL selected employee (Iter 105 — 2026-06)
+- User ask: while building a salary template, pull a selected real employee's actual salary into each
+  column's live value + preview, so HR can confirm the sheet reads their figures correctly before locking.
+- Backend (`routes/salary_templates.py`):
+  - `GET /api/salary-templates/sample-employees?q=` — up to 50 scoped active staff {employee_id,name,designation}.
+  - `GET /api/salary-templates/employee-fv?employee_id=` — returns {name,designation,fv} of real full-month
+    field values (via `helpers/salary_templates.field_values()` which reuses payroll `_ctc_components` +
+    `helpers/salary_master.compute_master_salary`), used to drive builder Live values client-side.
+  - `POST /api/salary-templates/preview` now also accepts `employee_ids:[]` + `template_id`; when ids given it
+    returns one row per real employee (source='employees', applies saved per-employee amounts for fixed heads),
+    else 3 demo rows (source='demo').
+- Frontend (`pages/SalaryTemplates.js`):
+  - Builder has a "Check against a real employee" picker (`builder-emp-picker`/`builder-emp-search`/
+    `builder-emp-select`); picking a staff makes every column's Live line + the live GROSS/DED/NET summary
+    use that employee's real salary. `liveValue(h, builderFv, isReal)`.
+  - Preview dialog has its own employee picker (`preview-emp-picker`/`preview-emp-select`); switching renders
+    real vs demo; shows "Showing real salary figures" note. Selected employee stays pinned in the dropdown
+    even when a search filters them out (`pickerOptions` + `empLabels` cache).
+- Verified: backend curl (Basic 20000, DA 9999, HRA 10% of 25000=2500, PF 12% of 29999=3599.88, Washing 500);
+  testing_agent frontend 100% (builder Live switched demo 42000→real 20000, summary GROSS 22500; builder &
+  card previews render 1 real row vs 3 demo rows). Note: screenshot tool's in-browser /api/auth/me is blocked
+  by the preview WAF (401) though curl is 200 — an environment limitation, not a code bug.
   so ITI staff stop appearing under SGI; verify in production (preview has no ITI entity).
 ## Monthly Status Report — abbreviated tallying summary (Iter 105 — 2026-06)
 - Per-employee summary line in Monthly Status Report now uses abbreviations only (no full words):

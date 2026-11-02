@@ -1,0 +1,28 @@
+{
+  "summary": "Frontend-only test of picking a real employee to drive the Salary Templates builder and preview (/salary-templates). All requested flows passed: the builder picker, per-column Live values, the live summary, field and % columns, preview from the builder, preview from a saved template card, switching between demo and real, and server-side search. The 'Live' values for EMPA7AD269E match the backend-verified figures (Basic 20000, 10% of Basic+AGP = 2500).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Employee pickers (builder-emp-select / preview-emp-select)", "issue": "The selected employee's option comes only from the current search results (sampleEmps). If you type a search that no longer matches the chosen employee (e.g. 'zzzqqq'), the select box goes blank, but the Live values and preview still show that employee's figures. Keep the selected employee in the options list, or show the name from builderEmp or the preview row.", "selector": "[data-testid=preview-emp-select]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Builder + Preview dialogs", "issues": ["The builder and preview dialogs share one search box (empQuery), so the preview search opens already filled with the builder's search text. This works, but users may not expect it.", "With no column configured yet, the default column shows 'Live (demo): ₹0.00', which is fine."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "(Low) Keep the selected employee visible in the select box when the search filter excludes them."
+  ],
+  "critical_code_review_comments": [
+    "SalaryTemplates.js is about 732 lines, over the 700-line guideline. Consider splitting the builder, values grid and preview dialogs into separate components.",
+    "fetchSampleEmps swallows all errors and leaves the list empty without showing any error.",
+    "The builder live summary only counts columns that have a label. Unlabelled columns show a Live value, but that value is left out of GROSS. This is consistent with the backend, but it can confuse users."
+  ],
+  "updated_files": ["/app/test_reports/iteration_105.json"],
+  "success_rate": {"backend": "N/A (skipped as requested)", "frontend": "100%"},
+  "seed_data_creation": "None. No template was saved, since testing only used the builder and preview.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Results: the builder showed demo values of 42,000 and 4,900. After selecting TEST Iter67_871864 it showed Live 20,000.00 and 2,500.00, and the summary showed GROSS 22,500. Builder Preview gave 1 data row plus a TOTAL row (tbody tr count 2) with 'Showing real salary figures'. Switching to demo gave 3 rows plus TOTAL (count 4), and the note disappeared. Previewing the saved template tmpl_seed_gurumauli with the real employee gave Earned Basic+DA 29,999, HRA 3,000, ESIC 974.97 and NET 32,024.03. Searching 'Iter67_8718' filtered the options to 1 employee. Login automation is flaky if you fill the form before the initial /api/auth/me 401 check finishes. Wait for networkidle plus 2s before filling, and navigate through the sidebar link rather than page.goto. In-browser auth then works: /api/auth/me returned 200 after login."
+}
