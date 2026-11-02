@@ -3,6 +3,7 @@ per-employee amounts for fixed/manual heads. Generation lives in routes/salary_r
 """
 import uuid
 import logging
+import calendar
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -14,7 +15,7 @@ from auth import get_current_user
 from helpers.audit import log_audit
 from helpers.names import full_name
 from helpers.entity_tree import get_descendant_entity_ids
-from helpers.salary_templates import FIELD_CATALOG, FORMULA_BASES, FIELD_KEYS, head_value, visible_heads
+from helpers.salary_templates import FIELD_CATALOG, FORMULA_BASES, FIELD_KEYS, head_value, visible_heads, field_values
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -57,6 +58,53 @@ class EmployeeHeadValues(BaseModel):
 
 class PreviewIn(BaseModel):
     heads: List[SalaryHead] = []
+    employee_ids: List[str] = []       # preview against these REAL staff (their master salary)
+    template_id: Optional[str] = None  # pull saved per-employee amounts when previewing a saved sheet
+    month: Optional[str] = None        # YYYY-MM — drives month days (default 31)
+
+
+def _month_days(month: Optional[str]) -> float:
+    try:
+        if month and len(month) >= 7:
+            return float(calendar.monthrange(int(month[:4]), int(month[5:7]))[1])
+    except (ValueError, TypeError):
+        pass
+    return 31.0
+
+
+def _synth_payroll(emp: dict, month: Optional[str]):
+    """A full-month (un-prorated) payroll-like record from an employee's master salary,
+    so a template preview shows that staff member's REAL figures flowing through each column."""
+    from routes.payroll import _ctc_components
+    from helpers.salary_master import compute_master_salary
+    ms = compute_master_salary(emp, month)
+    ctc = _ctc_components(emp)
+    md = _month_days(month)
+    p = {
+        "payable_days": md, "present_days": md, "month_days": md,
+        "basic_salary": float(emp.get("basic_salary") or 0),
+        "agp": float(emp.get("agp") or 0),
+        "da": ms["da_amount"], "hra": ms["hra_amount"], "cla": ms["cla_amount"],
+        "hod_allowance": float(emp.get("hod_allowance") or 0),
+        "special_allowance": ctc.get("special", 0), "arrears": 0.0,
+        "gross_salary": ms["gross_salary"],
+        "pf": ms["pf_amount"], "professional_tax": ms["profession_tax_amount"], "esi": ms["esic_amount"],
+        "bus_charges": float(emp.get("bus") or 0), "tds": float(emp.get("tds") or 0),
+        "advance": float(emp.get("advance") or 0),
+        "staff_quarters": float(emp.get("accommodation") or emp.get("staff_quarters") or 0),
+        "electricity": float(emp.get("electricity") or 0),
+        "local_mart_deduction": float(emp.get("localmart") or 0),
+        "total_deductions": ms["total_deductions"], "net_salary": ms["net_salary"],
+    }
+    return p, ctc, md
+
+
+async def _scope_employee_query(current_user: dict, extra: Optional[dict] = None) -> dict:
+    q = dict(extra or {})
+    role = (current_user.get("role") or "").lower()
+    if role != "super_admin" and current_user.get("entity_id"):
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(current_user["entity_id"])}
+    return q
 
 
 _DEMO_PROFILES = [
@@ -77,10 +125,31 @@ _DEMO_PROFILES = [
 
 @router.post("/salary-templates/preview")
 async def preview_template(body: PreviewIn, current_user: dict = Depends(get_current_user)):
-    """Render a template against 3 demo staff so HR can see the sheet before saving/downloading.
-    Accepts the heads directly, so it previews the in-progress (unsaved) builder too."""
+    """Render a template so HR can see the sheet before saving/locking. Accepts the heads
+    directly, so it previews the in-progress (unsaved) builder too. When employee_ids are
+    given, the rows use those REAL staff members' master salary; otherwise 3 demo staff."""
     _require_manage(current_user)
     heads = [h for h in _clean_heads(body.heads) if h["source_type"] != "none"]
+    columns = [{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"]} for h in heads]
+
+    if body.employee_ids:
+        q = await _scope_employee_query(current_user, {"employee_id": {"$in": body.employee_ids[:25]}})
+        emps = await db.employees.find(q, {"_id": 0}).to_list(30)
+        emp_map = {e["employee_id"]: e for e in emps}
+        rows = []
+        for eid in body.employee_ids[:25]:
+            emp = emp_map.get(eid)
+            if not emp:
+                continue
+            p, ctc, md2 = _synth_payroll(emp, body.month)
+            fv = field_values(emp, p, ctc, md2)
+            overrides = {}
+            if body.template_id:
+                overrides = (emp.get("salary_head_values") or {}).get(body.template_id, {})
+            values = {h["head_id"]: head_value(h, fv, overrides, md2) for h in heads}
+            rows.append({"name": full_name(emp), "designation": emp.get("designation", ""), "values": values})
+        return {"columns": columns, "rows": rows, "source": "employees"}
+
     md = 31.0
     rows = []
     for i, d in enumerate(_DEMO_PROFILES):
@@ -102,8 +171,53 @@ async def preview_template(body: PreviewIn, current_user: dict = Depends(get_cur
                                            else [300, 250, 200][i])
         values = {h["head_id"]: head_value(h, fv, overrides, md) for h in heads}
         rows.append({"name": d["_name"], "designation": d["_desig"], "values": values})
-    columns = [{"head_id": h["head_id"], "label": h["label"], "bucket": h["bucket"]} for h in heads]
-    return {"columns": columns, "rows": rows}
+    return {"columns": columns, "rows": rows, "source": "demo"}
+
+
+@router.get("/salary-templates/sample-employees")
+async def sample_employees(q: Optional[str] = None, entity_id: Optional[str] = None,
+                           appointment_type: Optional[str] = None,
+                           current_user: dict = Depends(get_current_user)):
+    """Searchable, scoped staff list used by the builder/preview 'use a real employee' picker."""
+    _require_manage(current_user)
+    role = (current_user.get("role") or "").lower()
+    target = entity_id if role == "super_admin" else (entity_id or current_user.get("entity_id"))
+    query = {"is_active": True}
+    if target:
+        query["entity_id"] = {"$in": await get_descendant_entity_ids(target)}
+    if appointment_type and appointment_type.strip():
+        query["appointment_type"] = appointment_type.strip()
+    emps = await db.employees.find(query, {
+        "_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1, "last_name": 1,
+        "designation": 1, "department": 1, "appointment_type": 1, "entity_id": 1, "display_order": 1,
+    }).to_list(5000)
+    if q and q.strip():
+        ql = q.strip().lower()
+        emps = [e for e in emps if ql in (full_name(e) or "").lower()
+                or ql in (e.get("designation") or "").lower()
+                or ql in (e.get("employee_id") or "").lower()]
+    emps.sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
+                             (e.get("first_name") or "").lower()))
+    return [{"employee_id": e["employee_id"], "name": full_name(e),
+             "designation": e.get("designation", ""), "department": e.get("department", ""),
+             "appointment_type": e.get("appointment_type", "")} for e in emps[:50]]
+
+
+@router.get("/salary-templates/employee-fv")
+async def employee_field_values(employee_id: str, month: Optional[str] = None,
+                                current_user: dict = Depends(get_current_user)):
+    """One employee's real, full-month field values — drives the builder's LIVE per-column
+    figures so HR sees how the template reads that staff member's salary while editing."""
+    _require_manage(current_user)
+    q = await _scope_employee_query(current_user, {"employee_id": employee_id})
+    emp = await db.employees.find_one(q, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
+    p, ctc, md = _synth_payroll(emp, month)
+    return {"employee_id": employee_id, "name": full_name(emp),
+            "designation": emp.get("designation", ""),
+            "appointment_type": emp.get("appointment_type", ""),
+            "fv": field_values(emp, p, ctc, md)}
 
 
 def _clean_heads(heads: List[SalaryHead]) -> list:

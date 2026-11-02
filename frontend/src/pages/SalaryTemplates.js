@@ -56,17 +56,20 @@ const DEMO = (() => {
   return d;
 })();
 
-// One column's live demo value. Fixed/manual with no amount fall back to a sample.
-const liveValue = (h) => {
+// One column's live value. Uses a real employee's figures (src) when one is selected,
+// else the demo profile. Fixed/manual with no amount fall back to a sample (demo only).
+const liveValue = (h, src, isReal) => {
   const st = h.source_type;
   if (st === 'none') return null;
-  if (st === 'field') return Number(DEMO[h.field_key] || 0);
+  const s = src || DEMO;
+  if (st === 'field') return Number(s[h.field_key] || 0);
   if (st === 'formula') {
-    const base = Number(DEMO[h.formula_base || 'gross_earned'] || 0);
+    const base = Number(s[h.formula_base || 'gross_earned'] || 0);
     return Math.round(base * (parseFloat(h.formula_percent) || 0) / 100 * 100) / 100;
   }
   const amt = parseFloat(h.default_amount) || 0;
-  return amt || (h.bucket === 'earning' ? 1500 : 300);
+  if (amt) return amt;
+  return isReal ? 0 : (h.bucket === 'earning' ? 1500 : 300);
 };
 const money = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -92,6 +95,42 @@ export default function SalaryTemplates() {
   const [previewData, setPreviewData] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewTitle, setPreviewTitle] = useState('');
+  const [previewCtx, setPreviewCtx] = useState(null);      // { heads, templateId }
+  const [previewEmp, setPreviewEmp] = useState('__demo');  // employee_id driving the preview
+
+  // real-employee picker (shared by builder live values + preview)
+  const [sampleEmps, setSampleEmps] = useState([]);
+  const [empQuery, setEmpQuery] = useState('');
+  const [builderEmp, setBuilderEmp] = useState(null);      // { employee_id, name, designation }
+  const [builderFv, setBuilderFv] = useState(null);        // real field values for live column figures
+
+  const builderOpen = !!form;
+
+  const fetchSampleEmps = useCallback(async (query = '') => {
+    try {
+      const qs = query ? `?q=${encodeURIComponent(query)}` : '';
+      const res = await fetch(`${API_URL}/api/salary-templates/sample-employees${qs}`, { headers: getHeaders(), credentials: 'include' });
+      const d = await res.json();
+      setSampleEmps(Array.isArray(d) ? d : []);
+    } catch { setSampleEmps([]); }
+  }, []);
+
+  useEffect(() => {
+    if (!builderOpen && !previewOpen) return;
+    const t = setTimeout(() => fetchSampleEmps(empQuery), 300);
+    return () => clearTimeout(t);
+  }, [empQuery, builderOpen, previewOpen, fetchSampleEmps]);
+
+  const pickBuilderEmp = async (empId) => {
+    if (!empId || empId === '__demo') { setBuilderEmp(null); setBuilderFv(null); return; }
+    try {
+      const res = await fetch(`${API_URL}/api/salary-templates/employee-fv?employee_id=${encodeURIComponent(empId)}`, { headers: getHeaders(), credentials: 'include' });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed to load employee');
+      setBuilderEmp({ employee_id: empId, name: d.name, designation: d.designation });
+      setBuilderFv(d.fv);
+    } catch (e) { toast.error(e.message); }
+  };
 
   const cleanedHeads = (heads) => heads.map(h => ({
     ...h,
@@ -99,15 +138,12 @@ export default function SalaryTemplates() {
     default_amount: h.default_amount === '' || h.default_amount == null ? 0 : (parseFloat(h.default_amount) || 0),
   }));
 
-  const doPreview = async (heads, title) => {
-    const list = (heads || []).filter(h => (h.label || '').trim());
-    if (!list.length) { toast.error('Add at least one column to preview'); return; }
-    setPreviewTitle(title || 'Salary Sheet Preview');
-    setPreviewOpen(true); setPreviewData(null); setPreviewLoading(true);
+  const runPreview = async (heads, templateId, employeeIds) => {
+    setPreviewData(null); setPreviewLoading(true);
     try {
       const res = await fetch(`${API_URL}/api/salary-templates/preview`, {
         method: 'POST', headers: getHeaders(), credentials: 'include',
-        body: JSON.stringify({ heads: cleanedHeads(list) }),
+        body: JSON.stringify({ heads: cleanedHeads(heads), employee_ids: employeeIds || [], template_id: templateId || null }),
       });
       const d = await res.json();
       if (!res.ok) {
@@ -116,6 +152,21 @@ export default function SalaryTemplates() {
       }
       setPreviewData(d);
     } catch (e) { toast.error(e.message); setPreviewOpen(false); } finally { setPreviewLoading(false); }
+  };
+
+  const openPreview = (heads, title, templateId = null, initialEmp = '__demo') => {
+    const list = (heads || []).filter(h => (h.label || '').trim());
+    if (!list.length) { toast.error('Add at least one column to preview'); return; }
+    setPreviewTitle(title || 'Salary Sheet Preview');
+    setPreviewCtx({ heads: list, templateId });
+    setPreviewEmp(initialEmp);
+    setPreviewOpen(true);
+    runPreview(list, templateId, initialEmp === '__demo' ? [] : [initialEmp]);
+  };
+
+  const changePreviewEmp = (val) => {
+    setPreviewEmp(val);
+    if (previewCtx) runPreview(previewCtx.heads, previewCtx.templateId, val === '__demo' ? [] : [val]);
   };
 
   const load = useCallback(async () => {
@@ -137,10 +188,12 @@ export default function SalaryTemplates() {
   useEffect(() => { load(); }, [load]);
 
   const openNew = () => {
+    setBuilderEmp(null); setBuilderFv(null); setEmpQuery('');
     setEditing({ isNew: true });
     setForm({ name: '', description: '', entity_ids: [], appointment_types: [], heads: [blankHead()], is_active: true, locked: false });
   };
   const openEdit = (t) => {
+    setBuilderEmp(null); setBuilderFv(null); setEmpQuery('');
     setEditing(t);
     setForm({
       name: t.name || '', description: t.description || '',
@@ -315,7 +368,7 @@ export default function SalaryTemplates() {
                 <Button size="sm" variant="outline" onClick={() => openEdit(t)} data-testid={`edit-template-${t.template_id}`}>
                   <Pencil className="w-3.5 h-3.5 mr-1" /> Edit columns
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => doPreview(t.heads, t.name)} data-testid={`preview-template-${t.template_id}`}>
+                <Button size="sm" variant="outline" onClick={() => openPreview(t.heads, t.name, t.template_id)} data-testid={`preview-template-${t.template_id}`}>
                   <Eye className="w-3.5 h-3.5 mr-1" /> Preview
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => openValues(t)} data-testid={`values-template-${t.template_id}`}>
@@ -394,6 +447,27 @@ export default function SalaryTemplates() {
                   </Button>
                 </div>
                 <p className="text-[11px] text-slate-400 mb-3">GROSS, TOTAL DEDUCTION and NET PAYABLE columns are added automatically.</p>
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 mb-3" data-testid="builder-emp-picker">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <Label className="text-[12px] font-semibold text-indigo-800 whitespace-nowrap">Check against a real employee</Label>
+                    <Input className="bg-white h-9 sm:max-w-[200px]" placeholder="Search staff by name…"
+                      value={empQuery} onChange={e => setEmpQuery(e.target.value)} data-testid="builder-emp-search" />
+                    <Select value={builderEmp ? builderEmp.employee_id : '__demo'} onValueChange={pickBuilderEmp}>
+                      <SelectTrigger className="bg-white h-9 sm:max-w-[260px]" data-testid="builder-emp-select"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__demo">Demo staff (sample figures)</SelectItem>
+                        {sampleEmps.map(e => (
+                          <SelectItem key={e.employee_id} value={e.employee_id}>{e.name}{e.designation ? ` — ${e.designation}` : ''}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <p className="text-[11px] text-indigo-700/80 mt-1.5">
+                    {builderEmp
+                      ? <>Each column's <b>Live</b> value below now uses <b>{builderEmp.name}</b>'s actual salary, so you can confirm the sheet reads their figures correctly before locking.</>
+                      : <>Pick a staff member to pull their <b>real salary</b> into every column's live value — makes it easy to verify the template is correct.</>}
+                  </p>
+                </div>
                 <div className="space-y-2">
                   {form.heads.map((h, i) => (
                     <div key={i} className="rounded-lg border bg-slate-50 p-3" data-testid={`head-row-${i}`}>
@@ -466,7 +540,7 @@ export default function SalaryTemplates() {
                       )}
                       {h.source_type !== 'none' && (
                         <p className="text-[11px] text-slate-500 mt-2" data-testid={`head-live-${i}`}>
-                          Live (demo): <b className="text-slate-700">₹{money(liveValue(h))}</b>
+                          Live ({builderEmp ? builderEmp.name : 'demo'}): <b className="text-slate-700">₹{money(liveValue(h, builderFv, !!builderFv))}</b>
                           {h.source_type === 'formula' && (
                             <span className="text-slate-400"> — {h.formula_percent || 0}% of {(meta.formula_bases.find(b => b.key === h.formula_base) || {}).label || h.formula_base}</span>
                           )}
@@ -478,10 +552,10 @@ export default function SalaryTemplates() {
                 <div className="mt-3 rounded-lg bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center gap-x-6 gap-y-1 text-xs" data-testid="builder-live-summary">
                   {(() => {
                     const vis = form.heads.filter(h => h.source_type !== 'none' && (h.label || '').trim());
-                    const g = vis.filter(h => h.bucket === 'earning').reduce((s, h) => s + (liveValue(h) || 0), 0);
-                    const d = vis.filter(h => h.bucket === 'deduction').reduce((s, h) => s + (liveValue(h) || 0), 0);
+                    const g = vis.filter(h => h.bucket === 'earning').reduce((s, h) => s + (liveValue(h, builderFv, !!builderFv) || 0), 0);
+                    const d = vis.filter(h => h.bucket === 'deduction').reduce((s, h) => s + (liveValue(h, builderFv, !!builderFv) || 0), 0);
                     return (<>
-                      <span className="text-slate-300">Live demo (updates instantly):</span>
+                      <span className="text-slate-300">Live {builderEmp ? `(${builderEmp.name})` : 'demo'} (updates instantly):</span>
                       <span>GROSS <b className="text-emerald-300">₹{money(g)}</b></span>
                       <span>DEDUCTIONS <b className="text-rose-300">₹{money(d)}</b></span>
                       <span>NET PAYABLE <b className="text-white">₹{money(g - d)}</b></span>
@@ -493,7 +567,7 @@ export default function SalaryTemplates() {
           )}
           <DialogFooter>
             <Button variant="ghost" onClick={() => { setForm(null); setEditing(null); }} disabled={saving}>Cancel</Button>
-            <Button variant="outline" onClick={() => doPreview(form.heads, form.name || 'Salary Sheet Preview')} disabled={saving} data-testid="preview-builder-btn">
+            <Button variant="outline" onClick={() => openPreview(form.heads, form.name || 'Salary Sheet Preview', editing?.isNew ? null : editing?.template_id, builderEmp ? builderEmp.employee_id : '__demo')} disabled={saving} data-testid="preview-builder-btn">
               <Eye className="w-4 h-4 mr-1.5" /> Preview
             </Button>
             <Button variant="outline" onClick={() => saveTemplate(false)} disabled={saving} data-testid="save-draft-btn">
@@ -565,8 +639,23 @@ export default function SalaryTemplates() {
         <DialogContent className="max-w-[95vw] lg:max-w-6xl max-h-[92vh] overflow-y-auto" data-testid="template-preview-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Eye className="w-5 h-5 text-emerald-600" /> {previewTitle}</DialogTitle>
-            <DialogDescription>Sample layout with 3 demo staff. GROSS, TOTAL DEDUCTION and NET are calculated automatically. Real figures come from payroll + the amounts you enter per employee.</DialogDescription>
+            <DialogDescription>GROSS, TOTAL DEDUCTION and NET are calculated automatically. Switch to a real staff member to confirm the sheet reads their actual salary before finalising.</DialogDescription>
           </DialogHeader>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 border rounded-lg bg-slate-50 px-3 py-2" data-testid="preview-emp-picker">
+            <Label className="text-[12px] font-semibold text-slate-700 whitespace-nowrap">Preview with</Label>
+            <Input className="bg-white h-9 sm:max-w-[200px]" placeholder="Search staff by name…"
+              value={empQuery} onChange={e => setEmpQuery(e.target.value)} data-testid="preview-emp-search" />
+            <Select value={previewEmp} onValueChange={changePreviewEmp}>
+              <SelectTrigger className="bg-white h-9 sm:max-w-[280px]" data-testid="preview-emp-select"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__demo">Demo staff (3 sample profiles)</SelectItem>
+                {sampleEmps.map(e => (
+                  <SelectItem key={e.employee_id} value={e.employee_id}>{e.name}{e.designation ? ` — ${e.designation}` : ''}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {previewData?.source === 'employees' && <span className="text-[11px] text-emerald-700">Showing real salary figures</span>}
+          </div>
           {previewLoading ? (
             <div className="flex items-center gap-2 text-slate-400 py-12 justify-center"><Loader2 className="w-5 h-5 animate-spin" /> Building preview…</div>
           ) : !previewData ? null : (() => {
