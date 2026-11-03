@@ -430,3 +430,41 @@ The Monthly Status Report (routes/attendance.py `monthly_status_report`) was ref
 - Frontend MonthlyStatusReport.js: `cellColor()` + leave_types map in summary; Excel summary row rebuilt; legend updated.
 - Verified end-to-end via status-report API (all 4 scenarios), Excel export, and UI render. No testing_agent run
   (single-endpoint report logic, each scenario asserted directly). User-confirmed rules: leftover = ½P + HR decides later; Payable = Total − LWP.
+
+
+## Iteration 111 (Nov 2, 2026) — NEW module: Excel-uploaded Salary Templates
+User ask: the column-builder template is complex; instead let HR UPLOAD an existing Excel salary
+structure (one real employee's values + formulas), auto-create a template, preview with a real
+employee's values, lock/finalize, and after payroll is generated download the salary files per
+template. "Do not change any current payroll options — add this as new only." User choices:
+table layout (header + one sample row); auto-detect mapping from header labels; the Excel formulas
+compute the sheet from employee MASTER data; download = one combined workbook (row per employee);
+overlap = warn on lock + priority number (higher wins) resolves which template claims a shared staff.
+
+Implementation (fully additive — existing payroll, salary_reports and column-builder templates untouched):
+- Dep added: **pycel==1.0b30** (+ networkx, ruamel.yaml) — evaluates the uploaded workbook's real
+  Excel formulas (=, +−×÷, SUM, ROUND, IF, cell refs). pip freeze updated.
+- `helpers/excel_salary.py`: `parse_workbook()` finds header row + sample row and classifies each
+  column as **field** (header matches a synonym → employee/payroll data), **formula** (sample cell is
+  `=...`), or **constant**. `TEXT_FIELDS` (name/code/designation/dept/category/appointment) + numeric
+  FIELD_CATALOG are the mappable fields. `TemplateEngine` compiles the uploaded xlsx once (pycel),
+  pre-evaluates the sample row, then per employee `set_value`s the field cells and re-evaluates every
+  cell — reused across all rows (set_value invalidation verified across multiple employees).
+- `routes/salary_excel_templates.py` (collection **salary_excel_templates**, stores file_b64):
+  `GET /meta` (fields, appointment_types, categories, departments, entities, payroll_months),
+  `POST /upload` (multipart xlsx → parse + create draft), `GET /`/`GET /{id}`/`PUT /{id}`/`DELETE /{id}`,
+  `POST /{id}/preview {employee_id}` (one real employee, full-month master via salary_templates._synth_payroll),
+  `POST /{id}/lock` (returns overlap warnings; higher priority wins), `POST /{id}/unlock`,
+  `POST /{id}/generate {month}` (combined workbook of all matched staff WITH a db.payroll record for that
+  month; de-dups so only the highest-priority template claims a shared employee; 400 if no payroll for month).
+  Field values on generate come from the month's db.payroll record + payroll._ctc_components (no payroll change).
+  Registered in server.py.
+- Frontend `pages/ExcelSalaryTemplates.js` + route `/excel-salary-templates` + sidebar "Excel Templates"
+  (Layout.js, same manage roles). Upload button → hidden file input; cards with Preview / Edit (disabled when
+  locked) / Finalize & Lock (Unlock) / Delete; locked cards show month select + Download. Editor dialog:
+  name, priority, description, applies-to MultiSelects (appointment/category/department; selecting All → [] =
+  no filter) and per-column kind + field mapping. Preview dialog: employee picker → live recalculated row.
+- Verified: backend curl end-to-end (upload auto-detect 4 fields/4 formulas; preview Basic 20000 → HRA 2000 10%,
+  Gross 31999, PF 2400, Net 29599; lock overlap warnings; priority de-dup on generate; valid xlsx out).
+  testing_agent iteration_106 frontend **100%** of flows. Post-test fixes: dialog widths `sm:max-w-3xl/4xl`
+  (base `sm:max-w-lg` was clipping), MultiSelect All→[] = no filter, upload-toast optional chaining, load() r.ok guard.

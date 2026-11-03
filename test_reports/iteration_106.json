@@ -1,0 +1,30 @@
+{
+  "summary": "I tested the new Excel Salary Templates module end-to-end in the browser, logged in through the UI as super_admin. In-browser auth worked: after waiting for networkidle plus 2s before login, /api/auth/me returned 200. Every requested flow passed. Upload of a sample .xlsx showed the toast 'Uploaded — 4 fields and 4 formulas detected' and the editor opened automatically. Auto-detect mapped Name, Emp Code, Basic and DA to employee fields and HRA, Gross, PF and Net to formulas. Saving with priority 5 and an appointment filter worked and showed a toast. Preview with real employee TEST Iter67_871864 showed Basic 20,000, DA 9,999, HRA 2,000, Gross 31,999, PF 2,400 and Net 29,599, so all formulas recalculated correctly. Lock showed the Locked badge and the generate row, and disabled Edit. Download for 2026-06 saved TEST_UI_Excel_Tmpl_A_2026-06.xlsx and showed the 'Salary file downloaded' toast. The file is valid: header plus 1 row (AlphaTest User 4000/0/400/4400/480/3920), and the DB has only 1 payroll record for 2026-06. When no employees matched, the 400 error showed correctly as an error toast. Unlock re-enabled Edit, and Edit kept the saved priority. Locking a second template showed the overlap dialog listing staff with 'also in: TEST_UI Excel Tmpl A'. Delete with confirm() removed the card and showed a toast. Both test templates were cleaned up and the empty state is shown.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Editor dialog and Preview dialog widths", "issue": "Both dialogs render at about 512px instead of the intended width. Cause: DialogContent's base class 'sm:max-w-lg' (components/ui/dialog.jsx line 39) overrides the unprefixed 'max-w-3xl' / 'max-w-4xl' passed in ExcelSalaryTemplates.js. In the editor, the field picker and badge column are clipped on the right. In the preview, the table only shows up to the HRA column and Gross, PF and Net need horizontal scrolling. Fix: use 'sm:max-w-3xl' (editor) and 'sm:max-w-4xl' (preview).", "selector": "[data-testid=editor-dialog], [data-testid=preview-dialog]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Editor > Apply this template to (MultiSelect)", "issues": ["Clicking the 'All' option selects every listed option (the card then shows 'Applies to: contractual, Permanent, Regular') instead of clearing the filter. This does not match the hint 'Leave as All to not filter'. Staff whose appointment type is blank or not in the list would then be silently excluded. Consider making 'All' clear the selection (send an empty array) for this page."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Change the Dialog className in ExcelSalaryTemplates.js to sm:max-w-3xl (editor) and sm:max-w-4xl (preview) so the content is not clipped.",
+    "Optional: make the MultiSelect 'All' choice clear applies_to.* to [] so 'All' really means no filter."
+  ],
+  "critical_code_review_comments": [
+    "The load() call in ExcelSalaryTemplates.js does not check r.ok. On a 401/500 it silently shows an empty state with no error toast.",
+    "The upload toast reads d.notes.fields_detected without optional chaining. If the backend response shape changes, this throws and shows a misleading 'Upload failed'.",
+    "The React 'th/td cannot be a child of span' hydration warnings in the console come from the visual-edit tooling wrapper (data-ve-dynamic), not from app code."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "skipped (frontend only)", "frontend": "100% of requested flows pass; 1 medium layout bug"},
+  "test_credentials": "super_admin sagar.chavan@sginstitute.in / admin123 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Created templates TEST_UI Excel Tmpl A and B; both deleted at the end.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Sample xlsx is built with openpyxl (header Name/Emp Code/Basic/DA/HRA/Gross/PF/Net plus one row of formulas). Login: wait for networkidle + 2s, then fill the form, then click the sidebar 'Excel Templates' link. Upload with set_input_files on [data-testid=upload-file-input]. MultiSelect options are [data-testid=applies-appointment-opt-{value}] and the select-all option is applies-appointment-all. 2026-06 has only 1 payroll record, so the combined workbook has 1 data row. Selecting 'contractual' as the appointment type gives a 400 'No employees match' for 2026-06, which is expected. In Playwright, import asyncio for the confirm() handler."
+}

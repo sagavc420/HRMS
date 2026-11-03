@@ -42,10 +42,13 @@ export default function ExcelSalaryTemplates() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [t, m] = await Promise.all([
-        fetch(`${API_URL}/api/salary-excel-templates`, { headers: jsonHeaders(), credentials: 'include' }).then(r => r.json()),
-        fetch(`${API_URL}/api/salary-excel-templates/meta`, { headers: jsonHeaders(), credentials: 'include' }).then(r => r.json()),
+      const [tRes, mRes] = await Promise.all([
+        fetch(`${API_URL}/api/salary-excel-templates`, { headers: jsonHeaders(), credentials: 'include' }),
+        fetch(`${API_URL}/api/salary-excel-templates/meta`, { headers: jsonHeaders(), credentials: 'include' }),
       ]);
+      if (!tRes.ok) throw new Error('Failed to load templates');
+      const t = await tRes.json();
+      const m = mRes.ok ? await mRes.json() : null;
       setTemplates(Array.isArray(t) ? t : []);
       if (m && !m.detail) setMeta(m);
     } catch (e) {
@@ -71,7 +74,7 @@ export default function ExcelSalaryTemplates() {
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Upload failed');
-      toast.success(`Uploaded — ${d.notes.fields_detected} fields and ${d.notes.formulas_detected} formulas detected`);
+      toast.success(`Uploaded — ${d.notes?.fields_detected ?? 0} fields and ${d.notes?.formulas_detected ?? 0} formulas detected`);
       await load();
       openEditor(d.template);
     } catch (err) {
@@ -103,6 +106,12 @@ export default function ExcelSalaryTemplates() {
   const closeEditor = () => { setEditing(null); setForm(null); };
 
   const setCol = (i, patch) => setForm(f => ({ ...f, columns: f.columns.map((c, idx) => idx === i ? { ...c, ...patch } : c) }));
+
+  // Selecting every option (MultiSelect "All") means "no filter" → store [].
+  const setApplies = (key, vals, options) => {
+    const next = (vals.length === (options || []).length) ? [] : vals;
+    setForm(f => ({ ...f, applies_to: { ...f.applies_to, [key]: next } }));
+  };
 
   const saveEditor = async () => {
     setSaving(true);
@@ -329,7 +338,7 @@ export default function ExcelSalaryTemplates() {
 
       {/* ---------- editor dialog ---------- */}
       <Dialog open={!!editing} onOpenChange={(o) => !o && closeEditor()}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto" data-testid="editor-dialog">
+        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto" data-testid="editor-dialog">
           <DialogHeader>
             <DialogTitle>Configure template</DialogTitle>
             <DialogDescription>Check the auto-detected column mapping, choose who it applies to, then save.</DialogDescription>
@@ -357,19 +366,19 @@ export default function ExcelSalaryTemplates() {
                   <div>
                     <Label className="text-[11px] text-slate-500">Appointment type</Label>
                     <MultiSelect options={meta.appointment_types} selected={form.applies_to.appointment_types}
-                      onChange={(v) => setForm(f => ({ ...f, applies_to: { ...f.applies_to, appointment_types: v } }))}
+                      onChange={(v) => setApplies('appointment_types', v, meta.appointment_types)}
                       allLabel="All" emptyLabel="All" testId="applies-appointment" />
                   </div>
                   <div>
                     <Label className="text-[11px] text-slate-500">Category</Label>
                     <MultiSelect options={meta.categories} selected={form.applies_to.categories}
-                      onChange={(v) => setForm(f => ({ ...f, applies_to: { ...f.applies_to, categories: v } }))}
+                      onChange={(v) => setApplies('categories', v, meta.categories)}
                       allLabel="All" emptyLabel="All" testId="applies-category" />
                   </div>
                   <div>
                     <Label className="text-[11px] text-slate-500">Department</Label>
                     <MultiSelect options={meta.departments} selected={form.applies_to.departments}
-                      onChange={(v) => setForm(f => ({ ...f, applies_to: { ...f.applies_to, departments: v } }))}
+                      onChange={(v) => setApplies('departments', v, meta.departments)}
                       allLabel="All" emptyLabel="All" testId="applies-department" />
                   </div>
                 </div>
@@ -434,7 +443,7 @@ export default function ExcelSalaryTemplates() {
 
       {/* ---------- preview dialog ---------- */}
       <Dialog open={!!previewFor} onOpenChange={(o) => !o && setPreviewFor(null)}>
-        <DialogContent className="max-w-4xl" data-testid="preview-dialog">
+        <DialogContent className="sm:max-w-4xl" data-testid="preview-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Eye className="w-5 h-5 text-emerald-600" /> {previewFor?.name}</DialogTitle>
             <DialogDescription>Pick a real staff member — the template fills in their master salary and recalculates every formula so you can confirm it before locking.</DialogDescription>
