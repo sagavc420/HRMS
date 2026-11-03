@@ -92,7 +92,8 @@ def compute_master_salary(emp: dict, month: Optional[str] = None, cla_cfg: Optio
         da_pct = _f(emp, "da_percentage")
         if da_pct > 0:
             da = round(gross_basic * da_pct / 100.0, 2)
-            hra = round(gross_basic * 0.10, 2)
+            entered_hra = _f(emp, "hra")
+            hra = entered_hra if entered_hra > 0 else round(gross_basic * 0.10, 2)
         else:
             da = _f(emp, "da")
             hra = _f(emp, "hra")

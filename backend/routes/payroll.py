@@ -2377,7 +2377,8 @@ def _ctc_components(emp: dict, cla_cfg: Optional[dict] = None) -> dict:
     da_pct = float(emp.get("da_percentage") or 0)
     if da_pct > 0:
         da = round(gross_basic * da_pct / 100.0, 2)
-        hra = round(gross_basic * 0.10, 2)
+        _entered_hra = float(emp.get("hra") or 0)
+        hra = _entered_hra if _entered_hra > 0 else round(gross_basic * 0.10, 2)
     else:
         da = float(emp.get("da") or 0)
         hra = float(emp.get("hra") or 0)

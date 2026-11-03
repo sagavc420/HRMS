@@ -31,7 +31,7 @@ export function computeMaster(emp, month) {
     grossBasic = num(emp.basic_salary) + num(emp.agp);
     const pct = num(emp.da_percentage);
     da = pct > 0 ? r2(grossBasic * pct / 100) : num(emp.da);
-    hra = pct > 0 ? r2(grossBasic * 0.10) : num(emp.hra);
+    hra = pct > 0 ? (num(emp.hra) > 0 ? num(emp.hra) : r2(grossBasic * 0.10)) : num(emp.hra);
     cla = (emp.category || '').toLowerCase().includes('non') ? 400 : 800;
     let special = num(emp.special_allowance);
     let other = num(emp.other_allowance);

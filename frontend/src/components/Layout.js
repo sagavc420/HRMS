@@ -128,8 +128,7 @@ const getNavItems = (userRole, userPerms = [], institute = null, hiddenModules =
 
   // Salary Sheet Templates (custom per-appointment-type salary sheet layouts)
   if (isRole('super_admin', 'admin', 'hr', 'finance', 'finance_head', 'branch_admin', 'institute_admin')) {
-    baseItems.push({ path: '/salary-templates', label: 'Salary Templates', icon: Table2 });
-    baseItems.push({ path: '/excel-salary-templates', label: 'Excel Templates', icon: FileSpreadsheet });
+    baseItems.push({ path: '/excel-salary-templates', label: 'Salary Templates', icon: FileSpreadsheet });
   }
 
   // Super Admin Panel — now also contains Roles, Data Integrity (moved out of sidebar)

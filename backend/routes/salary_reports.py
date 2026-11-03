@@ -23,8 +23,9 @@ from helpers import salary_templates as T
 
 
 async def _active_templates() -> list:
-    """Templates that drive payroll generation — only finalised (locked) ones."""
-    return await db.salary_templates.find({"locked": True}, {"_id": 0}).to_list(500)
+    """Retired: the old builder salary templates no longer apply. The Excel-upload templates
+    are the single salary-template system now, so this returns none (no builder grouping)."""
+    return []
 
 
 async def _entity_chains(entity_ids) -> dict:

@@ -83,7 +83,6 @@ export const FIELDS = [
   { key: 'gross_basic', label: 'Gross Basic', calc: true, group: 'salary', w: 'w-24' },
   { key: 'da_amount', label: 'DA', calc: true, group: 'salary', w: 'w-24' },
   { key: 'hra_amount', label: 'HRA', calc: true, group: 'salary', w: 'w-24' },
-  { key: 'cla_amount', label: 'CLA', calc: true, group: 'salary', w: 'w-20' },
   { key: 'gross_salary', label: 'GROSS', calc: true, group: 'salary', w: 'w-28', strong: true },
   { key: 'pf_amount', label: 'PF', calc: true, group: 'salary', w: 'w-20' },
   { key: 'pf_employer', label: 'PF (Employer)', calc: true, group: 'salary', w: 'w-24' },

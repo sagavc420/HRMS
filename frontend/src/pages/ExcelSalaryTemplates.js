@@ -274,7 +274,7 @@ export default function ExcelSalaryTemplates() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 flex items-center gap-2">
-            <FileSpreadsheet className="w-7 h-7 text-emerald-600" /> Excel Salary Templates
+            <FileSpreadsheet className="w-7 h-7 text-emerald-600" /> Salary Templates
           </h1>
           <p className="text-sm text-slate-500 mt-1 max-w-2xl">
             Upload your own salary structure as an Excel table (one header row + one sample employee row,

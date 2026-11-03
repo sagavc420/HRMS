@@ -44,7 +44,7 @@ const APPOINTMENT_TYPES = ["Permanent", "Contract", "Adhoc", "Guest"];
 const StatutoryPreview = ({ f }) => {
   if ((f.salary_type || 'breakdown') === 'consolidated') return null;
   const c = computeMaster(f);
-  const rows = [['DA', c.da_amount], ['HRA', c.hra_amount], ['CLA (fixed)', c.cla_amount],
+  const rows = [['DA', c.da_amount], ['HRA', c.hra_amount],
     ['GROSS', c.gross_salary], ['PF (12%)', c.pf_amount], ['Prof. Tax', c.profession_tax_amount],
     ['ESIC', c.esic_amount], ['Total Deductions', c.total_deductions], ['NET', c.net_salary]];
   return (
@@ -1348,11 +1348,7 @@ export default function Employees() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <Label>HRA</Label>
-                      <Input type="number" value={formData.hra} onChange={(e) => setFormData({ ...formData, hra: e.target.value })} placeholder={formData.da_percentage ? 'Auto: 10% of Gross Basic' : 'House Rent'} disabled={!!parseFloat(formData.da_percentage)} data-testid="hra-input" />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>CLA</Label>
-                      <Input type="number" value={formData.cla} onChange={(e) => setFormData({ ...formData, cla: e.target.value })} placeholder="Fixed: Teaching ₹800 / Non-Teaching ₹400" data-testid="cla-input" />
+                      <Input type="number" value={formData.hra} onChange={(e) => setFormData({ ...formData, hra: e.target.value })} placeholder={formData.da_percentage ? 'Blank = auto 10% of Gross Basic' : 'House Rent'} data-testid="hra-input" />
                     </div>
                     <div className="space-y-1">
                       <Label>H.O.D. Allowance</Label>
@@ -1979,8 +1975,7 @@ export default function Employees() {
                     <div><Label className="text-xs">D.A. {editingEmployee.da_percentage > 0 ? '(auto: Gross Basic × DA%)' : ''}</Label><Input type="number" value={editingEmployee.da ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, da: parseFloat(e.target.value) || 0})} disabled={editingEmployee.da_percentage > 0} data-testid="edit-da" /></div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div><Label className="text-xs">H.R.A. {editingEmployee.da_percentage > 0 ? '(auto: 10% Gross Basic)' : ''}</Label><Input type="number" value={editingEmployee.hra ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hra: parseFloat(e.target.value) || 0})} disabled={editingEmployee.da_percentage > 0} data-testid="edit-hra" /></div>
-                    <div><Label className="text-xs">C.L.A. (fixed: Teach ₹800 / Non-Teach ₹400)</Label><Input type="number" value={editingEmployee.cla ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, cla: parseFloat(e.target.value) || 0})} data-testid="edit-cla" /></div>
+                    <div><Label className="text-xs">H.R.A. {editingEmployee.da_percentage > 0 ? '(blank = auto 10% Gross Basic)' : ''}</Label><Input type="number" value={editingEmployee.hra ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hra: parseFloat(e.target.value) || 0})} data-testid="edit-hra" /></div>
                     <div><Label className="text-xs">H.O.D. Allowance</Label><Input type="number" value={editingEmployee.hod_allowance ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, hod_allowance: parseFloat(e.target.value) || 0})} data-testid="edit-hod-allow" /></div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2113,7 +2108,6 @@ export default function Employees() {
                 { k: 'da_percentage', label: 'DA %' },
                 { k: 'da', label: 'D.A.' },
                 { k: 'hra', label: 'H.R.A.' },
-                { k: 'cla', label: 'C.L.A.' },
                 { k: 'hod_allowance', label: 'H.O.D. Allowance' },
                 { k: 'special_allowance', label: 'Special Allowance' },
                 { k: 'other_allowance', label: 'Other Allowance' },

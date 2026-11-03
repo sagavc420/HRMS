@@ -95,7 +95,6 @@ function AppRouter() {
           <Route path="/learning-development" element={<LearningDevelopment />} />
           <Route path="/audit-trail" element={<RoleGuard roles={['super_admin','admin','hr']}><AuditTrail /></RoleGuard>} />
           <Route path="/salary-revisions" element={<RoleGuard roles={['super_admin','admin','hr','finance','principal']}><SalaryRevision /></RoleGuard>} />
-          <Route path="/salary-templates" element={<RoleGuard roles={['super_admin','admin','hr','finance','finance_head','branch_admin','institute_admin']}><SalaryTemplates /></RoleGuard>} />
           <Route path="/excel-salary-templates" element={<RoleGuard roles={['super_admin','admin','hr','finance','finance_head','branch_admin','institute_admin']}><ExcelSalaryTemplates /></RoleGuard>} />
           <Route path="/admin-panel" element={<RoleGuard roles={['super_admin']}><AdminPanel /></RoleGuard>} />
           <Route path="/branches" element={<RoleGuard roles={['super_admin','admin','hr','branch_admin']}><Branches /></RoleGuard>} />
