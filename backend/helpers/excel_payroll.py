@@ -107,12 +107,39 @@ def _apply_overrides(fv: dict, overrides: Optional[dict]) -> dict:
     return fv
 
 
+def _prorate_to_attendance(p_full: dict, payroll: dict, md_full: float) -> dict:
+    """Scale a full-month synth payroll down to the actual payable days of a generated
+    payroll record, so a templated staff member who was present fewer days is paid pro-rata."""
+    month_days = float(payroll.get("month_days") or payroll.get("working_days") or md_full or 31)
+    payable = payroll.get("payable_days")
+    if payable in (None, ""):
+        payable = payroll.get("present_days")
+    payable = float(payable if payable not in (None, "") else month_days)
+    present = payroll.get("present_days")
+    present = float(present if present not in (None, "") else payable)
+    factor = (payable / month_days) if month_days else 1.0
+    p = dict(p_full)
+    for k in ("basic_salary", "da", "hra", "cla", "hod_allowance", "special_allowance", "gross_salary"):
+        if p.get(k):
+            p[k] = round(float(p[k]) * factor, 2)
+    p["agp"] = None  # let field_values prorate A.G.P. from CTC by present/month days
+    p["payable_days"] = payable
+    p["present_days"] = present
+    p["month_days"] = month_days
+    return p
+
+
 def compute_template_fv(emp: dict, month: str, cla_cfg: Optional[dict],
-                        overrides: Optional[dict], md: float) -> dict:
+                        overrides: Optional[dict], md: float,
+                        payroll: Optional[dict] = None) -> dict:
     """Field values for ONE template employee, built from the SAME master-based path as the
-    template preview (so a generated template sheet matches the preview), plus any HR edits."""
+    template preview (so a generated template sheet matches the preview). When a generated
+    payroll record is given, earnings/days are prorated to its actual payable days. HR edits
+    (overrides) are applied last."""
     from routes.salary_templates import _synth_payroll
     p, ctc, _md = _synth_payroll(emp, month, cla_cfg)
+    if payroll:
+        p = _prorate_to_attendance(p, payroll, _md)
     fv = field_values(emp, p, ctc, _md)
     return _apply_overrides(fv, overrides)
 
@@ -133,11 +160,13 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
     try:
         for e in emps:
             # only staff whose payroll for this month has been generated are shown
-            if not payroll_by_emp.get(e["employee_id"]):
+            pr = payroll_by_emp.get(e["employee_id"])
+            if not pr:
                 continue
             cla_cfg = cla_map.get(e.get("entity_id"))
             ov = ov_map.get(e["employee_id"]) if mode != "live" else None
-            fv = compute_template_fv(e, month, cla_cfg, ov, md)
+            pr_for_calc = pr if mode != "live" else None
+            fv = compute_template_fv(e, month, cla_cfg, ov, md, payroll=pr_for_calc)
             row = engine.compute(fv, text_values(e))
             rows.append({"employee_id": e["employee_id"], "name": full_name(e),
                          "values": row})

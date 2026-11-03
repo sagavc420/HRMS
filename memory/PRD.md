@@ -571,3 +571,15 @@ VERIFIED: backend fixture e2e (seeded locked xlsx template + covered emp + payro
 all cells whole-rupee, edit GET covered with editable basic/da/hra, dry_run recomputes w/o persisting, save
 persists for 'payroll' mode while 'live' recalcs fresh, Excel download OK. Frontend: payroll page loads, no
 console errors; template-covered dialog path proven at backend level (env has no templates to click through).
+
+## Iteration 115b (Jun 2026) — Template sheet now honours attendance (proration bug)
+User: "SMITA SHRIDHAR SHENDAGE present 27 days but taken 31" — after 115, templated staff were paid the FULL
+month because compute_template_fv used the full-month master (_synth_payroll) and ignored attendance.
+FIX: helpers/excel_payroll.py new `_prorate_to_attendance(p_full, payroll, md)` scales earnings
+(basic/da/hra/cla/hod/special/gross) + A.G.P. and sets present_days/monthly_days to the GENERATED payroll
+record's payable_days / month_days. compute_template_fv now takes payroll=; passed from build_template_rows
+(payroll mode only; live mode stays full-month = preview), generate_workbook download, and both payroll-edit
+endpoints. Full attendance (31/31) still equals the preview exactly.
+VERIFIED (fixture, 27/31 + 31/31 staff): Days col=27, earnings prorated (25333→22064 etc.), final gross rounded
+from unrounded parts (whole rupees), 31/31 == preview, edit dialog shows prorated values. NOTE: fix is in preview;
+redeploy required for production (Smita's data).

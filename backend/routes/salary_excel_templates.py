@@ -325,7 +325,7 @@ async def payroll_template_edit_get(payroll_id: str, current_user: dict = Depend
         {"template_id": tmpl["template_id"], "employee_id": emp["employee_id"], "month": month}, {"_id": 0})
     overrides = (ovdoc or {}).get("overrides") or {}
     md = _month_days(month)
-    fv = compute_template_fv(emp, month, cla_cfg, overrides, md)
+    fv = compute_template_fv(emp, month, cla_cfg, overrides, md, payroll=p)
     engine = _engine_for(tmpl)
     try:
         row = engine.compute(fv, text_values(emp))
@@ -359,7 +359,7 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
             except (TypeError, ValueError):
                 pass
     md = _month_days(month)
-    fv = compute_template_fv(emp, month, cla_cfg, clean, md)
+    fv = compute_template_fv(emp, month, cla_cfg, clean, md, payroll=p)
     engine = _engine_for(tmpl)
     try:
         row = engine.compute(fv, text_values(emp))
@@ -622,7 +622,8 @@ async def generate_workbook(template_id: str, body: GenerateIn,
         ov_by_emp = {d["employee_id"]: (d.get("overrides") or {}) for d in ov_docs}
         for e in chosen:
             fv = compute_template_fv(e, month, _cla_map.get(e.get("entity_id")),
-                                     ov_by_emp.get(e["employee_id"]), md)
+                                     ov_by_emp.get(e["employee_id"]), md,
+                                     payroll=pay_by_emp.get(e["employee_id"]))
             row = engine.compute(fv, text_values(e))
             ws.append([row.get(c["col_letter"]) for c in doc["columns"]])
     finally:
