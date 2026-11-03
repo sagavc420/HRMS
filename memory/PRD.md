@@ -513,3 +513,28 @@ Implementation:
   cleanup). Post-test: merged generate() into downloadTemplateMonth() (DRY).
 - NOTE: statutory PF/PT/net-pay reports currently EXCLUDE template staff (they live in the template sheet). Explicit
   per-template subtotal SECTIONS inside those fixed-column reports is the remaining P1 follow-up for "reports template-wise".
+
+## Iteration 114 (Nov 2, 2026) — Single template system + HRA fix + CLA removed from employee edit
+User: (1) "why both? remove salary template option completely" — drop the old column-builder Salary Templates;
+(2) master saved HRA not reflecting (Smita Shendage); (3) remove fixed CLA from edit-employee.
+
+1. SINGLE TEMPLATE SYSTEM:
+   - Removed old builder nav + /salary-templates route; renamed the Excel-upload page's nav + heading to just
+     "Salary Templates" (now the only one). Old page file kept but unreachable.
+   - salary_reports._active_templates() now returns [] → builder templates no longer group the salary statement
+     (user chose "stop them completely"). Removed the ensure_default_salary_templates() seeding from server.py.
+     The 2 existing builder docs (Gurumauli Services, Teaching Engineering) left in DB but inert.
+2. HRA FIX (root cause: when da_percentage>0, HRA was forced to 10% and the ENTERED hra ignored; the HRA input
+   was also DISABLED in both forms):
+   - helpers/salary_master.py compute_master_salary + routes/payroll.py _ctc_components + frontend lib/salaryCalc.js
+     computeMaster: when da%>0, use entered hra if >0 else 10%.
+   - Employees.js Add + Edit forms: HRA input ENABLED even when DA% set (placeholder "blank = auto 10%").
+3. CLA REMOVED FROM EDIT EMPLOYEE (CLA is per-institute now):
+   - Removed cla input from Add form (cla-input) + Edit form (edit-cla), the 'CLA (fixed)' chip in StatutoryPreview,
+     the 'C.L.A.' detail row, and the cla_amount column from master grid (masterFields.js).
+   - Preview GROSS is now CLA-config-aware: Employees.js fetches /api/payroll/cla-settings into claMap and passes
+     the institute's config to computeMaster (Add/Edit forms + EmployeeMasterGrid), so the live estimate matches
+     backend payroll (default 800/400 fallback if config unavailable).
+- Verified: HRA unit test (3000 entered → 3000; blank → 2500); review-sheet works with no builder grouping;
+  testing_agent iteration_109 frontend **100%** (single menu, /salary-templates redirects, HRA enabled & reflects,
+  CLA gone from add/edit/detail/preview). Post-test: made preview CLA-config-aware (was hardcoded 800/400).

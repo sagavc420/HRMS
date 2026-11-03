@@ -97,6 +97,7 @@ export function EmployeeMasterGrid({ entityId, onBack }) {
   const [includeInactive, setIncludeInactive] = useState(false);
   const [bulkField, setBulkField] = useState('');
   const [bulkValue, setBulkValue] = useState('');
+  const [claCfg, setClaCfg] = useState(null);
 
   const load = useCallback(async () => {
     if (!entityId) return;
@@ -123,6 +124,19 @@ export function EmployeeMasterGrid({ entityId, onBack }) {
   }, [entityId, includeInactive]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    if (!entityId) return;
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/payroll/cla-settings`, { headers: headers(), credentials: 'include' });
+        if (!res.ok) return;
+        const d = await safeJson(res);
+        const row = (Array.isArray(d) ? d : []).find((r) => r.entity_id === entityId);
+        setClaCfg(row ? { enabled: row.enabled, teaching: row.teaching, non_teaching: row.non_teaching } : null);
+      } catch { /* preview falls back to default 800/400 */ }
+    })();
+  }, [entityId]);
 
   const fields = useMemo(() => fieldsForGroup(group), [group]);
   const dirtyCount = useMemo(
@@ -420,7 +434,7 @@ export function EmployeeMasterGrid({ entityId, onBack }) {
                 <TableBody>
                   {filtered.map((row) => {
                     const merged = { ...row, ...(edits[row.employee_id] || {}) };
-                    const calc = computeMaster(merged);
+                    const calc = computeMaster(merged, null, claCfg);
                     const disabled = rowLocked(row);
                     return (
                       <TableRow key={row.employee_id}

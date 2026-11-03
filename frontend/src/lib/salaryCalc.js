@@ -21,7 +21,7 @@ export const computeProfessionTax = (gross, gender, month) => {
   return 0;
 };
 
-export function computeMaster(emp, month) {
+export function computeMaster(emp, month, claCfg) {
   const consolidated = (emp.salary_type || 'breakdown').toLowerCase() === 'consolidated';
   let grossBasic = 0, da = 0, hra = 0, cla = 0, gross = 0, pf = 0, pfEmployer = 0;
 
@@ -32,7 +32,12 @@ export function computeMaster(emp, month) {
     const pct = num(emp.da_percentage);
     da = pct > 0 ? r2(grossBasic * pct / 100) : num(emp.da);
     hra = pct > 0 ? (num(emp.hra) > 0 ? num(emp.hra) : r2(grossBasic * 0.10)) : num(emp.hra);
-    cla = (emp.category || '').toLowerCase().includes('non') ? 400 : 800;
+    const isNon = (emp.category || '').toLowerCase().includes('non');
+    if (claCfg) {
+      cla = claCfg.enabled === false ? 0 : num(isNon ? claCfg.non_teaching : claCfg.teaching);
+    } else {
+      cla = isNon ? 400 : 800;
+    }
     let special = num(emp.special_allowance);
     let other = num(emp.other_allowance);
     if (special <= 0 && other > 0) { special = other; other = 0; }

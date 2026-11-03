@@ -41,9 +41,9 @@ const EMPLOYEE_CATEGORIES = [
 
 const APPOINTMENT_TYPES = ["Permanent", "Contract", "Adhoc", "Guest"];
 
-const StatutoryPreview = ({ f }) => {
+const StatutoryPreview = ({ f, claCfg }) => {
   if ((f.salary_type || 'breakdown') === 'consolidated') return null;
-  const c = computeMaster(f);
+  const c = computeMaster(f, null, claCfg);
   const rows = [['DA', c.da_amount], ['HRA', c.hra_amount],
     ['GROSS', c.gross_salary], ['PF (12%)', c.pf_amount], ['Prof. Tax', c.profession_tax_amount],
     ['ESIC', c.esic_amount], ['Total Deductions', c.total_deductions], ['NET', c.net_salary]];
@@ -121,6 +121,23 @@ export default function Employees() {
     bank_name: '', bank_account: '', ifsc_code: ''
   };
   const [formData, setFormData] = useState(defaultFormData);
+  const [claMap, setClaMap] = useState({});
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const token = localStorage.getItem('hrms-token');
+        const res = await fetch(`${API_URL}/api/payroll/cla-settings`, {
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {}, credentials: 'include',
+        });
+        if (!res.ok) return;
+        const d = await res.json();
+        const m = {};
+        (Array.isArray(d) ? d : []).forEach(r => { m[r.entity_id] = { enabled: r.enabled, teaching: r.teaching, non_teaching: r.non_teaching }; });
+        setClaMap(m);
+      } catch { /* preview falls back to default 800/400 */ }
+    })();
+  }, []);
 
   useEffect(() => {
     fetchEmployees();
@@ -1418,7 +1435,7 @@ export default function Employees() {
                       <Input type="number" value={formData.other_deduction} onChange={(e) => setFormData({ ...formData, other_deduction: e.target.value })} data-testid="other-ded-input" />
                     </div>
                   </div>
-                  <StatutoryPreview f={formData} />
+                  <StatutoryPreview f={formData} claCfg={claMap[formData.entity_id || selectedEntity?.entity_id]} />
                   </>
                   )}
 
@@ -2018,7 +2035,7 @@ export default function Employees() {
                 <div><Label className="text-xs">TDS</Label><Input type="number" value={editingEmployee.tds ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, tds: parseFloat(e.target.value) || 0})} data-testid="edit-tds" /></div>
                 <div><Label className="text-xs">Other Deduction</Label><Input type="number" value={editingEmployee.other_deduction ?? 0} onChange={(e) => setEditingEmployee({...editingEmployee, other_deduction: parseFloat(e.target.value) || 0})} data-testid="edit-other-ded" /></div>
               </div>
-              <StatutoryPreview f={editingEmployee} />
+              <StatutoryPreview f={editingEmployee} claCfg={claMap[editingEmployee.entity_id]} />
 
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="outline" onClick={() => setEditDialogOpen(false)}>Cancel</Button>

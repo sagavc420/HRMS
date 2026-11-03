@@ -1,0 +1,38 @@
+{
+  "summary": "Frontend-only read-only check of the Salary Templates menu merge, the HRA fix and the CLA field removal. Logged in through the UI as super admin with no in-browser 401 after login. Nothing was saved: all dialogs were closed with Escape. All 5 requested items passed.",
+  "verified": [
+    "Sidebar has one 'Salary Templates' item pointing to /excel-salary-templates. There is no 'Excel Templates' item. 'Salary Revisions' is still there, as expected.",
+    "Going straight to /salary-templates redirects to /dashboard. The old builder no longer renders.",
+    "The /excel-salary-templates page loads with the 'Upload Excel Template' button, the 'Manage Templates' and 'Payroll Sheets' tabs, and the empty state 'No Excel templates yet'.",
+    "Add Employee with Basic 20000, AGP 5000, DA% 50: hra-input stays enabled. The preview shows HRA 2,500 when HRA is blank and HRA 3,000 after typing 3000. There is no cla-input, no CLA chip in the preview and no CLA label in the dialog.",
+    "Edit Employee (EMPA7AD269E) with DA% set to 50: edit-hra is enabled and accepts 3000. There is no edit-cla and no 'C.L.A'/'CLA' text in the dialog. Closed without saving.",
+    "Employee detail page /employees/EMPA7AD269E shows no 'C.L.A.' or 'CLA' text.",
+    "No console errors after login. The only 401 errors came before login, from the /auth/me check."
+  ],
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Edit Employee dialog - D.A. field", "issue": "When DA% > 0 the D.A. input is disabled but still shows the stored old value (9999 for EMPA7AD269E), not the auto value (Gross Basic x DA% = 12500). This can mislead users. The edit dialog also has no live preview.", "selector": "[data-testid=edit-da]", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Add Employee live preview GROSS", "issue": "computeMaster in salaryCalc.js still adds a fixed CLA of 800 (teaching) or 400 (non-teaching) to GROSS. Example: 25000 + 12500 + 3000 + 800 = 41,300. The CLA chip is gone, so this amount is hidden, and it ignores the per-institute CLA Settings. The backend compute_master_salary uses the per-institute cla_cfg, so when an institute disables CLA or uses different amounts, the preview GROSS/NET will not match payroll.", "affected_selectors": ["[data-testid=statutory-preview]"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [
+    "salaryCalc.js computeMaster: stop hardcoding CLA 800/400. Either pass the per-institute CLA config in, or leave CLA out of the preview GROSS and label it as such, so the preview matches the backend.",
+    "Optional: in the Edit dialog, show the computed DA (Gross Basic x DA%) in the disabled edit-da field, not the stale stored value.",
+    "Optional cleanup: /app/frontend/src/pages/SalaryTemplates.js is no longer routed and can be deleted."
+  ],
+  "critical_code_review_comments": [
+    "salaryCalc.js line 35: cla = category.includes('non') ? 400 : 800, hardcoded and out of sync with the per-institute CLA settings.",
+    "Employees.js is far over 2000 lines and should be split into smaller modules (Add form, Edit form, StatutoryPreview, bulk dialogs)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "skipped (frontend only)", "frontend": "100% of requested checks"},
+  "seed_data_creation": "None. No employees were created or changed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login works with a 1.5s wait. Add form testids: salary-input (basic), agp-input, da-pct-input, hra-input, statutory-preview. Edit dialog: open employee-actions-{id} then edit-employee-{id}; fields edit-da-pct, edit-hra. /salary-templates redirects to /dashboard."
+}
