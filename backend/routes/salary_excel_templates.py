@@ -27,6 +27,7 @@ from helpers.excel_salary import (
     parse_workbook, mappable_fields, text_values, TemplateEngine,
     encode_file, decode_file, NUM_KEYS, TEXT_KEYS,
 )
+from helpers.excel_payroll import assign_excel_templates, build_template_rows
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -212,6 +213,50 @@ async def upload_template(file: UploadFile = File(...), current_user: dict = Dep
     return {"template": _public(doc),
             "notes": {"columns": len(parsed["columns"]), "fields_detected": detected,
                       "formulas_detected": formulas}}
+
+
+@router.get("/salary-excel-templates/payroll-view")
+async def payroll_view(month: str, mode: str = "payroll",
+                       current_user: dict = Depends(get_current_user)):
+    """On-screen template-wise salary sheets for a month. Each locked template that claims
+    staff (with payroll that month) is returned with its columns, staff rows and totals.
+    mode='payroll' uses the generated payroll figures; mode='live' recalculates from master."""
+    _require_manage(current_user)
+    if mode not in ("payroll", "live"):
+        mode = "payroll"
+    scope = await _scope_entity_set(current_user)
+    pay_q = {"month": month}
+    if scope is not None:
+        pay_q["entity_id"] = {"$in": list(scope)}
+    payrolls = await db.payroll.find(pay_q, {"_id": 0}).to_list(10000)
+    pay_by_emp = {p["employee_id"]: p for p in payrolls}
+    emp_ids = list(pay_by_emp.keys())
+    emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(10000)
+
+    assign, _tmpls = await assign_excel_templates(emps)
+    from routes.payroll import cla_cfg_map
+    cla_map = await cla_cfg_map([e.get("entity_id") for e in emps])
+
+    groups = {}
+    untemplated = 0
+    for e in emps:
+        t = assign.get(e["employee_id"])
+        if not t:
+            untemplated += 1
+            continue
+        groups.setdefault(t["template_id"], {"tmpl": t, "emps": []})["emps"].append(e)
+
+    out = []
+    for g in sorted(groups.values(), key=lambda x: (x["tmpl"].get("name") or "").lower()):
+        t = g["tmpl"]
+        g["emps"].sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
+                                      (e.get("first_name") or "").lower()))
+        cols, rows, totals = build_template_rows(t, g["emps"], pay_by_emp, month, mode, cla_map)
+        out.append({"template_id": t["template_id"], "name": t.get("name"),
+                    "priority": t.get("priority", 0), "columns": cols,
+                    "rows": rows, "totals": totals, "count": len(rows)})
+    return {"month": month, "mode": mode, "templates": out,
+            "untemplated_count": untemplated, "total_payroll": len(payrolls)}
 
 
 # ---------- list / detail ----------

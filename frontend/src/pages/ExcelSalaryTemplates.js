@@ -38,6 +38,23 @@ export default function ExcelSalaryTemplates() {
   const [meta, setMeta] = useState({ fields: [], appointment_types: [], categories: [], departments: [], payroll_months: [] });
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef(null);
+  const [tab, setTab] = useState('manage');
+  const [sheetMonth, setSheetMonth] = useState('');
+  const [sheetMode, setSheetMode] = useState('payroll');
+  const [sheetData, setSheetData] = useState(null);
+  const [sheetLoading, setSheetLoading] = useState(false);
+
+  const loadSheets = useCallback(async (month, mode) => {
+    if (!month) { setSheetData(null); return; }
+    setSheetLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-excel-templates/payroll-view?month=${encodeURIComponent(month)}&mode=${mode}`,
+        { headers: jsonHeaders(), credentials: 'include' });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Failed to load sheets');
+      setSheetData(d);
+    } catch (e) { toast.error(e.message); setSheetData(null); } finally { setSheetLoading(false); }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -236,6 +253,23 @@ export default function ExcelSalaryTemplates() {
     } catch (e) { toast.error(e.message); } finally { setGenBusy(null); }
   };
 
+  const downloadTemplateMonth = async (templateId, name, month) => {
+    setGenBusy(templateId);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-excel-templates/${templateId}/generate`, {
+        method: 'POST', headers: jsonHeaders(), credentials: 'include', body: JSON.stringify({ month }),
+      });
+      if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || `Failed (HTTP ${res.status})`); }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(name || 'salary').replace(/[^a-zA-Z0-9]+/g, '_')}_${month}.xlsx`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
+      toast.success('Salary file downloaded');
+    } catch (e) { toast.error(e.message); } finally { setGenBusy(null); }
+  };
+
   const appliesSummary = (t) => {
     const a = t.applies_to || {};
     const parts = [];
@@ -261,6 +295,7 @@ export default function ExcelSalaryTemplates() {
             recalculate, and the finished salary sheet downloads after payroll is generated.
           </p>
         </div>
+        {tab === 'manage' && (
         <div>
           <input ref={fileRef} type="file" accept=".xlsx,.xlsm" className="hidden" onChange={onUpload} data-testid="upload-file-input" />
           <Button onClick={() => fileRef.current?.click()} disabled={uploading} data-testid="upload-template-btn"
@@ -269,9 +304,17 @@ export default function ExcelSalaryTemplates() {
             Upload Excel Template
           </Button>
         </div>
+        )}
       </div>
 
-      {loading ? (
+      <div className="flex gap-1 mb-5 border-b">
+        <button onClick={() => setTab('manage')} data-testid="tab-manage"
+          className={`px-4 py-2 text-sm font-medium -mb-px border-b-2 ${tab === 'manage' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>Manage Templates</button>
+        <button onClick={() => { setTab('sheets'); const m = sheetMonth || (meta.payroll_months || [])[0] || ''; if (m) { setSheetMonth(m); loadSheets(m, sheetMode); } }} data-testid="tab-sheets"
+          className={`px-4 py-2 text-sm font-medium -mb-px border-b-2 ${tab === 'sheets' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>Payroll Sheets</button>
+      </div>
+
+      {tab === 'manage' && (loading ? (
         <div className="flex items-center gap-2 text-slate-400 py-20 justify-center"><Loader2 className="w-5 h-5 animate-spin" /> Loading…</div>
       ) : templates.length === 0 ? (
         <div className="border-2 border-dashed rounded-xl p-12 text-center text-slate-400" data-testid="empty-state">
@@ -333,6 +376,92 @@ export default function ExcelSalaryTemplates() {
               )}
             </div>
           ))}
+        </div>
+      ))}
+
+      {tab === 'sheets' && (
+        <div data-testid="sheets-view">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-4 border rounded-lg bg-slate-50 px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <Label className="text-xs font-semibold text-slate-700 whitespace-nowrap">Month</Label>
+              <Select value={sheetMonth} onValueChange={(v) => { setSheetMonth(v); loadSheets(v, sheetMode); }}>
+                <SelectTrigger className="h-9 w-[140px] bg-white" data-testid="sheet-month"><SelectValue placeholder="Pick month" /></SelectTrigger>
+                <SelectContent>
+                  {(meta.payroll_months || []).length === 0 && <SelectItem value="__none" disabled>No payroll yet</SelectItem>}
+                  {(meta.payroll_months || []).map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-1 bg-white rounded-md border p-0.5" data-testid="sheet-mode-toggle">
+              <button onClick={() => { setSheetMode('payroll'); if (sheetMonth) loadSheets(sheetMonth, 'payroll'); }}
+                className={`px-3 py-1.5 text-xs rounded ${sheetMode === 'payroll' ? 'bg-emerald-600 text-white' : 'text-slate-600'}`} data-testid="sheet-mode-payroll">As generated</button>
+              <button onClick={() => { setSheetMode('live'); if (sheetMonth) loadSheets(sheetMonth, 'live'); }}
+                className={`px-3 py-1.5 text-xs rounded ${sheetMode === 'live' ? 'bg-emerald-600 text-white' : 'text-slate-600'}`} data-testid="sheet-mode-live">Live (master)</button>
+            </div>
+            <p className="text-[11px] text-slate-400 sm:ml-auto">
+              {sheetMode === 'payroll' ? "Values from that month's generated payroll" : 'Values recalculated live from master data'}
+            </p>
+          </div>
+
+          {sheetLoading ? (
+            <div className="flex items-center gap-2 text-slate-400 py-16 justify-center"><Loader2 className="w-5 h-5 animate-spin" /> Loading sheets…</div>
+          ) : !sheetData ? (
+            <div className="text-center text-slate-400 py-16 text-sm">Pick a month to view its template-wise salary sheets.</div>
+          ) : sheetData.templates.length === 0 ? (
+            <div className="border-2 border-dashed rounded-xl p-10 text-center text-slate-400" data-testid="sheets-empty">
+              <p className="font-medium text-slate-500">No template-covered staff for {sheetData.month}</p>
+              <p className="text-sm mt-1">{sheetData.total_payroll} staff have payroll this month, but none are claimed by a locked template.</p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {sheetData.untemplated_count > 0 && (
+                <p className="text-xs text-slate-500" data-testid="untemplated-note">
+                  {sheetData.untemplated_count} other staff aren't covered by any template — they stay in the normal payroll sheet.
+                </p>
+              )}
+              {sheetData.templates.map(t => (
+                <div key={t.template_id} className="border rounded-xl bg-white overflow-hidden" data-testid={`sheet-${t.template_id}`}>
+                  <div className="flex items-center justify-between gap-2 px-4 py-2.5 bg-slate-50 border-b">
+                    <div>
+                      <h3 className="font-semibold text-slate-800">{t.name}</h3>
+                      <span className="text-xs text-slate-500">{t.count} staff · Priority {t.priority}</span>
+                    </div>
+                    <Button size="sm" onClick={() => downloadTemplateMonth(t.template_id, t.name, sheetData.month)}
+                      disabled={genBusy === t.template_id} className="bg-indigo-600 hover:bg-indigo-700" data-testid={`sheet-download-${t.template_id}`}>
+                      {genBusy === t.template_id ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Download className="w-4 h-4 mr-1" />} Download
+                    </Button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-600">
+                          {t.columns.map(c => <th key={c.col_letter} className="px-3 py-2 text-left font-semibold whitespace-nowrap">{c.header}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {t.rows.map(r => (
+                          <tr key={r.employee_id} className="border-t" data-testid={`sheet-row-${r.employee_id}`}>
+                            {t.columns.map(c => (
+                              <td key={c.col_letter} className={`px-3 py-2 whitespace-nowrap ${c.kind === 'formula' ? 'text-indigo-700 font-medium' : 'text-slate-700'}`}>
+                                {money(r.values[c.col_letter])}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                        <tr className="border-t-2 bg-slate-50 font-semibold text-slate-800" data-testid={`sheet-total-${t.template_id}`}>
+                          {t.columns.map((c, i) => (
+                            <td key={c.col_letter} className="px-3 py-2 whitespace-nowrap">
+                              {i === 0 ? 'TOTAL' : (t.totals[c.col_letter] !== undefined ? money(t.totals[c.col_letter]) : '')}
+                            </td>
+                          ))}
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

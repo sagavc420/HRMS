@@ -2401,6 +2401,12 @@ async def get_payroll_review_sheet(entity_id: str, month: str,
     emp_ids = [p["employee_id"] for p in payrolls]
     emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(len(emp_ids) + 5)
     emp_map = {e["employee_id"]: e for e in emps}
+
+    # Staff claimed by a locked Excel template are shown under their template sheet, not here.
+    from helpers.excel_payroll import covered_employee_ids
+    _covered = await covered_employee_ids(emps)
+    if _covered:
+        payrolls = [p for p in payrolls if p["employee_id"] not in _covered]
     payrolls.sort(key=lambda p: (
         emp_map.get(p["employee_id"], {}).get("display_order") if emp_map.get(p["employee_id"], {}).get("display_order") is not None else 10 ** 9,
         p["employee_id"]))
