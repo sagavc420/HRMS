@@ -275,7 +275,8 @@ async def delete_template(template_id: str, current_user: dict = Depends(get_cur
 # ---------- compute helpers ----------
 async def _employee_fv_preview(emp: dict, month: Optional[str]):
     from routes.salary_templates import _synth_payroll
-    p, ctc, md = _synth_payroll(emp, month)
+    from routes.payroll import get_cla_cfg
+    p, ctc, md = _synth_payroll(emp, month, await get_cla_cfg(emp.get("entity_id")))
     return field_values(emp, p, ctc, md)
 
 
@@ -435,10 +436,11 @@ async def generate_workbook(template_id: str, body: GenerateIn,
     ws.append(headers)
     md = _month_days(month)
     try:
-        from routes.payroll import _ctc_components
+        from routes.payroll import _ctc_components, cla_cfg_map
+        _cla_map = await cla_cfg_map([e.get("entity_id") for e in chosen])
         for e in chosen:
             p = pay_by_emp[e["employee_id"]]
-            ctc = _ctc_components(e)
+            ctc = _ctc_components(e, _cla_map.get(e.get("entity_id")))
             fv = field_values(e, p, ctc, md)
             row = engine.compute(fv, text_values(e))
             ws.append([row.get(c["col_letter"]) for c in doc["columns"]])

@@ -21,6 +21,23 @@ import math
 from typing import Optional
 
 
+DEFAULT_CLA = {"enabled": True, "teaching": 800.0, "non_teaching": 400.0}
+
+
+def cla_amount(emp: dict, cla_cfg: Optional[dict] = None) -> float:
+    """CLA for one employee given a per-institute config.
+    Config: {enabled: bool, teaching: float, non_teaching: float}. None → default 800/400."""
+    cfg = cla_cfg or DEFAULT_CLA
+    if not cfg.get("enabled", True):
+        return 0.0
+    is_non = "non" in (emp.get("category") or "").lower()
+    val = cfg.get("non_teaching") if is_non else cfg.get("teaching")
+    try:
+        return float(val or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def round_half(amount: float) -> float:
     """₹112.49 → ₹112, ₹112.50 → ₹113."""
     return float(math.floor(amount + 0.5))
@@ -59,8 +76,11 @@ def _f(emp: dict, key: str) -> float:
         return 0.0
 
 
-def compute_master_salary(emp: dict, month: Optional[str] = None) -> dict:
-    """Full-month (un-prorated) salary figures for one employee master record."""
+def compute_master_salary(emp: dict, month: Optional[str] = None, cla_cfg: Optional[dict] = None) -> dict:
+    """Full-month (un-prorated) salary figures for one employee master record.
+
+    cla_cfg (per-institute) controls CLA: {enabled, teaching, non_teaching}.
+    When None, the default ₹800 Teaching / ₹400 Non-Teaching applies."""
     consolidated = (emp.get("salary_type") or "breakdown").lower() == "consolidated"
 
     if consolidated:
@@ -76,7 +96,7 @@ def compute_master_salary(emp: dict, month: Optional[str] = None) -> dict:
         else:
             da = _f(emp, "da")
             hra = _f(emp, "hra")
-        cla = 400.0 if "non" in (emp.get("category") or "").lower() else 800.0
+        cla = cla_amount(emp, cla_cfg)
         special = _f(emp, "special_allowance")
         other = _f(emp, "other_allowance")
         if special <= 0 and other > 0:          # legacy records kept Special under Other

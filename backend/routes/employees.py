@@ -606,7 +606,9 @@ async def get_master_grid(
         e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 999999,
         (e.get("first_name") or "").lower(),
     ))
-    rows = [{**e, "calc": compute_master_salary(e)} for e in emps]
+    from routes.payroll import cla_cfg_map
+    _cmap = await cla_cfg_map([e.get("entity_id") for e in emps])
+    rows = [{**e, "calc": compute_master_salary(e, None, _cmap.get(e.get("entity_id")))} for e in emps]
     lock = await _master_lock(scope) if scope else {"locked": False}
     md = await get_master_map(scope) if scope else {}
 
@@ -705,7 +707,8 @@ async def save_master_grid(body: dict, current_user: dict = Depends(require_perm
             await db.users.update_one({"email": emp["email"]}, {"$set": {"email": payload["email"]}})
 
         merged = {**emp, **payload}
-        payload["gross_salary"] = compute_master_salary(merged)["gross_salary"]
+        from routes.payroll import get_cla_cfg
+        payload["gross_salary"] = compute_master_salary(merged, None, await get_cla_cfg(merged.get("entity_id")))["gross_salary"]
         payload["updated_at"] = datetime.now(timezone.utc).isoformat()
         await db.employees.update_one({"employee_id": emp_id}, {"$set": payload})
         updated += 1
@@ -818,7 +821,9 @@ async def update_employee(employee_id: str, emp_data: dict, current_user: dict =
             raise HTTPException(status_code=403, detail="Cannot modify salary fields")
 
     emp_data["updated_at"] = datetime.now(timezone.utc).isoformat()
-    emp_data["gross_salary"] = compute_master_salary({**existing, **emp_data})["gross_salary"]
+    from routes.payroll import get_cla_cfg
+    _merged_emp = {**existing, **emp_data}
+    emp_data["gross_salary"] = compute_master_salary(_merged_emp, None, await get_cla_cfg(_merged_emp.get("entity_id")))["gross_salary"]
     result = await db.employees.update_one({"employee_id": employee_id}, {"$set": emp_data})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Employee not found")

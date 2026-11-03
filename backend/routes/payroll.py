@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request, Response, Upload
 from fastapi.security import HTTPBearer
 from fastapi.responses import StreamingResponse
 from typing import List, Optional, Dict, Any
+from pydantic import BaseModel
 from datetime import datetime, timezone, timedelta
 import uuid
 import logging
@@ -14,7 +15,7 @@ from database import db
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions
 from helpers.lookup import find_employee_by_email
 from helpers.leave_pay import is_unpaid_leave
-from helpers.salary_master import round_half, compute_pf_slab, compute_profession_tax_slab
+from helpers.salary_master import round_half, compute_pf_slab, compute_profession_tax_slab, cla_amount as _cla_amount, DEFAULT_CLA as _DEFAULT_CLA
 from models import PayrollCreate, PayrollRecord
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -131,6 +132,78 @@ async def _resolve_default_cla(entity_id: str, designation: str) -> float:
         {"entity_id": entity_id, "designation": designation}, {"_id": 0}
     )
     return float(cfg.get("cla", 0)) if cfg else 0
+
+
+async def get_cla_cfg(entity_id: str) -> dict:
+    """Per-institute CLA config {enabled, teaching, non_teaching}. Missing → default (ON 800/400)."""
+    if entity_id:
+        cfg = await db.payroll_cla_settings.find_one({"entity_id": entity_id}, {"_id": 0})
+        if cfg:
+            return cfg
+    return dict(_DEFAULT_CLA)
+
+
+async def cla_cfg_map(entity_ids) -> dict:
+    """Map of entity_id → CLA config for a set of entities (for report/batch loops)."""
+    ids = [e for e in set(entity_ids or []) if e]
+    if not ids:
+        return {}
+    rows = await db.payroll_cla_settings.find({"entity_id": {"$in": ids}}, {"_id": 0}).to_list(5000)
+    return {r["entity_id"]: r for r in rows}
+
+
+class ClaSettingIn(BaseModel):
+    enabled: bool = True
+    teaching: float = 800.0
+    non_teaching: float = 400.0
+
+
+def _cla_manage_roles(current_user: dict):
+    if (current_user.get("role") or "").lower() not in (
+            "super_admin", "admin", "hr", "institute_admin", "branch_admin", "finance", "finance_head"):
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Finance can manage CLA settings")
+
+
+@router.get("/payroll/cla-settings")
+async def list_cla_settings(current_user: dict = Depends(get_current_user)):
+    """One row per institute in scope with its CLA config (defaults applied where unset)."""
+    _cla_manage_roles(current_user)
+    role = (current_user.get("role") or "").lower()
+    q = {}
+    if role != "super_admin" and current_user.get("entity_id"):
+        from helpers.entity_tree import get_descendant_entity_ids
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(current_user["entity_id"])}
+    ents = await db.entities.find(q, {"_id": 0, "entity_id": 1, "name": 1, "type": 1}).sort("name", 1).to_list(3000)
+    saved = {r["entity_id"]: r for r in await db.payroll_cla_settings.find({}, {"_id": 0}).to_list(5000)}
+    out = []
+    for e in ents:
+        cfg = saved.get(e["entity_id"])
+        out.append({
+            "entity_id": e["entity_id"], "name": e.get("name") or e["entity_id"], "type": e.get("type"),
+            "enabled": bool(cfg.get("enabled", True)) if cfg else True,
+            "teaching": float(cfg.get("teaching", 800.0)) if cfg else 800.0,
+            "non_teaching": float(cfg.get("non_teaching", 400.0)) if cfg else 400.0,
+            "configured": bool(cfg),
+        })
+    return out
+
+
+@router.put("/payroll/cla-settings/{entity_id}")
+async def upsert_cla_settings(entity_id: str, body: ClaSettingIn,
+                              current_user: dict = Depends(get_current_user)):
+    _cla_manage_roles(current_user)
+    ent = await db.entities.find_one({"entity_id": entity_id}, {"_id": 0, "name": 1})
+    if not ent:
+        raise HTTPException(status_code=404, detail="Institute not found")
+    doc = {"entity_id": entity_id, "enabled": bool(body.enabled),
+           "teaching": float(body.teaching or 0), "non_teaching": float(body.non_teaching or 0),
+           "updated_at": datetime.now(timezone.utc).isoformat(),
+           "updated_by": current_user.get("name")}
+    await db.payroll_cla_settings.update_one({"entity_id": entity_id}, {"$set": doc}, upsert=True)
+    await log_audit(current_user, "update", "payroll_cla_settings", entity_id,
+                    f"CLA for '{ent.get('name')}' → {'ON' if body.enabled else 'OFF'} "
+                    f"(T ₹{body.teaching:g} / NT ₹{body.non_teaching:g})")
+    return {"message": "CLA settings saved", **doc}
 
 
 # Single definition of these rules lives in helpers/salary_master.py so the editable
@@ -253,8 +326,8 @@ async def _compute_payroll_for_employee(
     else:
         da_amt = float(emp.get("da") or 0)
         hra_amt = float(emp.get("hra") or 0)
-    # CLA fixed by category: Teaching → ₹800, Non-Teaching → ₹400
-    cla_amt = 400.0 if "non" in (emp.get("category") or "").lower() else 800.0
+    # CLA: per-institute config (default Teaching ₹800 / Non-Teaching ₹400; can be off or edited)
+    cla_amt = _cla_amount(emp, await get_cla_cfg(emp.get("entity_id")))
     hod_allowance_amt = float(emp.get("hod_allowance") or 0)
     special_allowance_amt = float(overrides.get("special_allowance", emp.get("special_allowance") or 0))
     allowance_amt = float(emp.get("other_allowance") or 0)
@@ -1677,6 +1750,7 @@ async def download_sgi_salary_statement(
 
     # === Data rows ===
     data_start = 8
+    _cla_cfg = await get_cla_cfg(entity_id)
     totals = {k: 0.0 for k in ["pay","agp","gross_basic","da","hra","cla","hod","special","gross_sal_ctc","basic","da2","hra2","cla2","hod2","special2","arrears","gross_sal_earned","pf","pt","esic","bus","tds","adv","sq","elec","lm","tot_ded","net"]}
 
     for i, p in enumerate(payrolls, start=1):
@@ -1685,7 +1759,7 @@ async def download_sgi_salary_statement(
         name = full_name(emp) or emp.get("employee_id", "")
         desig = emp.get("designation", "")
 
-        _ctc = _ctc_components(emp)
+        _ctc = _ctc_components(emp, _cla_cfg)
         pay = _ctc["pay"]; agp = _ctc["agp"]; gross_basic = _ctc["gross_basic"]
         da_ctc = _ctc["da"]; hra_ctc = _ctc["hra"]; cla_ctc = _ctc["cla"]
         hod_ctc = _ctc["hod"]; special_ctc = _ctc["special"]; gross_sal_ctc = _ctc["gross"]
@@ -2280,8 +2354,8 @@ async def employee_comprehensive_report(
 
 # ==================== PAYROLL REVIEW SHEET (on-screen statement) & SHEET LOCK ====================
 
-def _ctc_components(emp: dict) -> dict:
-    """Monthly CTC block from master data (DA%-aware, fixed CLA by category)."""
+def _ctc_components(emp: dict, cla_cfg: Optional[dict] = None) -> dict:
+    """Monthly CTC block from master data (DA%-aware; CLA per institute config)."""
     if (emp.get("salary_type") or "breakdown") == "consolidated":
         cons = float(emp.get("consolidated_salary") or emp.get("gross_salary") or 0)
         return {"pay": cons, "agp": 0, "gross_basic": cons, "da": 0, "hra": 0,
@@ -2296,7 +2370,7 @@ def _ctc_components(emp: dict) -> dict:
     else:
         da = float(emp.get("da") or 0)
         hra = float(emp.get("hra") or 0)
-    cla = 400.0 if "non" in (emp.get("category") or "").lower() else 800.0
+    cla = _cla_amount(emp, cla_cfg)
     hod = float(emp.get("hod_allowance") or 0)
     special = float(emp.get("special_allowance") or emp.get("other_allowance") or 0)
     return {"pay": pay_v, "agp": agp, "gross_basic": gross_basic, "da": da, "hra": hra,
@@ -2328,13 +2402,14 @@ async def get_payroll_review_sheet(entity_id: str, month: str,
             "pf", "pt", "esic", "bus", "tds", "advance", "sq", "elec", "lm", "tot_ded", "net"]
     totals = {k: 0.0 for k in keys}
     rows = []
+    _cla_cfg = await get_cla_cfg(entity_id)
     for p in payrolls:
         emp = emp_map.get(p["employee_id"], {})
         if department and (emp.get("department") or "") != department:
             continue
         if designation and (emp.get("designation") or "") != designation:
             continue
-        ctc = _ctc_components(emp)
+        ctc = _ctc_components(emp, _cla_cfg)
         name = full_name(emp) or p["employee_id"]
         row = {
             "payroll_id": p.get("payroll_id"), "employee_id": p["employee_id"],

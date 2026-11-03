@@ -46,7 +46,7 @@ def _templated_rows(template: dict, grp_items: list, monthly_days: float) -> lis
     rows = []
     for it in grp_items:
         emp, p = it["emp"], it["p"]
-        ctc = _ctc_components(emp)
+        ctc = _ctc_components(emp, emp.get("_cla_cfg"))
         overrides = (emp.get("salary_head_values") or {}).get(template["template_id"], {})
         rows.append(T.resolve_row(template, emp, p, ctc, monthly_days, overrides,
                                   full_name(emp) or emp.get("employee_id", "")))
@@ -122,6 +122,12 @@ async def _load_rows(entity_ids: List[str], month: str, *, category: Optional[st
     emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(len(emp_ids) + 10)
     emp_map = {e["employee_id"]: e for e in emps}
 
+    # Attach each institute's CLA config so CTC/CLA respects per-institute settings.
+    from routes.payroll import cla_cfg_map
+    _cmap = await cla_cfg_map([e.get("entity_id") for e in emps])
+    for e in emps:
+        e["_cla_cfg"] = _cmap.get(e.get("entity_id"))
+
     items = []
     for p in payrolls:
         emp = emp_map.get(p["employee_id"])
@@ -148,7 +154,7 @@ async def _load_rows(entity_ids: List[str], month: str, *, category: Optional[st
 
 
 def _statement_row(emp: dict, p: dict) -> dict:
-    ctc = _ctc_components(emp)
+    ctc = _ctc_components(emp, emp.get("_cla_cfg"))
     return {
         "name": full_name(emp) or emp.get("employee_id", ""),
         "designation": emp.get("designation", ""),
@@ -330,7 +336,7 @@ async def _build_summary_data(entity_ids, month):
         key = (emp.get("entity_id"), it["group"])
         b = buckets.setdefault(key, {"employees": 0, "fixed_gross": 0.0, "actual_gross": 0.0,
                                      "total_deduction": 0.0, "net_pay": 0.0, "bank": 0.0, "cheque": 0.0})
-        ctc = _ctc_components(emp)
+        ctc = _ctc_components(emp, emp.get("_cla_cfg"))
         net = float(p.get("net_salary") or 0)
         b["employees"] += 1
         b["fixed_gross"] += ctc["gross"]

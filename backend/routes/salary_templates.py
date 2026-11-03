@@ -72,13 +72,13 @@ def _month_days(month: Optional[str]) -> float:
     return 31.0
 
 
-def _synth_payroll(emp: dict, month: Optional[str]):
+def _synth_payroll(emp: dict, month: Optional[str], cla_cfg: Optional[dict] = None):
     """A full-month (un-prorated) payroll-like record from an employee's master salary,
     so a template preview shows that staff member's REAL figures flowing through each column."""
     from routes.payroll import _ctc_components
     from helpers.salary_master import compute_master_salary
-    ms = compute_master_salary(emp, month)
-    ctc = _ctc_components(emp)
+    ms = compute_master_salary(emp, month, cla_cfg)
+    ctc = _ctc_components(emp, cla_cfg)
     md = _month_days(month)
     p = {
         "payable_days": md, "present_days": md, "month_days": md,
@@ -137,11 +137,12 @@ async def preview_template(body: PreviewIn, current_user: dict = Depends(get_cur
         emps = await db.employees.find(q, {"_id": 0}).to_list(30)
         emp_map = {e["employee_id"]: e for e in emps}
         rows = []
+        from routes.payroll import get_cla_cfg
         for eid in body.employee_ids[:25]:
             emp = emp_map.get(eid)
             if not emp:
                 continue
-            p, ctc, md2 = _synth_payroll(emp, body.month)
+            p, ctc, md2 = _synth_payroll(emp, body.month, await get_cla_cfg(emp.get("entity_id")))
             fv = field_values(emp, p, ctc, md2)
             overrides = {}
             if body.template_id:
@@ -213,7 +214,8 @@ async def employee_field_values(employee_id: str, month: Optional[str] = None,
     emp = await db.employees.find_one(q, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
-    p, ctc, md = _synth_payroll(emp, month)
+    from routes.payroll import get_cla_cfg
+    p, ctc, md = _synth_payroll(emp, month, await get_cla_cfg(emp.get("entity_id")))
     return {"employee_id": employee_id, "name": full_name(emp),
             "designation": emp.get("designation", ""),
             "appointment_type": emp.get("appointment_type", ""),

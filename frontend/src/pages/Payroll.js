@@ -33,6 +33,7 @@ import { safeJson } from '../lib/safeJson';
 import { PayrollReviewSheet } from '../components/PayrollReviewSheet';
 import { PayrollVisibility } from '../components/PayrollVisibility';
 import { MultiSelect } from '../components/MultiSelect';
+import { ClaSettingsDialog } from '../components/ClaSettingsDialog';
 import { fullName } from '../lib/fullName';
 const formatCurrency = (amount) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount || 0);
@@ -1767,13 +1768,16 @@ export default function Payroll() {
   return (
     <div className="space-y-5 animate-fade-in" data-testid="payroll-page">
       {/* Header */}
-      <div>
-        <h1 className="text-2xl md:text-3xl font-bold text-slate-900 tracking-tight">
-          {isEmployee ? 'My Salary' : 'Payroll Management'}
-        </h1>
-        <p className="text-sm text-slate-500 mt-1">
-          {isEmployee ? 'View salary slips, tax forms, and statutory deductions' : 'Process salaries, generate reports, and manage compliance'}
-        </p>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl md:text-3xl font-bold text-slate-900 tracking-tight">
+            {isEmployee ? 'My Salary' : 'Payroll Management'}
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            {isEmployee ? 'View salary slips, tax forms, and statutory deductions' : 'Process salaries, generate reports, and manage compliance'}
+          </p>
+        </div>
+        {isAdmin && <ClaSettingsDialog />}
       </div>
 
       {/* Tabs */}
