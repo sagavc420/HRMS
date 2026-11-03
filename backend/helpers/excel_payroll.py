@@ -85,29 +85,59 @@ def _public_columns(template: dict) -> list:
              "field_key": c.get("field_key")} for c in template["columns"]]
 
 
+# Field-catalog keys that are DERIVED (computed) and must not be hand-edited as inputs.
+DERIVED_KEYS = {"present_days", "monthly_days", "ctc_basic", "ctc_gross_basic",
+                "ctc_da", "ctc_hra", "ctc_gross", "basic_da", "gross_earned",
+                "total_deductions", "net"}
+
+
+def _apply_overrides(fv: dict, overrides: Optional[dict]) -> dict:
+    """Overlay HR's per-month edits onto the computed field values (numeric inputs only)."""
+    if not overrides:
+        return fv
+    for k, v in overrides.items():
+        if k in DERIVED_KEYS or k not in fv or isinstance(fv.get(k), str):
+            continue
+        if v in (None, ""):
+            continue
+        try:
+            fv[k] = float(v)
+        except (TypeError, ValueError):
+            pass
+    return fv
+
+
+def compute_template_fv(emp: dict, month: str, cla_cfg: Optional[dict],
+                        overrides: Optional[dict], md: float) -> dict:
+    """Field values for ONE template employee, built from the SAME master-based path as the
+    template preview (so a generated template sheet matches the preview), plus any HR edits."""
+    from routes.salary_templates import _synth_payroll
+    p, ctc, _md = _synth_payroll(emp, month, cla_cfg)
+    fv = field_values(emp, p, ctc, _md)
+    return _apply_overrides(fv, overrides)
+
+
 def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
-                        month: str, mode: str, cla_map: dict) -> Tuple[list, list, dict]:
+                        month: str, mode: str, cla_map: dict,
+                        overrides_by_emp: Optional[dict] = None) -> Tuple[list, list, dict]:
     """Compute (columns, rows, totals) for one template's employees.
-    mode='payroll' → values from that month's generated payroll record;
-    mode='live'    → values recalculated from current master data."""
-    from routes.payroll import _ctc_components
+    Both modes compute from the employee's master salary (same as the preview) so the
+    numbers always match. mode='payroll' also applies any per-month HR edits; mode='live'
+    recalculates fresh from master, ignoring edits."""
     cols = template["columns"]
     engine = TemplateEngine(decode_file(template["file_b64"]), template["sheet_name"],
                             template["pattern_row"], cols)
     rows = []
     md = _month_days(month)
+    ov_map = overrides_by_emp or {}
     try:
         for e in emps:
+            # only staff whose payroll for this month has been generated are shown
+            if not payroll_by_emp.get(e["employee_id"]):
+                continue
             cla_cfg = cla_map.get(e.get("entity_id"))
-            if mode == "live":
-                from routes.salary_templates import _synth_payroll
-                p, ctc, _md = _synth_payroll(e, month, cla_cfg)
-            else:
-                p = payroll_by_emp.get(e["employee_id"])
-                if not p:
-                    continue
-                ctc = _ctc_components(e, cla_cfg)
-            fv = field_values(e, p, ctc, md)
+            ov = ov_map.get(e["employee_id"]) if mode != "live" else None
+            fv = compute_template_fv(e, month, cla_cfg, ov, md)
             row = engine.compute(fv, text_values(e))
             rows.append({"employee_id": e["employee_id"], "name": full_name(e),
                          "values": row})
@@ -121,5 +151,5 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
         nums = [r["values"].get(c["col_letter"]) for r in rows]
         nums = [v for v in nums if isinstance(v, (int, float)) and not isinstance(v, bool)]
         if nums:
-            totals[c["col_letter"]] = round(sum(nums), 2)
+            totals[c["col_letter"]] = int(round(sum(nums)))
     return _public_columns(template), rows, totals

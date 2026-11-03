@@ -27,7 +27,9 @@ from helpers.excel_salary import (
     parse_workbook, mappable_fields, text_values, TemplateEngine,
     encode_file, decode_file, NUM_KEYS, TEXT_KEYS,
 )
-from helpers.excel_payroll import assign_excel_templates, build_template_rows
+from helpers.excel_payroll import (
+    assign_excel_templates, build_template_rows, compute_template_fv, DERIVED_KEYS,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -83,6 +85,22 @@ class PreviewIn(BaseModel):
 
 class GenerateIn(BaseModel):
     month: str
+
+
+class TemplateEditIn(BaseModel):
+    overrides: dict = {}
+    dry_run: bool = False
+    persist_to_master: bool = False
+
+
+# template field_key → employee-master field (only inputs that should persist across months)
+MASTER_FIELD_MAP = {
+    "basic": "basic_salary", "agp": "agp", "da": "da", "hra": "hra",
+    "hod_allowance": "hod_allowance", "special_allowance": "special_allowance",
+    "pf": "provident_fund", "professional_tax": "profession_tax", "esic": "esic",
+    "bus_charges": "bus", "tds": "tds", "staff_quarters": "accommodation",
+    "local_mart": "localmart",
+}
 
 
 def _clean_columns(cols: List[ColumnIn]) -> list:
@@ -237,6 +255,11 @@ async def payroll_view(month: str, mode: str = "payroll",
     from routes.payroll import cla_cfg_map
     cla_map = await cla_cfg_map([e.get("entity_id") for e in emps])
 
+    ov_docs = await db.salary_excel_template_overrides.find({"month": month}, {"_id": 0}).to_list(20000)
+    ov_index = {}
+    for d in ov_docs:
+        ov_index.setdefault(d["template_id"], {})[d["employee_id"]] = d.get("overrides") or {}
+
     groups = {}
     untemplated = 0
     for e in emps:
@@ -251,12 +274,123 @@ async def payroll_view(month: str, mode: str = "payroll",
         t = g["tmpl"]
         g["emps"].sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
                                       (e.get("first_name") or "").lower()))
-        cols, rows, totals = build_template_rows(t, g["emps"], pay_by_emp, month, mode, cla_map)
+        cols, rows, totals = build_template_rows(t, g["emps"], pay_by_emp, month, mode, cla_map,
+                                                 ov_index.get(t["template_id"]))
         out.append({"template_id": t["template_id"], "name": t.get("name"),
                     "priority": t.get("priority", 0), "columns": cols,
                     "rows": rows, "totals": totals, "count": len(rows)})
     return {"month": month, "mode": mode, "templates": out,
             "untemplated_count": untemplated, "total_payroll": len(payrolls)}
+
+
+# ---------- template-aware payroll edit (from the Payroll module) ----------
+async def _resolve_payroll_template(payroll_id: str, current_user: dict):
+    """(payroll record, employee, assigned locked template) or (p, emp, None) if not covered."""
+    p = await db.payroll.find_one({"payroll_id": payroll_id}, {"_id": 0})
+    if not p:
+        p = await db.salary_slips.find_one({"payroll_id": payroll_id}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll record not found")
+    emp = await db.employees.find_one({"employee_id": p.get("employee_id")}, {"_id": 0})
+    if not emp:
+        return p, None, None
+    assign, _ = await assign_excel_templates([emp])
+    return p, emp, assign.get(emp["employee_id"])
+
+
+def _edit_columns(tmpl: dict, fv: dict, row: dict) -> list:
+    cols = []
+    for c in tmpl["columns"]:
+        fk = c.get("field_key")
+        editable = c["kind"] == "field" and fk in NUM_KEYS and fk not in DERIVED_KEYS
+        cols.append({"col_letter": c["col_letter"], "header": c["header"], "kind": c["kind"],
+                     "field_key": fk, "editable": editable,
+                     "value": row.get(c["col_letter"]),
+                     "input": (fv.get(fk) if editable else None)})
+    return cols
+
+
+@router.get("/salary-excel-templates/payroll-edit/{payroll_id}")
+async def payroll_template_edit_get(payroll_id: str, current_user: dict = Depends(get_current_user)):
+    """Does this payroll record belong to a template? If so, return the template's columns
+    and the current (master + saved edits) values so the Payroll module can edit template-wise."""
+    _require_manage(current_user)
+    p, emp, tmpl = await _resolve_payroll_template(payroll_id, current_user)
+    if not emp or not tmpl:
+        return {"covered": False}
+    from routes.payroll import get_cla_cfg
+    month = p.get("month")
+    cla_cfg = await get_cla_cfg(emp.get("entity_id"))
+    ovdoc = await db.salary_excel_template_overrides.find_one(
+        {"template_id": tmpl["template_id"], "employee_id": emp["employee_id"], "month": month}, {"_id": 0})
+    overrides = (ovdoc or {}).get("overrides") or {}
+    md = _month_days(month)
+    fv = compute_template_fv(emp, month, cla_cfg, overrides, md)
+    engine = _engine_for(tmpl)
+    try:
+        row = engine.compute(fv, text_values(emp))
+    finally:
+        engine.close()
+    return {"covered": True,
+            "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
+            "month": month,
+            "employee": {"employee_id": emp["employee_id"], "name": full_name(emp),
+                         "designation": emp.get("designation", "")},
+            "columns": _edit_columns(tmpl, fv, row), "overrides": overrides}
+
+
+@router.post("/salary-excel-templates/payroll-edit/{payroll_id}")
+async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
+                                     current_user: dict = Depends(get_current_user)):
+    """Recalculate (dry_run) or save per-month template edits for one templated employee.
+    Formula columns recompute automatically from the edited inputs."""
+    _require_manage(current_user)
+    p, emp, tmpl = await _resolve_payroll_template(payroll_id, current_user)
+    if not emp or not tmpl:
+        raise HTTPException(status_code=400, detail="This staff member is not covered by a salary template.")
+    from routes.payroll import get_cla_cfg
+    month = p.get("month")
+    cla_cfg = await get_cla_cfg(emp.get("entity_id"))
+    clean = {}
+    for k, v in (body.overrides or {}).items():
+        if k in NUM_KEYS and k not in DERIVED_KEYS and v not in (None, ""):
+            try:
+                clean[k] = float(v)
+            except (TypeError, ValueError):
+                pass
+    md = _month_days(month)
+    fv = compute_template_fv(emp, month, cla_cfg, clean, md)
+    engine = _engine_for(tmpl)
+    try:
+        row = engine.compute(fv, text_values(emp))
+    finally:
+        engine.close()
+
+    persisted = []
+    if not body.dry_run:
+        now = datetime.now(timezone.utc).isoformat()
+        await db.salary_excel_template_overrides.update_one(
+            {"template_id": tmpl["template_id"], "employee_id": emp["employee_id"], "month": month},
+            {"$set": {"overrides": clean, "updated_at": now, "updated_by": current_user.get("user_id")},
+             "$setOnInsert": {"template_id": tmpl["template_id"],
+                              "employee_id": emp["employee_id"], "month": month}},
+            upsert=True)
+        if body.persist_to_master:
+            emp_update = {}
+            for k, v in clean.items():
+                mk = MASTER_FIELD_MAP.get(k)
+                if mk:
+                    emp_update[mk] = v
+                    persisted.append(k)
+            if emp_update:
+                await db.employees.update_one({"employee_id": emp["employee_id"]}, {"$set": emp_update})
+        await log_audit(current_user, "update", "salary_excel_template", tmpl["template_id"],
+                        f"Edited {month} template values for {full_name(emp)}")
+
+    return {"covered": True,
+            "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
+            "month": month, "columns": _edit_columns(tmpl, fv, row),
+            "overrides": clean, "persisted": persisted, "dry_run": body.dry_run}
 
 
 # ---------- list / detail ----------
@@ -481,12 +615,14 @@ async def generate_workbook(template_id: str, body: GenerateIn,
     ws.append(headers)
     md = _month_days(month)
     try:
-        from routes.payroll import _ctc_components, cla_cfg_map
+        from routes.payroll import cla_cfg_map
         _cla_map = await cla_cfg_map([e.get("entity_id") for e in chosen])
+        ov_docs = await db.salary_excel_template_overrides.find(
+            {"template_id": template_id, "month": month}, {"_id": 0}).to_list(20000)
+        ov_by_emp = {d["employee_id"]: (d.get("overrides") or {}) for d in ov_docs}
         for e in chosen:
-            p = pay_by_emp[e["employee_id"]]
-            ctc = _ctc_components(e, _cla_map.get(e.get("entity_id")))
-            fv = field_values(e, p, ctc, md)
+            fv = compute_template_fv(e, month, _cla_map.get(e.get("entity_id")),
+                                     ov_by_emp.get(e["employee_id"]), md)
             row = engine.compute(fv, text_values(e))
             ws.append([row.get(c["col_letter"]) for c in doc["columns"]])
     finally:

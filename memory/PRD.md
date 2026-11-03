@@ -538,3 +538,36 @@ User: (1) "why both? remove salary template option completely" — drop the old 
 - Verified: HRA unit test (3000 entered → 3000; blank → 2500); review-sheet works with no builder grouping;
   testing_agent iteration_109 frontend **100%** (single menu, /salary-templates redirects, HRA enabled & reflects,
   CLA gone from add/edit/detail/preview). Post-test: made preview CLA-config-aware (was hardcoded 800/400).
+
+## Iteration 115 (Jun 2026) — Template-wise payroll: match preview, whole-rupee rounding, assigned-template edit
+User: "salary template only to create/preview/lock; payroll generated at Payroll module (one generate),
+then view/download template-wise. Gurumauli preview correct EXCEPT round-up fractional; generated payroll
+values mismatch; Edit Payroll Attribute opens DEFAULT template not the ASSIGNED one — open assigned template,
+make it simple & clear just template-wise."
+User choices (ask_human): (1) round to NEAREST whole rupee; (2) [skipped→default] template-covered staff numbers
+come FROM THE TEMPLATE'S OWN FORMULAS (so generated == preview); (3) Edit opens the ASSIGNED template's columns.
+
+ROOT CAUSE of mismatch: template preview used _synth_payroll (master-based), but payroll-view mode='payroll' and
+the Excel download fed the STORED payroll record (diverged base: basic=pay+agp vs pay, proration, PF/PT slabs) →
+different numbers; plus cells were shown to 2 decimals.
+
+FIX (all template-wise, payroll generation itself UNTOUCHED):
+1. helpers/excel_salary.py `_round` → whole rupee round-half-up (2500.40→2500, 2500.60→2501). One central change;
+   fixes preview AND generated/download rounding identically.
+2. helpers/excel_payroll.py: new `compute_template_fv(emp,month,cla_cfg,overrides,md)` = SAME master path as preview
+   (_synth_payroll + field_values) + optional per-month HR edits; `_apply_overrides` (numeric inputs only, skips
+   DERIVED_KEYS). `build_template_rows` now uses it for BOTH modes (payroll applies edits; live recalcs fresh).
+3. routes/salary_excel_templates.py: payroll-view + download load per-month edits from new collection
+   `salary_excel_template_overrides` and apply them. NEW endpoints (Payroll module uses these):
+   - GET  /api/salary-excel-templates/payroll-edit/{payroll_id} → {covered, template, columns[], ...}; non-covered → {covered:false}
+   - POST /api/salary-excel-templates/payroll-edit/{payroll_id} {overrides,dry_run,persist_to_master} → recompute (dry_run)
+     or save per-month edit (+ optional write-back to employee master via MASTER_FIELD_MAP). Field columns editable; formula/constant read-only.
+4. frontend Payroll.js: Edit button → `openEditPayroll(pay)` calls payroll-edit GET; if covered opens new
+   template-wise dialog (edit field inputs, Recalculate=dry_run, Save; "also save to master" checkbox); else the
+   default edit dialog unchanged. data-testids: template-edit-dialog, tmpl-edit-input-{field_key}, tmpl-edit-value-{col},
+   tmpl-recalc-btn, tmpl-save-btn, tmpl-persist-master.
+
+VERIFIED: backend fixture e2e (seeded locked xlsx template + covered emp + payroll) — preview == generated,
+all cells whole-rupee, edit GET covered with editable basic/da/hra, dry_run recomputes w/o persisting, save
+persists for 'payroll' mode while 'live' recalcs fresh, Excel download OK. Frontend: payroll page loads, no
+console errors; template-covered dialog path proven at backend level (env has no templates to click through).

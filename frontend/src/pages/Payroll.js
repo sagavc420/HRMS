@@ -61,6 +61,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [showRejectDialog, setShowRejectDialog] = useState(null);
   const [editingPayroll, setEditingPayroll] = useState(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [templateEdit, setTemplateEdit] = useState(null);
+  const [templateEditInputs, setTemplateEditInputs] = useState({});
+  const [templatePersist, setTemplatePersist] = useState(false);
+  const [savingTemplateEdit, setSavingTemplateEdit] = useState(false);
   const [bulkCategory, setBulkCategory] = useState('all');
   const [bulkChecked, setBulkChecked] = useState({});
   const [stmtOpen, setStmtOpen] = useState(false);
@@ -182,6 +186,53 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   }, [selectedEntity, monthFilter]);
 
   useEffect(() => { fetchPayroll(); }, [fetchPayroll]);
+
+  // Open the right edit dialog: template-covered staff edit template-wise, others use the default form.
+  const openEditPayroll = async (pay) => {
+    let covered = false;
+    try {
+      const res = await fetch(`${API_URL}/api/salary-excel-templates/payroll-edit/${pay.payroll_id}`, { headers: getHeaders(), credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.covered) {
+          const inputs = {};
+          (data.columns || []).forEach(c => { if (c.editable) inputs[c.field_key] = c.input ?? 0; });
+          setTemplateEditInputs(inputs);
+          setTemplatePersist(false);
+          setTemplateEdit({ pay, ...data });
+          covered = true;
+        }
+      }
+    } catch { /* fall back to default form */ }
+    if (!covered) setEditingPayroll({ ...pay });
+  };
+
+  const submitTemplateEdit = async (save) => {
+    if (!templateEdit) return;
+    setSavingTemplateEdit(true);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-excel-templates/payroll-edit/${templateEdit.pay.payroll_id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getHeaders() },
+        body: JSON.stringify({ overrides: templateEditInputs, dry_run: !save, persist_to_master: save && templatePersist }),
+        credentials: 'include'
+      });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.detail || 'Failed');
+      if (save) {
+        toast.success(data.persisted?.length ? `Saved + ${data.persisted.length} field(s) to Employee Master` : 'Template values saved for this month');
+        setTemplateEdit(null);
+        fetchPayroll();
+      } else {
+        const inputs = {};
+        (data.columns || []).forEach(c => { if (c.editable) inputs[c.field_key] = c.input ?? 0; });
+        setTemplateEditInputs(inputs);
+        setTemplateEdit(prev => ({ ...prev, columns: data.columns }));
+        toast.success('Recalculated with your figures');
+      }
+    } catch (err) { toast.error(err.message); }
+    finally { setSavingTemplateEdit(false); }
+  };
 
   // Keep sheetLocked accurate in the Records view too (not only the Sheet view, where
   // PayrollReviewSheet emits it). Prevents the Delete-All button showing on a locked month.
@@ -644,7 +695,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                           )}
                           {canEditPayroll && (
                             <Button size="sm" variant="ghost" className="text-indigo-600 hover:bg-indigo-50" title="Edit payroll attributes"
-                              onClick={() => setEditingPayroll({ ...pay })}
+                              onClick={() => openEditPayroll(pay)}
                               data-testid={`edit-payroll-${pay.payroll_id}`}
                             ><Calculator className="w-3.5 h-3.5" /></Button>
                           )}
@@ -945,6 +996,81 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Template-wise Edit Dialog (for staff covered by an Excel salary template) */}
+      <Dialog open={!!templateEdit} onOpenChange={(o) => !o && setTemplateEdit(null)}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto" data-testid="template-edit-dialog">
+          <DialogHeader>
+            <DialogTitle>Edit Salary — {templateEdit?.employee?.name}</DialogTitle>
+            <p className="text-xs text-slate-500">
+              {templateEdit && formatMonth(templateEdit.month)} · Template: <strong>{templateEdit?.template?.name}</strong>. Edit the input figures below; formula columns recalculate automatically.
+            </p>
+          </DialogHeader>
+          {templateEdit && (
+            <div className="space-y-4 mt-2">
+              <div className="overflow-x-auto border rounded-md">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Column</TableHead>
+                      <TableHead className="text-right">Value</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {templateEdit.columns.map((c) => (
+                      <TableRow key={c.col_letter} data-testid={`tmpl-edit-row-${c.col_letter}`}>
+                        <TableCell className="py-2">
+                          <span className="font-medium text-sm">{c.header}</span>
+                          {c.kind !== 'field' && (
+                            <Badge variant="outline" className="ml-2 text-[10px] uppercase">{c.kind === 'formula' ? 'auto' : 'fixed'}</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right py-2">
+                          {c.editable ? (
+                            <Input type="number" step="any" className="w-32 ml-auto text-right h-8"
+                              value={templateEditInputs[c.field_key] ?? 0}
+                              onChange={(e) => setTemplateEditInputs({ ...templateEditInputs, [c.field_key]: e.target.value })}
+                              data-testid={`tmpl-edit-input-${c.field_key}`} />
+                          ) : (
+                            <span className="font-mono text-sm text-slate-700" data-testid={`tmpl-edit-value-${c.col_letter}`}>
+                              {typeof c.value === 'number' ? formatCurrency(c.value) : (c.value ?? '—')}
+                            </span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <div className="bg-blue-50 dark:bg-blue-950/30 rounded px-3 py-2.5">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input type="checkbox" className="mt-1" checked={templatePersist}
+                    onChange={(e) => setTemplatePersist(e.target.checked)}
+                    data-testid="tmpl-persist-master" />
+                  <div className="flex-1">
+                    <p className="text-sm font-medium text-blue-900 dark:text-blue-100">Also save these figures to Employee Master</p>
+                    <p className="text-[11px] text-blue-800/80 dark:text-blue-200/80 mt-0.5">Updates the employee&apos;s master values so this template picks them up automatically next month.</p>
+                  </div>
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="outline" onClick={() => setTemplateEdit(null)}>Cancel</Button>
+                <Button type="button" variant="outline" onClick={() => submitTemplateEdit(false)} disabled={savingTemplateEdit} data-testid="tmpl-recalc-btn">
+                  {savingTemplateEdit ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : null}
+                  Recalculate
+                </Button>
+                <Button type="button" className="btn-primary" onClick={() => submitTemplateEdit(true)} disabled={savingTemplateEdit} data-testid="tmpl-save-btn">
+                  {savingTemplateEdit ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <CheckCircle className="w-4 h-4 mr-1.5" />}
+                  Save
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
 
       {/* Bulk Apply-to-Master Dialog */}
       <Dialog open={applyOpen} onOpenChange={setApplyOpen}>

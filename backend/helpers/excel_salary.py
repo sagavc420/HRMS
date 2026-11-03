@@ -15,6 +15,7 @@ re-evaluate every cell of that row. No current payroll logic is touched.
 import io
 import os
 import re
+import math
 import base64
 import tempfile
 import datetime as _dt
@@ -169,10 +170,11 @@ def text_values(emp: dict) -> Dict[str, str]:
 
 
 def _round(v):
+    """Template amounts are shown in whole rupees (round half up): 2500.40 → 2500, 2500.60 → 2501."""
     if isinstance(v, bool):
         return v
     if isinstance(v, (int, float)):
-        return round(float(v), 2)
+        return int(math.floor(float(v) + 0.5))
     return v
 
 
