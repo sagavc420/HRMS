@@ -17,6 +17,7 @@ from routes.leaves import router as leaves_router
 from routes.payroll import router as payroll_router
 from routes.salary_reports import router as salary_reports_router
 from routes.salary_templates import router as salary_templates_router
+from routes.salary_excel_templates import router as salary_excel_templates_router
 from routes.performance import router as performance_router
 from routes.recruitment import router as recruitment_router
 from routes.dashboard import router as dashboard_router
@@ -65,6 +66,7 @@ api_router.include_router(leaves_router)
 api_router.include_router(payroll_router)
 api_router.include_router(salary_reports_router)
 api_router.include_router(salary_templates_router)
+api_router.include_router(salary_excel_templates_router)
 api_router.include_router(performance_router)
 api_router.include_router(faculty_appraisal_router)
 api_router.include_router(recruitment_router)

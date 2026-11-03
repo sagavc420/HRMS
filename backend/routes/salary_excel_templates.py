@@ -1,0 +1,458 @@
+"""Excel-uploaded salary structure templates (NEW module — does not touch current
+payroll). HR uploads an .xlsx table (header + one sample employee row). Columns are
+auto-mapped to employee fields / formulas / constants. HR sets who it applies to
+(appointment type / category / department + institute), previews with a real
+employee, then locks. After payroll is generated for a month, HR downloads a
+combined workbook (one row per employee) built from the template.
+"""
+import io
+import uuid
+import logging
+import calendar
+from datetime import datetime, timezone
+from typing import List, Optional, Any
+
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from openpyxl import Workbook
+
+from database import db
+from auth import get_current_user
+from helpers.audit import log_audit
+from helpers.names import full_name
+from helpers.entity_tree import get_descendant_entity_ids
+from helpers.salary_templates import field_values
+from helpers.excel_salary import (
+    parse_workbook, mappable_fields, text_values, TemplateEngine,
+    encode_file, decode_file, NUM_KEYS, TEXT_KEYS,
+)
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+MANAGE_ROLES = ("super_admin", "admin", "hr", "institute_admin", "branch_admin", "finance", "finance_head")
+
+
+def _require_manage(current_user: dict):
+    if (current_user.get("role") or "").lower() not in MANAGE_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR / Admin / Finance can manage salary templates")
+
+
+def _month_days(month: Optional[str]) -> float:
+    try:
+        if month and len(month) >= 7:
+            return float(calendar.monthrange(int(month[:4]), int(month[5:7]))[1])
+    except (ValueError, TypeError):
+        pass
+    return 31.0
+
+
+# ---------- models ----------
+class AppliesTo(BaseModel):
+    appointment_types: List[str] = []
+    categories: List[str] = []
+    departments: List[str] = []
+
+
+class ColumnIn(BaseModel):
+    index: int
+    col_letter: str
+    header: str
+    kind: str                       # field | formula | constant
+    field_key: Optional[str] = None
+    formula: Optional[str] = None
+    constant: Optional[Any] = None
+    sample: Optional[Any] = None
+
+
+class TemplateUpdate(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    entity_ids: List[str] = []
+    applies_to: AppliesTo = AppliesTo()
+    priority: int = 0
+    columns: List[ColumnIn]
+
+
+class PreviewIn(BaseModel):
+    employee_id: str
+    month: Optional[str] = None
+
+
+class GenerateIn(BaseModel):
+    month: str
+
+
+def _clean_columns(cols: List[ColumnIn]) -> list:
+    out = []
+    for c in cols:
+        d = c.dict()
+        if d["kind"] not in ("field", "formula", "constant"):
+            d["kind"] = "constant"
+        if d["kind"] == "field":
+            fk = d.get("field_key")
+            if fk not in NUM_KEYS and fk not in TEXT_KEYS:
+                raise HTTPException(status_code=400,
+                                    detail=f"Unknown field '{fk}' mapped to column '{d['header']}'")
+        out.append(d)
+    return out
+
+
+def _public(doc: dict) -> dict:
+    doc = dict(doc)
+    doc.pop("_id", None)
+    doc.pop("file_b64", None)            # never ship the raw file in list/detail JSON
+    return doc
+
+
+async def _scope_entity_set(current_user: dict) -> Optional[set]:
+    """Entity ids the user may see; None = all (super_admin)."""
+    role = (current_user.get("role") or "").lower()
+    if role == "super_admin" or not current_user.get("entity_id"):
+        return None
+    return set(await get_descendant_entity_ids(current_user["entity_id"]))
+
+
+async def _template_entity_set(tmpl: dict) -> Optional[set]:
+    ents = [e for e in (tmpl.get("entity_ids") or []) if e]
+    if not ents:
+        return None
+    s = set()
+    for e in ents:
+        s |= set(await get_descendant_entity_ids(e))
+    return s
+
+
+def _emp_matches(emp: dict, applies: dict, ent_set: Optional[set]) -> bool:
+    if ent_set is not None and emp.get("entity_id") not in ent_set:
+        return False
+    a = applies or {}
+    def _in(val, lst):
+        lst = [str(x).strip().lower() for x in (lst or []) if str(x).strip()]
+        return (not lst) or (str(val or "").strip().lower() in lst)
+    return (_in(emp.get("appointment_type"), a.get("appointment_types"))
+            and _in(emp.get("category"), a.get("categories"))
+            and _in(emp.get("department"), a.get("departments")))
+
+
+# ---------- meta ----------
+@router.get("/salary-excel-templates/meta")
+async def meta(current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    role = (current_user.get("role") or "").lower()
+    eq = {}
+    emp_q = {}
+    if role != "super_admin" and current_user.get("entity_id"):
+        chain = await get_descendant_entity_ids(current_user["entity_id"])
+        eq["entity_id"] = {"$in": chain}
+        emp_q["entity_id"] = {"$in": chain}
+    ents = await db.entities.find(eq, {"_id": 0, "entity_id": 1, "name": 1}).sort("name", 1).to_list(2000)
+
+    def _clean(vals):
+        seen = {}
+        for v in vals:
+            if v and str(v).strip():
+                seen.setdefault(str(v).strip().lower(), str(v).strip())
+        return sorted(seen.values(), key=lambda s: s.lower())
+
+    appts = _clean(await db.employees.distinct("appointment_type", emp_q))
+    cats = _clean(await db.employees.distinct("category", emp_q))
+    deps = _clean(await db.employees.distinct("department", emp_q))
+    months = sorted([m for m in await db.payroll.distinct("month", emp_q) if m], reverse=True)
+    return {
+        "fields": mappable_fields(),
+        "appointment_types": appts, "categories": cats, "departments": deps,
+        "entities": [{"entity_id": e["entity_id"], "name": e.get("name") or e["entity_id"]} for e in ents],
+        "payroll_months": months,
+    }
+
+
+# ---------- upload ----------
+@router.post("/salary-excel-templates/upload")
+async def upload_template(file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    name = (file.filename or "").lower()
+    if not name.endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Please upload an .xlsx file")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty")
+    if len(raw) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 8 MB)")
+    try:
+        parsed = parse_workbook(raw)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not read the sheet: {e}")
+
+    base = (file.filename or "Salary Template").rsplit(".", 1)[0]
+    doc = {
+        "template_id": f"xltmpl_{uuid.uuid4().hex[:8]}",
+        "name": base[:120],
+        "description": "",
+        "entity_ids": [],
+        "applies_to": {"appointment_types": [], "categories": [], "departments": []},
+        "priority": 0,
+        "sheet_name": parsed["sheet_name"],
+        "header_row": parsed["header_row"],
+        "pattern_row": parsed["pattern_row"],
+        "columns": parsed["columns"],
+        "file_b64": encode_file(raw),
+        "file_name": file.filename,
+        "locked": False,
+        "created_by": current_user.get("name"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.salary_excel_templates.insert_one(doc)
+    await log_audit(current_user, "create", "salary_excel_template", doc["template_id"],
+                    f"Uploaded Excel salary template '{doc['name']}' ({len(doc['columns'])} columns)")
+    detected = sum(1 for c in parsed["columns"] if c["kind"] == "field")
+    formulas = sum(1 for c in parsed["columns"] if c["kind"] == "formula")
+    return {"template": _public(doc),
+            "notes": {"columns": len(parsed["columns"]), "fields_detected": detected,
+                      "formulas_detected": formulas}}
+
+
+# ---------- list / detail ----------
+@router.get("/salary-excel-templates")
+async def list_templates(current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    rows = await db.salary_excel_templates.find({}, {"file_b64": 0}).sort("name", 1).to_list(500)
+    return [_public(r) for r in rows]
+
+
+@router.get("/salary-excel-templates/{template_id}")
+async def get_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    doc = await db.salary_excel_templates.find_one({"template_id": template_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Template not found")
+    return _public(doc)
+
+
+# ---------- update ----------
+@router.put("/salary-excel-templates/{template_id}")
+async def update_template(template_id: str, body: TemplateUpdate,
+                          current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    existing = await db.salary_excel_templates.find_one({"template_id": template_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Template not found")
+    if existing.get("locked"):
+        raise HTTPException(status_code=400, detail="Template is locked. Unlock it to edit.")
+    update = {
+        "name": body.name.strip(),
+        "description": (body.description or "").strip(),
+        "entity_ids": [e for e in (body.entity_ids or []) if e and e.strip()],
+        "applies_to": {
+            "appointment_types": [a.strip() for a in body.applies_to.appointment_types if a and a.strip()],
+            "categories": [a.strip() for a in body.applies_to.categories if a and a.strip()],
+            "departments": [a.strip() for a in body.applies_to.departments if a and a.strip()],
+        },
+        "priority": int(body.priority or 0),
+        "columns": _clean_columns(body.columns),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.salary_excel_templates.update_one({"template_id": template_id}, {"$set": update})
+    await log_audit(current_user, "update", "salary_excel_template", template_id,
+                    f"Updated Excel salary template '{update['name']}'")
+    doc = await db.salary_excel_templates.find_one({"template_id": template_id})
+    return _public(doc)
+
+
+@router.delete("/salary-excel-templates/{template_id}")
+async def delete_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    res = await db.salary_excel_templates.delete_one({"template_id": template_id})
+    if not res.deleted_count:
+        raise HTTPException(status_code=404, detail="Template not found")
+    await log_audit(current_user, "delete", "salary_excel_template", template_id,
+                    "Deleted Excel salary template")
+    return {"message": "Template deleted"}
+
+
+# ---------- compute helpers ----------
+async def _employee_fv_preview(emp: dict, month: Optional[str]):
+    from routes.salary_templates import _synth_payroll
+    p, ctc, md = _synth_payroll(emp, month)
+    return field_values(emp, p, ctc, md)
+
+
+def _engine_for(doc: dict) -> TemplateEngine:
+    raw = decode_file(doc["file_b64"])
+    return TemplateEngine(raw, doc["sheet_name"], doc["pattern_row"], doc["columns"])
+
+
+def _row_payload(doc: dict, engine_row: dict):
+    cols = [{"col_letter": c["col_letter"], "header": c["header"], "kind": c["kind"],
+             "field_key": c.get("field_key")} for c in doc["columns"]]
+    return {"columns": cols, "values": {c["col_letter"]: engine_row.get(c["col_letter"]) for c in doc["columns"]}}
+
+
+# ---------- preview (one real employee) ----------
+@router.post("/salary-excel-templates/{template_id}/preview")
+async def preview_template(template_id: str, body: PreviewIn,
+                           current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    doc = await db.salary_excel_templates.find_one({"template_id": template_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Template not found")
+    role = (current_user.get("role") or "").lower()
+    q = {"employee_id": body.employee_id}
+    if role != "super_admin" and current_user.get("entity_id"):
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(current_user["entity_id"])}
+    emp = await db.employees.find_one(q, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
+    fv = await _employee_fv_preview(emp, body.month)
+    engine = _engine_for(doc)
+    try:
+        row = engine.compute(fv, text_values(emp))
+    finally:
+        engine.close()
+    out = _row_payload(doc, row)
+    out["employee"] = {"employee_id": emp["employee_id"], "name": full_name(emp),
+                       "designation": emp.get("designation", ""),
+                       "appointment_type": emp.get("appointment_type", ""),
+                       "category": emp.get("category", ""), "department": emp.get("department", "")}
+    return out
+
+
+# ---------- overlap / lock ----------
+async def _overlap_warnings(target: dict) -> List[dict]:
+    """Employees matched by BOTH this template and another locked template."""
+    others = await db.salary_excel_templates.find(
+        {"locked": True, "template_id": {"$ne": target["template_id"]}}).to_list(500)
+    if not others:
+        return []
+    t_set = await _template_entity_set(target)
+    t_applies = target.get("applies_to") or {}
+    # gather candidate employees in union of scopes
+    ent_filter = {}
+    if t_set is not None:
+        ent_filter = {"entity_id": {"$in": list(t_set)}}
+    emps = await db.employees.find({"is_active": True, **ent_filter},
+                                   {"_id": 0, "employee_id": 1, "first_name": 1, "middle_name": 1,
+                                    "last_name": 1, "entity_id": 1, "appointment_type": 1,
+                                    "category": 1, "department": 1}).to_list(10000)
+    other_sets = []
+    for o in others:
+        other_sets.append((o, await _template_entity_set(o), o.get("applies_to") or {}))
+    warnings = []
+    for e in emps:
+        if not _emp_matches(e, t_applies, t_set):
+            continue
+        clash = [o for (o, oset, oap) in other_sets if _emp_matches(e, oap, oset)]
+        if clash:
+            warnings.append({"employee": full_name(e),
+                             "also_in": [c["name"] for c in clash]})
+    return warnings[:50]
+
+
+@router.post("/salary-excel-templates/{template_id}/lock")
+async def lock_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    doc = await db.salary_excel_templates.find_one({"template_id": template_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Template not found")
+    warnings = await _overlap_warnings(doc)
+    await db.salary_excel_templates.update_one(
+        {"template_id": template_id},
+        {"$set": {"locked": True, "updated_at": datetime.now(timezone.utc).isoformat()}})
+    await log_audit(current_user, "lock", "salary_excel_template", template_id,
+                    f"Locked Excel salary template '{doc['name']}'")
+    return {"locked": True, "warnings": warnings,
+            "message": ("Locked. Note: some staff also match another template — the higher Priority "
+                        "number wins when downloading." if warnings else "Template locked and finalised.")}
+
+
+@router.post("/salary-excel-templates/{template_id}/unlock")
+async def unlock_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    res = await db.salary_excel_templates.update_one(
+        {"template_id": template_id},
+        {"$set": {"locked": False, "updated_at": datetime.now(timezone.utc).isoformat()}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Template not found")
+    return {"locked": False, "message": "Template unlocked — you can edit it again."}
+
+
+# ---------- generate combined workbook ----------
+@router.post("/salary-excel-templates/{template_id}/generate")
+async def generate_workbook(template_id: str, body: GenerateIn,
+                            current_user: dict = Depends(get_current_user)):
+    _require_manage(current_user)
+    doc = await db.salary_excel_templates.find_one({"template_id": template_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Template not found")
+    month = body.month
+    scope = await _scope_entity_set(current_user)
+
+    pay_q = {"month": month}
+    if scope is not None:
+        pay_q["entity_id"] = {"$in": list(scope)}
+    payrolls = await db.payroll.find(pay_q, {"_id": 0}).to_list(10000)
+    if not payrolls:
+        raise HTTPException(status_code=400,
+                            detail=f"No payroll found for {month}. Generate payroll for {month} first.")
+    pay_by_emp = {p["employee_id"]: p for p in payrolls}
+
+    emp_ids = list(pay_by_emp.keys())
+    emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(10000)
+
+    t_set = await _template_entity_set(doc)
+    t_applies = doc.get("applies_to") or {}
+    # other locked templates (for highest-priority-wins de-dup)
+    others = await db.salary_excel_templates.find(
+        {"locked": True, "template_id": {"$ne": template_id}}).to_list(500)
+    other_meta = [(o, await _template_entity_set(o), o.get("applies_to") or {},
+                   int(o.get("priority") or 0)) for o in others]
+    my_priority = int(doc.get("priority") or 0)
+
+    chosen = []
+    for e in emps:
+        if not _emp_matches(e, t_applies, t_set):
+            continue
+        # skip if another locked template with strictly higher priority also matches
+        higher = any(_emp_matches(e, oap, oset) and oprio > my_priority
+                     for (_o, oset, oap, oprio) in other_meta)
+        if higher:
+            continue
+        chosen.append(e)
+    if not chosen:
+        raise HTTPException(status_code=400,
+                            detail="No employees match this template for the selected month.")
+
+    chosen.sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
+                               (e.get("first_name") or "").lower()))
+
+    engine = _engine_for(doc)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = (doc.get("sheet_name") or "Salary")[:31]
+    headers = [c["header"] for c in doc["columns"]]
+    ws.append(headers)
+    md = _month_days(month)
+    try:
+        from routes.payroll import _ctc_components
+        for e in chosen:
+            p = pay_by_emp[e["employee_id"]]
+            ctc = _ctc_components(e)
+            fv = field_values(e, p, ctc, md)
+            row = engine.compute(fv, text_values(e))
+            ws.append([row.get(c["col_letter"]) for c in doc["columns"]])
+    finally:
+        engine.close()
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    await log_audit(current_user, "export", "salary_excel_template", template_id,
+                    f"Generated '{doc['name']}' salary file for {month} ({len(chosen)} staff)")
+    safe = (doc.get("name") or "salary").replace(" ", "_").replace("/", "-")
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{safe}_{month}.xlsx"'},
+    )

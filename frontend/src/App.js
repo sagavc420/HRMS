@@ -33,6 +33,7 @@ import LearningDevelopment from './pages/LearningDevelopment';
 import AuditTrail from './pages/AuditTrail';
 import SalaryRevision from './pages/SalaryRevision';
 import SalaryTemplates from './pages/SalaryTemplates';
+import ExcelSalaryTemplates from './pages/ExcelSalaryTemplates';
 import AdminPanel from './pages/AdminPanel';
 import Branches from './pages/Branches';
 import UserManual from './pages/UserManual';
@@ -95,6 +96,7 @@ function AppRouter() {
           <Route path="/audit-trail" element={<RoleGuard roles={['super_admin','admin','hr']}><AuditTrail /></RoleGuard>} />
           <Route path="/salary-revisions" element={<RoleGuard roles={['super_admin','admin','hr','finance','principal']}><SalaryRevision /></RoleGuard>} />
           <Route path="/salary-templates" element={<RoleGuard roles={['super_admin','admin','hr','finance','finance_head','branch_admin','institute_admin']}><SalaryTemplates /></RoleGuard>} />
+          <Route path="/excel-salary-templates" element={<RoleGuard roles={['super_admin','admin','hr','finance','finance_head','branch_admin','institute_admin']}><ExcelSalaryTemplates /></RoleGuard>} />
           <Route path="/admin-panel" element={<RoleGuard roles={['super_admin']}><AdminPanel /></RoleGuard>} />
           <Route path="/branches" element={<RoleGuard roles={['super_admin','admin','hr','branch_admin']}><Branches /></RoleGuard>} />
           <Route path="/user-manual" element={<UserManual />} />
