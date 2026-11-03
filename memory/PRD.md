@@ -583,3 +583,27 @@ endpoints. Full attendance (31/31) still equals the preview exactly.
 VERIFIED (fixture, 27/31 + 31/31 staff): Days col=27, earnings prorated (25333→22064 etc.), final gross rounded
 from unrounded parts (whole rupees), 31/31 == preview, edit dialog shows prorated values. NOTE: fix is in preview;
 redeploy required for production (Smita's data).
+
+## Iteration 115c (Jun 2026) — Templated staff missing from view/download (visibility bug)
+User: "default 25 employee salary sheet displayed but gurumauli 5 employee i couldnt find them; in download
+if i select gurumauli appointment type ... say payroll not generated". ROOT CAUSE (reproduced live in preview
+with leftover Fixture2 template): template-wise view & download only ever fetched employees that ALREADY had a
+payroll record for the month (emps built from pay_by_emp.keys()) and build_template_rows had `if not pr: continue`.
+So any template-claimed employee whose payroll wasn't generated for that month (e.g. skipped at generation, or a
+wing that wasn't generated) silently vanished, and the download returned "No payroll found / No employees match".
+FIX (backend):
+ - helpers/excel_payroll.py build_template_rows: removed the `if not pr: continue` gate; every claimed employee is
+   now a row. Each row carries `generated: bool`. When a payroll record exists → prorated to attendance (unchanged);
+   when absent → full-month master figures.
+ - routes/salary_excel_templates.py payroll_view + generate_workbook: now fetch ACTIVE in-scope employees
+   (status != inactive) PLUS any payroll employee (leaver) missed by that filter, instead of only payroll-holders.
+   Removed the hard "No payroll found for {month}" 400 in generate_workbook; download only errors when NO staff
+   match the template at all. untemplated_count = payroll employees not claimed (semantics preserved).
+FIX (frontend ExcelSalaryTemplates.js): rows with generated===false (payroll mode) get an amber "Not generated"
+badge + amber row tint; per-template amber banner: "Some staff have no generated payroll for {month} yet — showing
+full-month figures. Generate payroll ...". data-testids: sheet-ungenerated-badge-{emp}, sheet-ungenerated-note-{tmpl}.
+VERIFIED (live curl + screenshot, super_admin, Fixture2 template):
+ - payroll-view 2026-05: shows Fix27 (gen, 27 days, prorated 28684), Fix31 (gen, 31, 32933), and a no-payroll emp
+   (generated=false, full-month, badged).
+ - download 2026-05 → HTTP 200, xlsx has all 3 rows; download for 2026-09 (ZERO payroll that month) → HTTP 200.
+ - Desktop + mobile (390px) UI renders badge + banner correctly. NOTE: fix is in preview; redeploy for production.

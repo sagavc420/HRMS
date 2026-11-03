@@ -159,17 +159,17 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
     ov_map = overrides_by_emp or {}
     try:
         for e in emps:
-            # only staff whose payroll for this month has been generated are shown
+            # Templated staff are shown even when their payroll isn't generated yet
+            # (full-month figures, flagged generated=False). When a payroll record exists,
+            # earnings/days are prorated to its actual payable days.
             pr = payroll_by_emp.get(e["employee_id"])
-            if not pr:
-                continue
             cla_cfg = cla_map.get(e.get("entity_id"))
             ov = ov_map.get(e["employee_id"]) if mode != "live" else None
             pr_for_calc = pr if mode != "live" else None
             fv = compute_template_fv(e, month, cla_cfg, ov, md, payroll=pr_for_calc)
             row = engine.compute(fv, text_values(e))
             rows.append({"employee_id": e["employee_id"], "name": full_name(e),
-                         "values": row})
+                         "values": row, "generated": bool(pr)})
     finally:
         engine.close()
 

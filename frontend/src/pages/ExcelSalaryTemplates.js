@@ -418,6 +418,11 @@ export default function ExcelSalaryTemplates() {
                       {genBusy === t.template_id ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Download className="w-4 h-4 mr-1" />} Download
                     </Button>
                   </div>
+                  {sheetMode === 'payroll' && t.rows.some(r => r.generated === false) && (
+                    <p className="px-4 py-2 text-[11px] text-amber-700 bg-amber-50 border-b" data-testid={`sheet-ungenerated-note-${t.template_id}`}>
+                      Some staff have no generated payroll for {sheetData.month} yet — showing full-month figures. Generate payroll in the Payroll module so attendance (days) is applied.
+                    </p>
+                  )}
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
@@ -427,10 +432,17 @@ export default function ExcelSalaryTemplates() {
                       </thead>
                       <tbody>
                         {t.rows.map(r => (
-                          <tr key={r.employee_id} className="border-t" data-testid={`sheet-row-${r.employee_id}`}>
-                            {t.columns.map(c => (
+                          <tr key={r.employee_id} className={`border-t ${sheetMode === 'payroll' && r.generated === false ? 'bg-amber-50/60' : ''}`} data-testid={`sheet-row-${r.employee_id}`}>
+                            {t.columns.map((c, ci) => (
                               <td key={c.col_letter} className={`px-3 py-2 whitespace-nowrap ${c.kind === 'formula' ? 'text-indigo-700 font-medium' : 'text-slate-700'}`}>
-                                {money(r.values[c.col_letter])}
+                                {ci === 0 ? (
+                                  <span className="inline-flex items-center gap-2">
+                                    {money(r.values[c.col_letter])}
+                                    {sheetMode === 'payroll' && r.generated === false && (
+                                      <Badge className="bg-amber-100 text-amber-700 text-[10px] px-1.5 py-0" data-testid={`sheet-ungenerated-badge-${r.employee_id}`}>Not generated</Badge>
+                                    )}
+                                  </span>
+                                ) : money(r.values[c.col_letter])}
                               </td>
                             ))}
                           </tr>

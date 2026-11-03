@@ -248,8 +248,17 @@ async def payroll_view(month: str, mode: str = "payroll",
         pay_q["entity_id"] = {"$in": list(scope)}
     payrolls = await db.payroll.find(pay_q, {"_id": 0}).to_list(10000)
     pay_by_emp = {p["employee_id"]: p for p in payrolls}
-    emp_ids = list(pay_by_emp.keys())
-    emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(10000)
+
+    # Include active in-scope staff (so template-claimed staff appear even before their
+    # payroll is generated) plus any payroll employee (e.g. a leaver) missed by that filter.
+    emp_q = {}
+    if scope is not None:
+        emp_q["entity_id"] = {"$in": list(scope)}
+    emps = await db.employees.find({**emp_q, "status": {"$ne": "inactive"}}, {"_id": 0}).to_list(20000)
+    have = {e["employee_id"] for e in emps}
+    extra_ids = [eid for eid in pay_by_emp if eid not in have]
+    if extra_ids:
+        emps += await db.employees.find({"employee_id": {"$in": extra_ids}}, {"_id": 0}).to_list(10000)
 
     assign, _tmpls = await assign_excel_templates(emps)
     from routes.payroll import cla_cfg_map
@@ -261,13 +270,12 @@ async def payroll_view(month: str, mode: str = "payroll",
         ov_index.setdefault(d["template_id"], {})[d["employee_id"]] = d.get("overrides") or {}
 
     groups = {}
-    untemplated = 0
     for e in emps:
         t = assign.get(e["employee_id"])
-        if not t:
-            untemplated += 1
-            continue
-        groups.setdefault(t["template_id"], {"tmpl": t, "emps": []})["emps"].append(e)
+        if t:
+            groups.setdefault(t["template_id"], {"tmpl": t, "emps": []})["emps"].append(e)
+    assigned_ids = set(assign.keys())
+    untemplated = len([eid for eid in pay_by_emp if eid not in assigned_ids])
 
     out = []
     for g in sorted(groups.values(), key=lambda x: (x["tmpl"].get("name") or "").lower()):
@@ -573,13 +581,18 @@ async def generate_workbook(template_id: str, body: GenerateIn,
     if scope is not None:
         pay_q["entity_id"] = {"$in": list(scope)}
     payrolls = await db.payroll.find(pay_q, {"_id": 0}).to_list(10000)
-    if not payrolls:
-        raise HTTPException(status_code=400,
-                            detail=f"No payroll found for {month}. Generate payroll for {month} first.")
     pay_by_emp = {p["employee_id"]: p for p in payrolls}
 
-    emp_ids = list(pay_by_emp.keys())
-    emps = await db.employees.find({"employee_id": {"$in": emp_ids}}, {"_id": 0}).to_list(10000)
+    # Templated staff are included even when payroll isn't generated yet (full-month
+    # figures); when a payroll record exists their earnings/days are prorated to attendance.
+    emp_q = {}
+    if scope is not None:
+        emp_q["entity_id"] = {"$in": list(scope)}
+    emps = await db.employees.find({**emp_q, "status": {"$ne": "inactive"}}, {"_id": 0}).to_list(20000)
+    have = {e["employee_id"] for e in emps}
+    extra_ids = [eid for eid in pay_by_emp if eid not in have]
+    if extra_ids:
+        emps += await db.employees.find({"employee_id": {"$in": extra_ids}}, {"_id": 0}).to_list(10000)
 
     t_set = await _template_entity_set(doc)
     t_applies = doc.get("applies_to") or {}
