@@ -1,0 +1,27 @@
+{
+  "summary": "Frontend-only test of the per-institute CLA Settings dialog on the Payroll page, run as super_admin after logging in through the UI. Login worked in the browser when the script waited for networkidle plus 2s before filling the form. The first attempt, without that wait, stayed on /login and /api/auth/me returned 401; this is an environment timing issue, not a code bug. All requested flows passed: (1) the 'CLA Settings' button opens the dialog with 4 institutes in scope (entity_5b6eba04, entity_a1b1dc51, entity_f4d458e5, entity_tally86), all showing ON, 800 / 400 and 'using default'. (2) First row Sanjay Ghodawat Institute(SGI): set to 1000/500 and saved, toast 'CLA saved for Sanjay Ghodawat Institute(SGI)'. After reopening it showed 1000/500 and the 'using default' label was gone. (3) Turning the Switch OFF disabled both inputs; saved with toast; after reopening the Switch was still OFF and the inputs were disabled. (4) Cleanup: set back to ON with 800/400 and saved with toast; after reopening it showed checked, 800, 400. No payroll was generated.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "CLA Settings dialog", "issues": ["Save buttons show only an icon, with no text label or aria-label/title, which hurts accessibility and makes them unclear", "There is no 'Reset to default' option in the UI: once an institute is saved, the only way back to 'using default' is to delete the record in the database", "The 'CLA Settings' button in the Payroll header has a light outline and is easy to miss"]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Optional: add a 'Reset to default' action (a DELETE endpoint plus a UI button) so admins can return an institute to the default",
+    "Optional: add aria-label/title='Save' to the icon-only Save buttons in each row"
+  ],
+  "critical_code_review_comments": [
+    "ClaSettingsDialog: Number(r.teaching) || 0 silently saves a blank input as 0 while CLA is enabled. Consider validating, or warning when an amount is empty or negative",
+    "ClaSettingsDialog: save() sends the row state captured when the button was clicked, which is fine; there is no unsaved-changes warning when the dialog is closed with edits that were not saved"
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "100%"},
+  "test_credentials": "sagar.chavan@sginstitute.in / admin123 (super_admin)",
+  "seed_data_creation": "None left behind. The cleanup save left one payroll_cla_settings record with default values (entity_5b6eba04, ON, 800/400). The testing agent deleted it, so the collection is empty again, as it was before testing, and every institute shows 'using default'.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login: wait for networkidle plus 2s before filling the form, otherwise /api/auth/me returns 401 and the page stays on /login. Get to Payroll by clicking the sidebar 'Payroll' link. The Switch state is in the data-state attribute (checked/unchecked). Close the dialog with Escape. payroll_cla_settings was empty before and after this test."
+}

@@ -206,6 +206,17 @@ async def upsert_cla_settings(entity_id: str, body: ClaSettingIn,
     return {"message": "CLA settings saved", **doc}
 
 
+@router.delete("/payroll/cla-settings/{entity_id}")
+async def reset_cla_settings(entity_id: str, current_user: dict = Depends(get_current_user)):
+    """Remove an institute's CLA override → it falls back to the default (ON, ₹800 / ₹400)."""
+    _cla_manage_roles(current_user)
+    await db.payroll_cla_settings.delete_one({"entity_id": entity_id})
+    await log_audit(current_user, "delete", "payroll_cla_settings", entity_id,
+                    "Reset CLA to default (ON ₹800 / ₹400)")
+    return {"message": "CLA reset to default", "enabled": True,
+            "teaching": 800.0, "non_teaching": 400.0, "configured": False}
+
+
 # Single definition of these rules lives in helpers/salary_master.py so the editable
 # Employee Master grid and payroll can never drift apart.
 _round_half = round_half

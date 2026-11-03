@@ -468,3 +468,24 @@ Implementation (fully additive — existing payroll, salary_reports and column-b
   Gross 31999, PF 2400, Net 29599; lock overlap warnings; priority de-dup on generate; valid xlsx out).
   testing_agent iteration_106 frontend **100%** of flows. Post-test fixes: dialog widths `sm:max-w-3xl/4xl`
   (base `sm:max-w-lg` was clipping), MultiSelect All→[] = no filter, upload-toast optional chaining, load() r.ok guard.
+## Iteration 112 (Nov 2, 2026) — CLA made per-institute (configurable), was hardcoded 800/400
+User: CLA was auto Teaching INR800 / Non-Teaching INR400; some institutes have no CLA. Make CLA decided
+per institute and flexible (do NOT remove it). Choices: each institute can turn CLA on/off AND edit the
+Teaching & Non-Teaching amounts; unconfigured institutes default to ON at 800/400; applies to payroll
+generated from now on (already-generated months keep their numbers unless regenerated).
+
+Implementation:
+- CLA rule centralised in helpers/salary_master.py: new DEFAULT_CLA + cla_amount(emp, cfg). compute_master_salary()
+  now takes optional cla_cfg. Removed the two hardcoded 800/400 lines.
+- routes/payroll.py: _ctc_components(emp, cla_cfg=None) uses cla_amount; _compute_payroll_for_employee resolves
+  the institute cfg (get_cla_cfg). New helpers get_cla_cfg(entity_id) + cla_cfg_map(entity_ids). Collection
+  **payroll_cla_settings** {entity_id, enabled, teaching, non_teaching}. Endpoints: GET /api/payroll/cla-settings
+  (every scoped institute with defaults + configured flag), PUT /api/payroll/cla-settings/{entity_id},
+  DELETE /api/payroll/cla-settings/{entity_id} (reset to default). All CTC/workbook/review-sheet call sites pass cfg.
+- routes/salary_reports.py: _load_rows attaches each emp["_cla_cfg"]; _statement_row/_templated_rows/summary read it.
+- routes/salary_templates.py _synth_payroll(emp, month, cla_cfg) + preview/employee-fv resolve cfg.
+- routes/salary_excel_templates.py preview + generate pass cfg. routes/employees.py master grid + gross-on-save pass cfg.
+- Frontend: components/ClaSettingsDialog.jsx (toggle + two amount inputs + Save + Reset-to-default per institute),
+  mounted in Payroll.js header (admins only, data-testid cla-settings-btn).
+- Verified: backend curl (default 800 -> off 0 -> custom 1000 -> reset 800; DELETE reset works); testing_agent
+  iteration_107 frontend 100% (edit/persist, toggle off disables inputs, cleanup). Post-test adds: Reset button + Save aria-label.

@@ -47,6 +47,19 @@ export function ClaSettingsDialog() {
     } catch (e) { toast.error(e.message); } finally { setSavingId(null); }
   };
 
+  const reset = async (r) => {
+    setSavingId(r.entity_id);
+    try {
+      const res = await fetch(`${API_URL}/api/payroll/cla-settings/${r.entity_id}`, {
+        method: 'DELETE', headers: authHeader(), credentials: 'include',
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Reset failed');
+      toast.success(`CLA reset to default for ${r.name}`);
+      setRow(r.entity_id, { enabled: true, teaching: 800, non_teaching: 400, configured: false });
+    } catch (e) { toast.error(e.message); } finally { setSavingId(null); }
+  };
+
   return (
     <>
       <Button variant="outline" size="sm" onClick={openDlg} data-testid="cla-settings-btn">
@@ -78,7 +91,9 @@ export function ClaSettingsDialog() {
                 <div key={r.entity_id} className="grid sm:grid-cols-[1fr_auto_auto_auto_auto] grid-cols-2 gap-3 items-center border rounded-lg bg-white p-2.5" data-testid={`cla-row-${r.entity_id}`}>
                   <div className="col-span-2 sm:col-span-1 min-w-0">
                     <p className="text-sm font-medium text-slate-800 truncate">{r.name}</p>
-                    {!r.configured && <span className="text-[10px] text-slate-400">using default</span>}
+                    {r.configured
+                      ? <button onClick={() => reset(r)} className="text-[10px] text-indigo-600 hover:underline" data-testid={`cla-reset-${r.entity_id}`}>Reset to default</button>
+                      : <span className="text-[10px] text-slate-400">using default</span>}
                   </div>
                   <div className="flex items-center justify-center sm:w-16">
                     <Switch checked={!!r.enabled} onCheckedChange={(v) => setRow(r.entity_id, { enabled: v })} data-testid={`cla-enabled-${r.entity_id}`} />
@@ -87,7 +102,7 @@ export function ClaSettingsDialog() {
                     disabled={!r.enabled} onChange={e => setRow(r.entity_id, { teaching: e.target.value })} data-testid={`cla-teaching-${r.entity_id}`} />
                   <Input type="number" className="h-8 sm:w-24 text-sm" value={r.non_teaching}
                     disabled={!r.enabled} onChange={e => setRow(r.entity_id, { non_teaching: e.target.value })} data-testid={`cla-nonteaching-${r.entity_id}`} />
-                  <Button size="sm" onClick={() => save(r)} disabled={savingId === r.entity_id} className="sm:w-16" data-testid={`cla-save-${r.entity_id}`}>
+                  <Button size="sm" title="Save" aria-label="Save CLA" onClick={() => save(r)} disabled={savingId === r.entity_id} className="sm:w-16" data-testid={`cla-save-${r.entity_id}`}>
                     {savingId === r.entity_id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                   </Button>
                 </div>
