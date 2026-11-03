@@ -1,0 +1,27 @@
+{
+  "summary": "Frontend-only end-to-end test of the new 'Payroll Sheets' tab on the Excel Templates page. Steps tested: logged in as super admin through the UI, opened 'Excel Templates' from the sidebar, uploaded a TEST_sheet_tpl.xlsx built with openpyxl (Name/Emp Code/Basic/DA/HRA/Gross/PF/Net with formulas), saved it in the editor, finalized and locked it, then opened Payroll Sheets and picked 2026-06. The template section shows exactly the template's 8 columns, plus 1 row for AlphaTest User (EMP2F99DE90): Basic 4,000, DA 0, HRA 400, Gross 4,400, PF 480, Net 3,920, which matches the formulas. The TOTAL row matches too. The mode toggle works both ways and the active styling switches. Live mode recalculates from master data (master basic_salary is 30000, so the row shows 30,000 / 3,000 / 33,000 / 3,600 / 29,400, which is also correct). Download produced TEST_sheet_tpl_2026-06.xlsx and the 'Salary file downloaded' toast. The test template was deleted afterwards and the card is gone. All features passed.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Payroll Sheets toolbar", "issues": ["The month Select trigger shows a red focus/ring border after selection. It reads a bit like an error state next to the emerald styling of the page (cosmetic only)."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "None blocking. Optional: extract the duplicated generate()/downloadTemplateMonth() blob-download logic into one helper.",
+    "Note for E1: your context said live mode also gives Basic 4000. In this DB the employee master basic_salary is 30000 (the 2026-06 payroll record has 4000), so live mode correctly shows 30,000. Your earlier curl was probably made before the master changed."
+  ],
+  "critical_code_review_comments": [
+    "ExcelSalaryTemplates.js: generate() and downloadTemplateMonth() are near-identical (~15 lines). This is a DRY violation; reuse one function.",
+    "ExcelSalaryTemplates.js is 648 lines, close to the 700-line limit. Consider splitting the SheetsView/Editor/Preview into components.",
+    "If meta.payroll_months is empty when the user clicks tab-sheets, nothing loads and the placeholder 'Pick month' is shown. That is acceptable, though an explicit 'no payroll months' message would be clearer."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped as requested)", "frontend": "100%"},
+  "seed_data_creation": "Created and then deleted the TEST_sheet_tpl Excel templates (xltmpl_520436ea was deleted via API after one script crashed before its cleanup step; xltmpl_f56a896a was deleted via the UI). Template list is now empty, as it was at the start. Payroll was not generated or modified.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login tip: wait ~1.5s after the login form appears before filling it. Filling immediately (before hydration) leaves you on /login. In-browser auth worked fine after that, so there was no env 401 issue. The sample xlsx script is in /tmp/mk.py. Override window.confirm to accept the delete dialog (page.evaluate('window.confirm=()=>true')). 2026-06 payroll has only AlphaTest User (payroll basic 4000, master basic 30000)."
+}

@@ -489,3 +489,27 @@ Implementation:
   mounted in Payroll.js header (admins only, data-testid cla-settings-btn).
 - Verified: backend curl (default 800 -> off 0 -> custom 1000 -> reset 800; DELETE reset works); testing_agent
   iteration_107 frontend 100% (edit/persist, toggle off disables inputs, cleanup). Post-test adds: Reset button + Save aria-label.
+## Iteration 113 (Nov 2, 2026) — Excel templates now drive payroll view template-wise (separate sheets)
+User: after generating payroll, staff covered by an uploaded Excel template were mixed into the NORMAL
+staff list with default heads. Want them SEPARATE, shown with the TEMPLATE's columns, on screen + download;
+removed from the normal sheet; on-screen values from that month's payroll with a toggle to recalc live; reports
+kept template-wise.
+
+Implementation:
+- NEW helpers/excel_payroll.py: assign_excel_templates(emps) -> {emp_id: highest-priority LOCKED template that
+  claims them}; covered_employee_ids(emps); build_template_rows(template, emps, pay_by_emp, month, mode, cla_map)
+  reusing the pycel engine (payroll mode = that month's db.payroll figures; live mode = _synth_payroll master).
+- NEW endpoint GET /api/salary-excel-templates/payroll-view?month=&mode=payroll|live -> per-template groups
+  {name, columns, rows, totals, count} + untemplated_count + total_payroll. (Literal route placed above /{template_id}.)
+- EXCLUSION (removes template staff from the normal sheet, single choke points):
+  * routes/salary_reports.py _load_rows(..., exclude_excel_templated=True) drops covered staff from ALL statutory
+    reports + consolidated summary.
+  * routes/payroll.py get_payroll_review_sheet filters out covered staff from the on-screen review.
+- Frontend ExcelSalaryTemplates.js: new tab bar "Manage Templates" | "Payroll Sheets". Payroll Sheets = month
+  picker + mode toggle (As generated / Live) + one section per template (its columns, staff rows, TOTAL row) +
+  per-section Download. Untemplated-count note.
+- Verified: backend curl (payroll-view payroll+live correct incl totals; review-sheet 1->0 with locked matching
+  template ->1 after delete); testing_agent iteration_108 frontend **100%** (tab, both modes, totals, download,
+  cleanup). Post-test: merged generate() into downloadTemplateMonth() (DRY).
+- NOTE: statutory PF/PT/net-pay reports currently EXCLUDE template staff (they live in the template sheet). Explicit
+  per-template subtotal SECTIONS inside those fixed-column reports is the remaining P1 follow-up for "reports template-wise".

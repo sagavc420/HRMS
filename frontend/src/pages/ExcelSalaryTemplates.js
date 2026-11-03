@@ -237,20 +237,7 @@ export default function ExcelSalaryTemplates() {
   const generate = async (t) => {
     const month = genMonth[t.template_id] || (meta.payroll_months || [])[0];
     if (!month) { toast.error('No generated payroll month available yet'); return; }
-    setGenBusy(t.template_id);
-    try {
-      const res = await fetch(`${API_URL}/api/salary-excel-templates/${t.template_id}/generate`, {
-        method: 'POST', headers: jsonHeaders(), credentials: 'include', body: JSON.stringify({ month }),
-      });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || `Failed (HTTP ${res.status})`); }
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(t.name || 'salary').replace(/[^a-zA-Z0-9]+/g, '_')}_${month}.xlsx`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
-      toast.success('Salary file downloaded');
-    } catch (e) { toast.error(e.message); } finally { setGenBusy(null); }
+    await downloadTemplateMonth(t.template_id, t.name, month);
   };
 
   const downloadTemplateMonth = async (templateId, name, month) => {
