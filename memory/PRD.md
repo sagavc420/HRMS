@@ -659,3 +659,25 @@ VERIFIED (testing_agent iter_111 ALL PASS + screenshots): Default bulk/single ex
 Gurumauli bulk/single list exactly [Fix 27,Fix 31,Fix NoPay]; sheet Days 27/31/31 with actual figures + TOTAL +
 Not-generated badge; Download HTTP 200; report buttons + Delete All hidden in template mode, shown in Default;
 switching back restores Default. NOTE: all changes in preview — REDEPLOY/PUBLISH required for production.
+
+## Iteration 115f (Jun 2026) — Template mode now has FULL option parity with Default
+User (frustrated, attached both toolbars): "make same flow as default template ... implement same as default
+template work for gurumauli template as well." Template mode was missing stat cards, the Review/Records toggle,
+Salary Statement, Monthly Reports and Delete All vs Default.
+FIX (/app/frontend/src/pages/Payroll.js PayrollRecordsTab): introduced groupRecords = payroll records scoped to
+the selected option (Default = non-template staff; a template = only that template's staff). Now shown in BOTH
+modes, scoped to groupRecords: the 4 stat cards (Records/Gross/Deductions/Net), the Review Sheet/Records toggle,
+the Records table (lists only the group's staff), Salary Statement, Monthly Reports, Delete All, Who's Missing,
+Apply to Master. In template mode: Review Sheet = the template-format sheet (own columns); Records = raw records
+table for that template's staff; Salary Statement downloads the template .xlsx (works even before generation since
+the sheet shows full-month fallback); Delete All is per-record scoped to the group (handleBulkDelete loops over
+groupRecords, so Default delete no longer wipes template staff and vice-versa). Bank Export stays Default-only.
+Backend compute_template_fv (iter 115e) already makes the sheet read the ACTUAL payroll record (correct days).
+VERIFIED (testing_agent iter_112 ALL PASS, retest_needed=false): template mode shows all 13 toolbar/stat testids
+(parity with Default); stats scoped (Records=2 for Fixture2); Review=template sheet (Fix27 Days=27 Basic=22,064,
+NoPay 'Not generated' badge, TOTAL), Records=only Fix27/Fix31; Salary Statement downloads Fixture2_2026-05.xlsx
+(HTTP 200), Monthly Reports opens dialog; Delete All confirm scoped to 'Fixture2' (2 records). Default mode: all
+options present, template sheet gone, stats/records/bulk/single exclude Fix* staff; Salary Statement opens the
+standard dialog. NOTE (by design, not a bug): a template's own 'Gross' formula column can differ from the system
+gross_salary shown in the stat cards (e.g. a template Gross = Basic+DA+HRA excludes CLA). All changes in preview —
+REDEPLOY/PUBLISH required for production.

@@ -1,0 +1,29 @@
+{
+  "summary": "Frontend-only test of /payroll Records for 2026-05 as super admin, with the entity selector set to 'Sou. Sushila Dhanchand Ghodawat Charitable Trust'. Every requested check passed. TEMPLATE MODE (Fixture2 (3)): all 13 toolbar/stat testids are present (stat-records/gross/deductions/net, view-mode-sheet/records, generate-payroll-btn, bulk-generate-btn, dl-statement-open, dl-reports-open, bulk-delete-payroll-btn, coverage-open-btn, apply-master-open). Stats show Records=2, Gross ₹63,113, Deductions ₹0, Net ₹63,113. The sheet payroll-template-sheet-tmpl_fixture_test2 has columns Name,Days,MonthDays,Basic,DA,HRA,Gross,Net. Fix 27 shows 27 days and Basic 22,064; Fix 31 shows 31 days; Fix NoPay has the 'Not generated' badge; the TOTAL row shows 89/93/72,730/14,547/7,272/94,550/94,550. Records view hides the sheet and lists only Fix 27 and Fix 31. Delete All's confirm said 'Delete ALL 2 generated payroll record(s) for Fixture2 in May 2026?' (dismissed). Salary Statement downloaded Fixture2_2026-05.xlsx directly (POST /api/salary-excel-templates/tmpl_fixture_test2/generate returned 200) and opened no dialog. Monthly Reports opened the 'Monthly Salary Reports — May 2026' dialog. The Bulk dialog listed exactly Fix 27, Fix 31 and Fix NoPay; the Single dropdown listed the same 3. DEFAULT MODE: all 13 testids are present and the template sheet is gone. Stats show Records=1 (AlphaTest User, EMP2F99DE90), so no Fix staff. The Review Sheet shows the standard payroll-review-sheet. Records view has 1 row and no Fix staff. Delete All's confirm said '1 record(s) for Sou. Sushila ... Trust' (dismissed). Salary Statement opened the 'Download Salary Statement' dialog. The Bulk list has no Fix staff, and the Single dropdown has 54 staff and no Fix staff. Nothing was generated or deleted.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PayrollReviewSheet (Default mode)", "issue": "Possible inconsistency, root cause not confirmed: with 'Sou. Sushila Dhanchand Ghodawat Charitable Trust' selected, stat-records=1 and the Records view lists AlphaTest User (EMP2F99DE90), but the Review Sheet shows '0 employees / No payroll records'. Calling /api/payroll/review-sheet with entity_id=entity_a1b1dc51 returns that record. Suspected cause: the list API includes child entities, while the review-sheet API matches only the exact entity_id of selectedEntity. Confirm which entity_id the UI sends.", "selector": "[data-testid='payroll-review-sheet']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Payroll Records template mode", "issues": ["The stat cards and Records table take gross/net from the payroll record (Fix 27 Gross ₹29,380; stat total ₹63,113). The Fixture2 Review Sheet works Gross out from the template (Fix 27 Gross 28,684; generated rows add up to 61,617). Users may be confused by the two different numbers. Consider labelling the source or showing the same figures in both."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "(Low) Make the Default-mode Review Sheet entity scope match the records list/stats when the selected entity is a parent trust, or explain the difference in the UI.",
+    "(Low/UX) Explain or reconcile why template-sheet Gross differs from payroll-record Gross in template mode."
+  ],
+  "critical_code_review_comments": [
+    "groupRecords is built from `filtered`, which applies searchTerm. Delete All therefore deletes only the search-filtered subset; the confirm count does show this, but the button label still says 'All'.",
+    "handleBulkDelete sends one DELETE per record in sequence. That is fine for small groups but slow for large ones; a scoped bulk endpoint would be better.",
+    "Payroll.js is about 2140 lines, well over the 700-line guideline; PayrollRecordsTab should be split into its own file."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "100% of requested checks"},
+  "seed_data_creation": "None",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login by token: POST /api/auth/login from page context, then localStorage 'hrms-token'. Filling the UI login form through Playwright did not move past /login in 2 attempts; this was not investigated and may only be test timing. Set the month with input[type=month] '2026-05'. Fixture: tmpl_fixture_test2 with EMP_FIX27/EMP_FIX31/EMP_FIX_NOPAY; the only default-group record in 2026-05 is EMP2F99DE90 (AlphaTest User). The Delete All confirm was dismissed and nothing was generated."
+}
