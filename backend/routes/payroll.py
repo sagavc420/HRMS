@@ -1556,6 +1556,7 @@ async def get_payroll_reports(
     entity_id: Optional[str] = None,
     month: Optional[str] = None,
     report_type: str = "summary",
+    employee_ids: Optional[str] = None,
     current_user: dict = Depends(get_current_user)
 ):
     """Get payroll reports - summary, deductions, or full"""
@@ -1572,6 +1573,9 @@ async def get_payroll_reports(
         query["entity_id"] = current_user["entity_id"]
     if month:
         query["month"] = month
+    _ids = [x for x in (employee_ids or "").split(",") if x.strip()]
+    if _ids:
+        query["employee_id"] = {"$in": _ids}
     
     payrolls = await db.payroll.find(query, {"_id": 0}).to_list(1000)
     
@@ -1907,6 +1911,7 @@ async def download_payroll_report(
     entity_id: Optional[str] = None,
     month: Optional[str] = None,
     report_type: str = "summary",
+    employee_ids: Optional[str] = None,
     current_user: dict = Depends(get_current_user)
 ):
     """Download payroll report as PDF"""
@@ -1923,6 +1928,9 @@ async def download_payroll_report(
         query["entity_id"] = current_user["entity_id"]
     if month:
         query["month"] = month
+    _ids = [x for x in (employee_ids or "").split(",") if x.strip()]
+    if _ids:
+        query["employee_id"] = {"$in": _ids}
     
     payrolls = await db.payroll.find(query, {"_id": 0}).to_list(1000)
     

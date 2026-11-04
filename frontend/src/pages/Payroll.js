@@ -82,6 +82,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [selectedTemplate, setSelectedTemplate] = useState('default');
   const [templateView, setTemplateView] = useState(null);
   const [templateViewLoading, setTemplateViewLoading] = useState(false);
+  const [tmplRefresh, setTmplRefresh] = useState(0);
   const [tmplDownloading, setTmplDownloading] = useState(false);
 
   const showTemplatePicker = !isEmployee && (canApprovePayroll || canEditPayroll || canGeneratePayroll);
@@ -124,7 +125,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       finally { if (!cancelled) setTemplateViewLoading(false); }
     })();
     return () => { cancelled = true; };
-  }, [monthFilter, showTemplatePicker]);
+  }, [monthFilter, showTemplatePicker, tmplRefresh]);
 
   // If the chosen template no longer covers anyone (e.g. month changed), fall back to Default.
   useEffect(() => {
@@ -268,9 +269,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       if (res.ok) {
         const data = await res.json();
         if (data.covered) {
-          const inputs = {};
-          (data.columns || []).forEach(c => { if (c.editable) inputs[c.field_key] = c.input ?? 0; });
-          setTemplateEditInputs(inputs);
+          setTemplateEditInputs({ ...(data.edits || {}) });
           setTemplatePersist(false);
           setTemplateEdit({ pay, ...data });
           covered = true;
@@ -287,7 +286,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       const res = await fetch(`${API_URL}/api/salary-excel-templates/payroll-edit/${templateEdit.pay.payroll_id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getHeaders() },
-        body: JSON.stringify({ overrides: templateEditInputs, dry_run: !save, persist_to_master: save && templatePersist }),
+        body: JSON.stringify({ edits: templateEditInputs, dry_run: !save, persist_to_master: save && templatePersist }),
         credentials: 'include'
       });
       const data = await safeJson(res);
@@ -296,11 +295,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
         toast.success(data.persisted?.length ? `Saved + ${data.persisted.length} field(s) to Employee Master` : 'Template values saved for this month');
         setTemplateEdit(null);
         fetchPayroll();
+        setTmplRefresh((x) => x + 1);
       } else {
-        const inputs = {};
-        (data.columns || []).forEach(c => { if (c.editable) inputs[c.field_key] = c.input ?? 0; });
-        setTemplateEditInputs(inputs);
         setTemplateEdit(prev => ({ ...prev, columns: data.columns }));
+        setTemplateEditInputs({ ...(data.edits || {}) });
         toast.success('Recalculated with your figures');
       }
     } catch (err) { toast.error(err.message); }
@@ -505,7 +503,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     if (!selectedEntity?.entity_id) { toast.error('Pick a specific institute first.'); return; }
     if (!monthFilter) { toast.error('Pick a month first.'); return; }
     try {
-      const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter, ...(extraParams || {}) });
+      const scope = selectedTemplate !== 'default'
+        ? { employee_ids: Array.from(templateEmpIds[selectedTemplate] || []).join(',') }
+        : {};
+      const params = new URLSearchParams({ entity_id: selectedEntity.entity_id, month: monthFilter, ...(extraParams || {}), ...scope });
       const res = await fetch(`${API_URL}/api/salary-reports/${path}?${params}`, { headers: getHeaders(), credentials: 'include' });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
@@ -544,21 +545,41 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   });
 
   // Records belonging to the currently selected option (Default = non-template staff;
-  // a template = only that template's staff). Stats, Records table and Delete All all use this
-  // so each option behaves as its own payroll group.
+  // a template = only that template's staff). Delete All uses these raw records.
   const groupRecords = selectedTemplate === 'default'
     ? filtered.filter(p => !coveredIds.has(p.employee_id))
     : filtered.filter(p => (templateEmpIds[selectedTemplate] || new Set()).has(p.employee_id));
-  const totalGross = groupRecords.reduce((s, p) => s + (p.gross_salary || 0), 0);
-  const totalNet = groupRecords.reduce((s, p) => s + (p.net_salary || 0), 0);
-  const totalDeductions = groupRecords.reduce((s, p) => s + (p.total_deductions || 0), 0);
   const selectedTemplateObj = (templateView?.templates || []).find(t => t.template_id === selectedTemplate) || null;
+
+  // What the stat cards + Records table SHOW. In template mode these come from the template's
+  // own figures (mapped from its sheet) so the numbers match the sheet/edit/download exactly.
+  const recByEmp = {};
+  filtered.forEach(p => { recByEmp[p.employee_id] = p; });
+  const displayRecords = selectedTemplate === 'default'
+    ? groupRecords
+    : (selectedTemplateObj?.rows || []).map(r => {
+        const base = recByEmp[r.employee_id] || {};
+        const m = r.mapped || {};
+        return {
+          ...base,
+          employee_id: r.employee_id,
+          basic_salary: m.basic ?? base.basic_salary ?? 0,
+          gross_salary: m.gross ?? base.gross_salary ?? 0,
+          total_deductions: m.deductions ?? base.total_deductions ?? 0,
+          net_salary: m.net ?? base.net_salary ?? 0,
+          present_days: m.present_days ?? base.present_days,
+          _generated: r.generated,
+        };
+      });
+  const totalGross = displayRecords.reduce((s, p) => s + (p.gross_salary || 0), 0);
+  const totalNet = displayRecords.reduce((s, p) => s + (p.net_salary || 0), 0);
+  const totalDeductions = displayRecords.reduce((s, p) => s + (p.total_deductions || 0), 0);
 
   return (
     <div className="space-y-5">
       {/* Stats — shown for both Default and each template, scoped to that group's records */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card data-testid="stat-records"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Records</p><p className="text-2xl font-bold mt-1">{groupRecords.length}</p></div><FileText className="w-8 h-8 text-slate-400" /></div></CardContent></Card>
+        <Card data-testid="stat-records"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Records</p><p className="text-2xl font-bold mt-1">{displayRecords.length}</p></div><FileText className="w-8 h-8 text-slate-400" /></div></CardContent></Card>
         {!isEmployee && (
           <>
             <Card data-testid="stat-gross"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Gross Salary</p><p className="text-xl font-bold mt-1">{formatCurrency(totalGross)}</p></div><IndianRupee className="w-8 h-8 text-emerald-500" /></div></CardContent></Card>
@@ -811,7 +832,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
         <CardContent>
           {loading ? (
             <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-14 bg-slate-100 rounded animate-pulse" />)}</div>
-          ) : groupRecords.length === 0 ? (
+          ) : displayRecords.length === 0 ? (
             <div className="text-center py-12"><IndianRupee className="w-12 h-12 mx-auto text-slate-300 mb-3" /><h3 className="font-medium text-slate-900">No payroll records</h3><p className="text-sm text-slate-500">Generate payroll for this month</p></div>
           ) : (
             <div className="overflow-x-auto responsive-card-table">
@@ -828,15 +849,16 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {groupRecords.map(pay => (
-                    <TableRow key={pay.payroll_id} data-testid={`payroll-row-${pay.payroll_id}`}>
+                  {displayRecords.map(pay => (
+                    <TableRow key={pay.payroll_id || pay.employee_id} data-testid={`payroll-row-${pay.payroll_id || pay.employee_id}`}>
                       <TableCell><p className="font-medium text-sm">{getEmployeeName(pay.employee_id)}</p><code className="text-xs text-slate-400">{pay.employee_id}</code></TableCell>
                       <TableCell className="text-right font-mono text-sm">{formatCurrency(pay.basic_salary)}</TableCell>
                       <TableCell className="text-right font-mono text-sm font-semibold">{formatCurrency(pay.gross_salary)}</TableCell>
                       <TableCell className="text-right font-mono text-sm text-red-600">-{formatCurrency(pay.total_deductions)}</TableCell>
                       <TableCell className="text-right font-mono text-sm font-bold text-emerald-600">{formatCurrency(pay.net_salary)}</TableCell>
-                      <TableCell><Badge className={pay.status === 'approved' ? 'bg-emerald-100 text-emerald-800' : pay.status === 'processed' ? 'bg-blue-100 text-blue-800' : pay.status === 'finalized' ? 'bg-purple-100 text-purple-800' : pay.status === 'paid' ? 'bg-green-100 text-green-800' : pay.status === 'corrections_needed' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-800'}>{pay.status === 'corrections_needed' ? 'Corrections Needed' : pay.status}</Badge></TableCell>
+                      <TableCell>{!pay.payroll_id ? <Badge className="bg-amber-100 text-amber-800">Not generated</Badge> : <Badge className={pay.status === 'approved' ? 'bg-emerald-100 text-emerald-800' : pay.status === 'processed' ? 'bg-blue-100 text-blue-800' : pay.status === 'finalized' ? 'bg-purple-100 text-purple-800' : pay.status === 'paid' ? 'bg-green-100 text-green-800' : pay.status === 'corrections_needed' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-800'}>{pay.status === 'corrections_needed' ? 'Corrections Needed' : pay.status}</Badge>}</TableCell>
                       <TableCell className="text-right">
+                        {!pay.payroll_id ? <span className="text-xs text-slate-400">—</span> : (
                         <div className="flex justify-end gap-1.5">
                           <Button size="sm" variant="outline" onClick={() => setSelectedPayroll(pay)} data-testid={`view-payroll-${pay.payroll_id}`}><Eye className="w-3.5 h-3.5" /></Button>
                           <Button size="sm" variant="outline" className="text-blue-600" onClick={() => downloadSlip(pay)} data-testid={`download-slip-${pay.payroll_id}`}><Download className="w-3.5 h-3.5" /></Button>
@@ -872,6 +894,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                             ><Trash2 className="w-3.5 h-3.5" /></Button>
                           )}
                         </div>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -1165,7 +1188,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           <DialogHeader>
             <DialogTitle>Edit Salary — {templateEdit?.employee?.name}</DialogTitle>
             <p className="text-xs text-slate-500">
-              {templateEdit && formatMonth(templateEdit.month)} · Template: <strong>{templateEdit?.template?.name}</strong>. Edit the input figures below; formula columns recalculate automatically.
+              {templateEdit && formatMonth(templateEdit.month)} · Template: <strong>{templateEdit?.template?.name}</strong>. Every value is editable — type into an input column and the formulas recalculate; type into a calculated column to pin a final figure. Click Recalculate to preview, then Save.
             </p>
           </DialogHeader>
           {templateEdit && (
@@ -1184,15 +1207,19 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                         <TableCell className="py-2">
                           <span className="font-medium text-sm">{c.header}</span>
                           {c.kind !== 'field' && (
-                            <Badge variant="outline" className="ml-2 text-[10px] uppercase">{c.kind === 'formula' ? 'auto' : 'fixed'}</Badge>
+                            <Badge variant="outline" className="ml-2 text-[10px] uppercase">{c.kind === 'formula' ? 'formula' : 'fixed'}</Badge>
+                          )}
+                          {!c.input_field && c.editable && (
+                            <Badge variant="outline" className="ml-1 text-[10px] uppercase border-amber-300 text-amber-700">override</Badge>
                           )}
                         </TableCell>
                         <TableCell className="text-right py-2">
                           {c.editable ? (
                             <Input type="number" step="any" className="w-32 ml-auto text-right h-8"
-                              value={templateEditInputs[c.field_key] ?? 0}
-                              onChange={(e) => setTemplateEditInputs({ ...templateEditInputs, [c.field_key]: e.target.value })}
-                              data-testid={`tmpl-edit-input-${c.field_key}`} />
+                              placeholder={typeof c.value === 'number' ? String(Math.round(c.value)) : ''}
+                              value={templateEditInputs[c.col_letter] ?? ''}
+                              onChange={(e) => setTemplateEditInputs({ ...templateEditInputs, [c.col_letter]: e.target.value })}
+                              data-testid={`tmpl-edit-input-${c.col_letter}`} />
                           ) : (
                             <span className="font-mono text-sm text-slate-700" data-testid={`tmpl-edit-value-${c.col_letter}`}>
                               {typeof c.value === 'number' ? formatCurrency(c.value) : (c.value ?? '—')}
@@ -1204,6 +1231,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   </TableBody>
                 </Table>
               </div>
+              <p className="text-[11px] text-slate-500 -mt-2">Leave a box empty to keep the auto-calculated value. The saved numbers show in the sheet, records, stats and downloads for this month.</p>
 
               <div className="bg-blue-50 dark:bg-blue-950/30 rounded px-3 py-2.5">
                 <label className="flex items-start gap-2 cursor-pointer">

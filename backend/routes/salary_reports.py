@@ -150,6 +150,7 @@ async def _load_rows(entity_ids: List[str], month: str, *, category: Optional[st
         sel = {e.strip() for e in employee_ids.split(",") if e.strip()}
         if sel:
             items = [it for it in items if it["emp"]["employee_id"] in sel]
+            exclude_excel_templated = False  # explicit template scope wins over the exclusion
 
     if exclude_excel_templated and items:
         from helpers.excel_payroll import covered_employee_ids
@@ -334,8 +335,8 @@ async def detailed_salary_statement(entity_id: str, month: str,
 
 # ======================= CONSOLIDATED SUMMARY =======================
 
-async def _build_summary_data(entity_ids, month):
-    items, _ = await _load_rows(entity_ids, month)
+async def _build_summary_data(entity_ids, month, employee_ids=None):
+    items, _ = await _load_rows(entity_ids, month, employee_ids=employee_ids)
     ent_ids = list({it["emp"].get("entity_id") for it in items})
     ent_docs = await db.entities.find({"entity_id": {"$in": ent_ids}},
                                       {"_id": 0, "entity_id": 1, "name": 1, "code": 1}).to_list(100)
@@ -382,13 +383,13 @@ async def _build_summary_data(entity_ids, month):
 
 @router.get("/salary-reports/summary")
 async def salary_summary(entity_id: Optional[str] = None, month: str = "",
-                         include_descendants: bool = True,
+                         include_descendants: bool = True, employee_ids: Optional[str] = None,
                          current_user: dict = Depends(get_current_user)):
     _require_role(current_user)
     if not month:
         raise HTTPException(status_code=400, detail="month is required (YYYY-MM)")
     entity_ids = await _scope_entity_ids(current_user, entity_id, include_descendants)
-    group_rows, grand, has = await _build_summary_data(entity_ids, month)
+    group_rows, grand, has = await _build_summary_data(entity_ids, month, employee_ids)
     if not has:
         raise HTTPException(status_code=404, detail=f"No generated payroll found for {month}.")
     wb = Workbook()
@@ -404,10 +405,11 @@ async def salary_summary(entity_id: Optional[str] = None, month: str = "",
 
 @router.get("/salary-reports/pf")
 async def pf_report(entity_id: str, month: str, include_descendants: bool = False,
+                    employee_ids: Optional[str] = None,
                     current_user: dict = Depends(get_current_user)):
     _require_role(current_user)
     entity_ids = await _scope_entity_ids(current_user, entity_id, include_descendants)
-    items, _ = await _load_rows(entity_ids, month)
+    items, _ = await _load_rows(entity_ids, month, employee_ids=employee_ids)
     rows = []
     sr = 0
     for it in items:
@@ -434,10 +436,11 @@ async def pf_report(entity_id: str, month: str, include_descendants: bool = Fals
 
 @router.get("/salary-reports/pt")
 async def pt_report(entity_id: str, month: str, include_descendants: bool = False,
+                    employee_ids: Optional[str] = None,
                     current_user: dict = Depends(get_current_user)):
     _require_role(current_user)
     entity_ids = await _scope_entity_ids(current_user, entity_id, include_descendants)
-    items, _ = await _load_rows(entity_ids, month)
+    items, _ = await _load_rows(entity_ids, month, employee_ids=employee_ids)
     rows = []
     sr = 0
     for it in items:
@@ -464,11 +467,11 @@ async def pt_report(entity_id: str, month: str, include_descendants: bool = Fals
 
 @router.get("/salary-reports/net-pay")
 async def net_pay_sheet(entity_id: str, month: str, category: Optional[str] = None,
-                        include_descendants: bool = False,
+                        include_descendants: bool = False, employee_ids: Optional[str] = None,
                         current_user: dict = Depends(get_current_user)):
     _require_role(current_user)
     entity_ids = await _scope_entity_ids(current_user, entity_id, include_descendants)
-    items, _ = await _load_rows(entity_ids, month, category=category)
+    items, _ = await _load_rows(entity_ids, month, category=category, employee_ids=employee_ids)
     if not items:
         raise HTTPException(status_code=404, detail=f"No generated payroll found for {month}.")
     narration = f"SALARY {S.month_label(month)}"
@@ -491,7 +494,7 @@ async def net_pay_sheet(entity_id: str, month: str, category: Optional[str] = No
 
 @router.get("/salary-reports/workbook")
 async def full_monthly_workbook(entity_id: Optional[str] = None, month: str = "",
-                                include_descendants: bool = True,
+                                include_descendants: bool = True, employee_ids: Optional[str] = None,
                                 current_user: dict = Depends(get_current_user)):
     """One workbook: Summary + a detailed statement sheet per (institute × category)
     + PF + PT + Net Pay sheets."""
@@ -499,7 +502,7 @@ async def full_monthly_workbook(entity_id: Optional[str] = None, month: str = ""
     if not month:
         raise HTTPException(status_code=400, detail="month is required (YYYY-MM)")
     entity_ids = await _scope_entity_ids(current_user, entity_id, include_descendants)
-    items, _ = await _load_rows(entity_ids, month)
+    items, _ = await _load_rows(entity_ids, month, employee_ids=employee_ids)
     if not items:
         raise HTTPException(status_code=404, detail=f"No generated payroll found for {month}.")
 
@@ -515,7 +518,7 @@ async def full_monthly_workbook(entity_id: Optional[str] = None, month: str = ""
     # 1) Summary (first sheet)
     ws_sum = wb.active
     ws_sum.title = _safe_sheet("SUMMARY", used)
-    group_rows, grand, _ = await _build_summary_data(entity_ids, month)
+    group_rows, grand, _ = await _build_summary_data(entity_ids, month, employee_ids)
     S.build_summary_statement(ws_sum, month=month, group_rows=group_rows, grand=grand)
 
     # 2) Detailed statement per (entity, group) — templated staff get their own

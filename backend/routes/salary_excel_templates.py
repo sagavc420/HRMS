@@ -15,7 +15,7 @@ from typing import List, Optional, Any
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from database import db
 from auth import get_current_user
@@ -29,6 +29,7 @@ from helpers.excel_salary import (
 )
 from helpers.excel_payroll import (
     assign_excel_templates, build_template_rows, compute_template_fv, DERIVED_KEYS,
+    apply_cell_overrides, mapped_financials,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ class ColumnIn(BaseModel):
     formula: Optional[str] = None
     constant: Optional[Any] = None
     sample: Optional[Any] = None
+    role: Optional[str] = None      # basic|da|hra|gross|deductions|net|present_days (for mapping)
 
 
 class TemplateUpdate(BaseModel):
@@ -83,12 +85,19 @@ class PreviewIn(BaseModel):
     month: Optional[str] = None
 
 
+class PreviewDraftIn(BaseModel):
+    employee_id: str
+    month: Optional[str] = None
+    columns: List[ColumnIn]
+
+
 class GenerateIn(BaseModel):
     month: str
 
 
 class TemplateEditIn(BaseModel):
-    overrides: dict = {}
+    edits: dict = {}            # {col_letter: value} — full desired override state
+    overrides: dict = {}        # legacy: {field_key: value}
     dry_run: bool = False
     persist_to_master: bool = False
 
@@ -267,7 +276,8 @@ async def payroll_view(month: str, mode: str = "payroll",
     ov_docs = await db.salary_excel_template_overrides.find({"month": month}, {"_id": 0}).to_list(20000)
     ov_index = {}
     for d in ov_docs:
-        ov_index.setdefault(d["template_id"], {})[d["employee_id"]] = d.get("overrides") or {}
+        ov_index.setdefault(d["template_id"], {})[d["employee_id"]] = {
+            "field": d.get("overrides") or {}, "cell": d.get("cell_overrides") or {}}
 
     groups = {}
     for e in emps:
@@ -306,16 +316,57 @@ async def _resolve_payroll_template(payroll_id: str, current_user: dict):
     return p, emp, assign.get(emp["employee_id"])
 
 
-def _edit_columns(tmpl: dict, fv: dict, row: dict) -> list:
+def _edit_columns(tmpl: dict, row: dict, field_ov: dict, cell_ov: dict) -> list:
+    """Every numeric/formula/derived column is editable. Input fields feed the formulas;
+    other columns (formula/derived/constant) accept a final per-cell value that overrides
+    the calculation. Text columns stay read-only."""
+    field_ov = field_ov or {}
+    cell_ov = cell_ov or {}
     cols = []
     for c in tmpl["columns"]:
         fk = c.get("field_key")
-        editable = c["kind"] == "field" and fk in NUM_KEYS and fk not in DERIVED_KEYS
-        cols.append({"col_letter": c["col_letter"], "header": c["header"], "kind": c["kind"],
-                     "field_key": fk, "editable": editable,
-                     "value": row.get(c["col_letter"]),
-                     "input": (fv.get(fk) if editable else None)})
+        cl = c["col_letter"]
+        is_text = c["kind"] == "field" and fk in TEXT_KEYS
+        is_input = c["kind"] == "field" and fk in NUM_KEYS and fk not in DERIVED_KEYS
+        overridden = (cl in cell_ov) or (is_input and fk in field_ov)
+        cols.append({"col_letter": cl, "header": c["header"], "kind": c["kind"],
+                     "field_key": fk, "role": c.get("role"),
+                     "editable": not is_text, "input_field": is_input,
+                     "overridden": overridden, "value": row.get(cl)})
     return cols
+
+
+def _edits_map(tmpl: dict, field_ov: dict, cell_ov: dict) -> dict:
+    """Current override state keyed by column letter (for the editor to pre-fill)."""
+    edits = {}
+    for c in tmpl["columns"]:
+        cl, fk = c["col_letter"], c.get("field_key")
+        if cl in (cell_ov or {}):
+            edits[cl] = cell_ov[cl]
+        elif c["kind"] == "field" and fk in (field_ov or {}):
+            edits[cl] = field_ov[fk]
+    return edits
+
+
+def _split_edits(tmpl: dict, edits: dict) -> tuple:
+    """Classify {col_letter: value} edits into input-field overrides (feed formulas) and
+    final per-cell overrides (a typed value wins)."""
+    by_letter = {c["col_letter"]: c for c in tmpl["columns"]}
+    field_ov, cell_ov = {}, {}
+    for cl, v in (edits or {}).items():
+        col = by_letter.get(cl)
+        if not col or v in (None, ""):
+            continue
+        try:
+            val = float(v)
+        except (TypeError, ValueError):
+            continue
+        fk = col.get("field_key")
+        if col["kind"] == "field" and fk in NUM_KEYS and fk not in DERIVED_KEYS:
+            field_ov[fk] = val
+        else:
+            cell_ov[cl] = val
+    return field_ov, cell_ov
 
 
 @router.get("/salary-excel-templates/payroll-edit/{payroll_id}")
@@ -331,27 +382,30 @@ async def payroll_template_edit_get(payroll_id: str, current_user: dict = Depend
     cla_cfg = await get_cla_cfg(emp.get("entity_id"))
     ovdoc = await db.salary_excel_template_overrides.find_one(
         {"template_id": tmpl["template_id"], "employee_id": emp["employee_id"], "month": month}, {"_id": 0})
-    overrides = (ovdoc or {}).get("overrides") or {}
+    field_ov = (ovdoc or {}).get("overrides") or {}
+    cell_ov = (ovdoc or {}).get("cell_overrides") or {}
     md = _month_days(month)
-    fv = compute_template_fv(emp, month, cla_cfg, overrides, md, payroll=p)
+    fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
     engine = _engine_for(tmpl)
     try:
         row = engine.compute(fv, text_values(emp))
     finally:
         engine.close()
+    apply_cell_overrides(row, cell_ov)
     return {"covered": True,
             "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
             "month": month,
             "employee": {"employee_id": emp["employee_id"], "name": full_name(emp),
                          "designation": emp.get("designation", "")},
-            "columns": _edit_columns(tmpl, fv, row), "overrides": overrides}
+            "columns": _edit_columns(tmpl, row, field_ov, cell_ov),
+            "edits": _edits_map(tmpl, field_ov, cell_ov)}
 
 
 @router.post("/salary-excel-templates/payroll-edit/{payroll_id}")
 async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
                                      current_user: dict = Depends(get_current_user)):
     """Recalculate (dry_run) or save per-month template edits for one templated employee.
-    Formula columns recompute automatically from the edited inputs."""
+    Input-field edits feed the formulas; any column can also be pinned to a final typed value."""
     _require_manage(current_user)
     p, emp, tmpl = await _resolve_payroll_template(payroll_id, current_user)
     if not emp or not tmpl:
@@ -359,33 +413,39 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
     from routes.payroll import get_cla_cfg
     month = p.get("month")
     cla_cfg = await get_cla_cfg(emp.get("entity_id"))
-    clean = {}
-    for k, v in (body.overrides or {}).items():
-        if k in NUM_KEYS and k not in DERIVED_KEYS and v not in (None, ""):
-            try:
-                clean[k] = float(v)
-            except (TypeError, ValueError):
-                pass
+    # Prefer the new col-letter edits; fall back to the legacy field-key overrides.
+    if body.edits:
+        field_ov, cell_ov = _split_edits(tmpl, body.edits)
+    else:
+        field_ov, cell_ov = {}, {}
+        for k, v in (body.overrides or {}).items():
+            if k in NUM_KEYS and k not in DERIVED_KEYS and v not in (None, ""):
+                try:
+                    field_ov[k] = float(v)
+                except (TypeError, ValueError):
+                    pass
     md = _month_days(month)
-    fv = compute_template_fv(emp, month, cla_cfg, clean, md, payroll=p)
+    fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
     engine = _engine_for(tmpl)
     try:
         row = engine.compute(fv, text_values(emp))
     finally:
         engine.close()
+    apply_cell_overrides(row, cell_ov)
 
     persisted = []
     if not body.dry_run:
         now = datetime.now(timezone.utc).isoformat()
         await db.salary_excel_template_overrides.update_one(
             {"template_id": tmpl["template_id"], "employee_id": emp["employee_id"], "month": month},
-            {"$set": {"overrides": clean, "updated_at": now, "updated_by": current_user.get("user_id")},
+            {"$set": {"overrides": field_ov, "cell_overrides": cell_ov,
+                      "updated_at": now, "updated_by": current_user.get("user_id")},
              "$setOnInsert": {"template_id": tmpl["template_id"],
                               "employee_id": emp["employee_id"], "month": month}},
             upsert=True)
         if body.persist_to_master:
             emp_update = {}
-            for k, v in clean.items():
+            for k, v in field_ov.items():
                 mk = MASTER_FIELD_MAP.get(k)
                 if mk:
                     emp_update[mk] = v
@@ -397,8 +457,9 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
 
     return {"covered": True,
             "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
-            "month": month, "columns": _edit_columns(tmpl, fv, row),
-            "overrides": clean, "persisted": persisted, "dry_run": body.dry_run}
+            "month": month, "columns": _edit_columns(tmpl, row, field_ov, cell_ov),
+            "edits": _edits_map(tmpl, field_ov, cell_ov),
+            "persisted": persisted, "dry_run": body.dry_run}
 
 
 # ---------- list / detail ----------
@@ -416,6 +477,26 @@ async def get_template(template_id: str, current_user: dict = Depends(get_curren
     if not doc:
         raise HTTPException(status_code=404, detail="Template not found")
     return _public(doc)
+
+
+def _rewrite_workbook_cells(file_b64: str, sheet: str, prow: int, columns: list) -> str:
+    """Write each column's edited formula/constant into the pattern row of the stored workbook
+    so the compute engine (which reads the workbook) uses the new formulas. Field columns are
+    left untouched — the engine fills their value at run time."""
+    raw = decode_file(file_b64)
+    wb = load_workbook(io.BytesIO(raw))
+    ws = wb[sheet] if sheet in wb.sheetnames else wb.active
+    for c in columns:
+        cell = f"{c['col_letter']}{int(prow)}"
+        if c.get("kind") == "formula" and c.get("formula") not in (None, ""):
+            f = str(c["formula"]).strip()
+            ws[cell] = f if f.startswith("=") else ("=" + f)
+        elif c.get("kind") == "constant":
+            ws[cell] = c.get("constant")
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return encode_file(out.read())
 
 
 # ---------- update ----------
@@ -441,6 +522,12 @@ async def update_template(template_id: str, body: TemplateUpdate,
         "columns": _clean_columns(body.columns),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    # Persist edited formulas/constants back into the workbook so computations use them.
+    try:
+        update["file_b64"] = _rewrite_workbook_cells(
+            existing["file_b64"], existing["sheet_name"], existing["pattern_row"], update["columns"])
+    except Exception as e:
+        logger.warning("Workbook rewrite skipped for %s: %s", template_id, e)
     await db.salary_excel_templates.update_one({"template_id": template_id}, {"$set": update})
     await log_audit(current_user, "update", "salary_excel_template", template_id,
                     f"Updated Excel salary template '{update['name']}'")
@@ -505,6 +592,38 @@ async def preview_template(template_id: str, body: PreviewIn,
                        "appointment_type": emp.get("appointment_type", ""),
                        "category": emp.get("category", ""), "department": emp.get("department", "")}
     return out
+
+
+@router.post("/salary-excel-templates/{template_id}/preview-draft")
+async def preview_template_draft(template_id: str, body: PreviewDraftIn,
+                                 current_user: dict = Depends(get_current_user)):
+    """Live preview for the editor: compute one employee's row using the PROPOSED (unsaved)
+    columns/formulas, so HR can confirm a formula edit before saving."""
+    _require_manage(current_user)
+    doc = await db.salary_excel_templates.find_one({"template_id": template_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Template not found")
+    role = (current_user.get("role") or "").lower()
+    q = {"employee_id": body.employee_id}
+    if role != "super_admin" and current_user.get("entity_id"):
+        q["entity_id"] = {"$in": await get_descendant_entity_ids(current_user["entity_id"])}
+    emp = await db.employees.find_one(q, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
+    cols = _clean_columns(body.columns)
+    try:
+        new_b64 = _rewrite_workbook_cells(doc["file_b64"], doc["sheet_name"], doc["pattern_row"], cols)
+    except Exception:
+        new_b64 = doc["file_b64"]
+    fv = await _employee_fv_preview(emp, body.month)
+    engine = TemplateEngine(decode_file(new_b64), doc["sheet_name"], doc["pattern_row"], cols)
+    try:
+        row = engine.compute(fv, text_values(emp))
+    finally:
+        engine.close()
+    return {"values": {c["col_letter"]: row.get(c["col_letter"]) for c in cols},
+            "employee": {"employee_id": emp["employee_id"], "name": full_name(emp),
+                         "designation": emp.get("designation", "")}}
 
 
 # ---------- overlap / lock ----------
@@ -632,12 +751,14 @@ async def generate_workbook(template_id: str, body: GenerateIn,
         _cla_map = await cla_cfg_map([e.get("entity_id") for e in chosen])
         ov_docs = await db.salary_excel_template_overrides.find(
             {"template_id": template_id, "month": month}, {"_id": 0}).to_list(20000)
-        ov_by_emp = {d["employee_id"]: (d.get("overrides") or {}) for d in ov_docs}
+        ov_by_emp = {d["employee_id"]: d for d in ov_docs}
         for e in chosen:
+            od = ov_by_emp.get(e["employee_id"]) or {}
             fv = compute_template_fv(e, month, _cla_map.get(e.get("entity_id")),
-                                     ov_by_emp.get(e["employee_id"]), md,
+                                     od.get("overrides") or {}, md,
                                      payroll=pay_by_emp.get(e["employee_id"]))
             row = engine.compute(fv, text_values(e))
+            apply_cell_overrides(row, od.get("cell_overrides") or {})
             ws.append([row.get(c["col_letter"]) for c in doc["columns"]])
     finally:
         engine.close()

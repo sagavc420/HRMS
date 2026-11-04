@@ -82,13 +82,58 @@ async def covered_employee_ids(emps: List[dict]) -> set:
 
 def _public_columns(template: dict) -> list:
     return [{"col_letter": c["col_letter"], "header": c["header"], "kind": c["kind"],
-             "field_key": c.get("field_key")} for c in template["columns"]]
+             "field_key": c.get("field_key"), "role": c.get("role")} for c in template["columns"]]
 
 
-# Field-catalog keys that are DERIVED (computed) and must not be hand-edited as inputs.
+# Field-catalog keys that are DERIVED (computed) and must not be hand-edited as INPUTS.
+# (They can still be overridden as final cell values — see cell_overrides.)
 DERIVED_KEYS = {"present_days", "monthly_days", "ctc_basic", "ctc_gross_basic",
                 "ctc_da", "ctc_hra", "ctc_gross", "basic_da", "gross_earned",
                 "total_deductions", "net"}
+
+# Map a column (by explicit role, else its field_key) to a standard payroll figure so the
+# Payroll records table / stat cards / reports can reflect the TEMPLATE's own numbers.
+_ROLE_BY_FIELDKEY = {
+    "gross_earned": "gross", "ctc_gross": "gross",
+    "net": "net", "total_deductions": "deductions",
+    "basic": "basic", "ctc_basic": "basic",
+    "da": "da", "hra": "hra", "present_days": "present_days",
+}
+
+
+def mapped_financials(cols: list, row: dict) -> dict:
+    """Pick out {basic,da,hra,gross,deductions,net,present_days} from a template row using each
+    column's explicit `role` (preferred) or its field_key, so other screens can show the same
+    figures the template sheet shows."""
+    m = {}
+    for c in cols:
+        r = c.get("role")
+        if r and r not in m:
+            v = row.get(c["col_letter"])
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                m[r] = v
+    for c in cols:
+        r = _ROLE_BY_FIELDKEY.get(c.get("field_key"))
+        if r and r not in m:
+            v = row.get(c["col_letter"])
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                m[r] = v
+    return m
+
+
+def apply_cell_overrides(row: dict, cell_ov: Optional[dict]) -> dict:
+    """Overlay HR's final per-cell edits (by column letter) onto a computed row. A manual value
+    wins over the formula/derived result so any last-minute adjustment sticks."""
+    if not cell_ov:
+        return row
+    for cl, v in cell_ov.items():
+        if v in (None, ""):
+            continue
+        try:
+            row[cl] = float(v)
+        except (TypeError, ValueError):
+            pass
+    return row
 
 
 def _apply_overrides(fv: dict, overrides: Optional[dict]) -> dict:
@@ -132,28 +177,31 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
                         month: str, mode: str, cla_map: dict,
                         overrides_by_emp: Optional[dict] = None) -> Tuple[list, list, dict]:
     """Compute (columns, rows, totals) for one template's employees.
-    Both modes compute from the employee's master salary (same as the preview) so the
-    numbers always match. mode='payroll' also applies any per-month HR edits; mode='live'
-    recalculates fresh from master, ignoring edits."""
+    When a payroll record exists the row uses its ACTUAL figures/days; otherwise a full-month
+    fallback is shown (generated=False). mode='payroll' also applies HR edits — both input-field
+    edits (feed formulas) and final per-cell edits (a typed value wins). mode='live' ignores edits.
+    Each row carries `mapped` (basic/gross/deductions/net/present_days) for other screens."""
     cols = template["columns"]
     engine = TemplateEngine(decode_file(template["file_b64"]), template["sheet_name"],
                             template["pattern_row"], cols)
     rows = []
     md = _month_days(month)
     ov_map = overrides_by_emp or {}
+    pub_cols = _public_columns(template)
     try:
         for e in emps:
-            # Templated staff are shown even when their payroll isn't generated yet
-            # (full-month figures, flagged generated=False). When a payroll record exists,
-            # earnings/days are prorated to its actual payable days.
             pr = payroll_by_emp.get(e["employee_id"])
             cla_cfg = cla_map.get(e.get("entity_id"))
-            ov = ov_map.get(e["employee_id"]) if mode != "live" else None
+            od = ov_map.get(e["employee_id"]) if mode != "live" else None
+            field_ov = (od or {}).get("field") or {}
+            cell_ov = (od or {}).get("cell") or {}
             pr_for_calc = pr if mode != "live" else None
-            fv = compute_template_fv(e, month, cla_cfg, ov, md, payroll=pr_for_calc)
+            fv = compute_template_fv(e, month, cla_cfg, field_ov, md, payroll=pr_for_calc)
             row = engine.compute(fv, text_values(e))
+            apply_cell_overrides(row, cell_ov)
             rows.append({"employee_id": e["employee_id"], "name": full_name(e),
-                         "values": row, "generated": bool(pr)})
+                         "values": row, "generated": bool(pr),
+                         "mapped": mapped_financials(pub_cols, row)})
     finally:
         engine.close()
 
@@ -165,4 +213,4 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
         nums = [v for v in nums if isinstance(v, (int, float)) and not isinstance(v, bool)]
         if nums:
             totals[c["col_letter"]] = int(round(sum(nums)))
-    return _public_columns(template), rows, totals
+    return pub_cols, rows, totals

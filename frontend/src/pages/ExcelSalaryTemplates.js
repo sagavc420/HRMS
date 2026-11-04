@@ -105,9 +105,14 @@ export default function ExcelSalaryTemplates() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [liveEmp, setLiveEmp] = useState('');
+  const [liveVals, setLiveVals] = useState(null);
+  const [liveBusy, setLiveBusy] = useState(false);
 
   const openEditor = (t) => {
     setEditing(t);
+    setLiveEmp(''); setLiveVals(null); setEmpQuery('');
+    fetchSampleEmps('');
     setForm({
       name: t.name || '',
       description: t.description || '',
@@ -120,7 +125,26 @@ export default function ExcelSalaryTemplates() {
       columns: (t.columns || []).map(c => ({ ...c })),
     });
   };
-  const closeEditor = () => { setEditing(null); setForm(null); };
+  const closeEditor = () => { setEditing(null); setForm(null); setLiveEmp(''); setLiveVals(null); };
+
+  const runLivePreview = async (empId) => {
+    setLiveEmp(empId);
+    if (!empId || !editing || !form) { setLiveVals(null); return; }
+    setLiveBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-excel-templates/${editing.template_id}/preview-draft`, {
+        method: 'POST', headers: jsonHeaders(), credentials: 'include',
+        body: JSON.stringify({ employee_id: empId, columns: form.columns.map((c, i) => ({
+          index: c.index ?? i + 1, col_letter: c.col_letter, header: c.header, kind: c.kind,
+          field_key: c.kind === 'field' ? c.field_key : null, formula: c.formula || null,
+          constant: c.constant ?? null, role: c.role || null,
+        })) }),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Preview failed');
+      setLiveVals(d.values || {});
+    } catch (e) { toast.error(e.message); setLiveVals(null); } finally { setLiveBusy(false); }
+  };
 
   const setCol = (i, patch) => setForm(f => ({ ...f, columns: f.columns.map((c, idx) => idx === i ? { ...c, ...patch } : c) }));
 
@@ -132,6 +156,7 @@ export default function ExcelSalaryTemplates() {
 
   const saveEditor = async () => {
     setSaving(true);
+    const wasLocked = !!editing.locked;
     try {
       const body = {
         name: form.name.trim(), description: form.description,
@@ -141,18 +166,28 @@ export default function ExcelSalaryTemplates() {
           index: c.index ?? i + 1, col_letter: c.col_letter, header: c.header,
           kind: c.kind, field_key: c.kind === 'field' ? c.field_key : null,
           formula: c.formula || null, constant: c.constant ?? null, sample: c.sample ?? null,
+          role: c.role || null,
         })),
       };
+      if (wasLocked) {
+        await fetch(`${API_URL}/api/salary-excel-templates/${editing.template_id}/unlock`, { method: 'POST', headers: jsonHeaders(), credentials: 'include' });
+      }
       const res = await fetch(`${API_URL}/api/salary-excel-templates/${editing.template_id}`, {
         method: 'PUT', headers: jsonHeaders(), credentials: 'include', body: JSON.stringify(body),
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Save failed');
-      toast.success('Template saved');
+      if (wasLocked) {
+        await fetch(`${API_URL}/api/salary-excel-templates/${editing.template_id}/lock`, { method: 'POST', headers: jsonHeaders(), credentials: 'include' });
+      }
+      toast.success(wasLocked ? 'Template saved (re-locked)' : 'Template saved');
       closeEditor();
       load();
     } catch (e) {
       toast.error(e.message || 'Save failed');
+      if (wasLocked) {
+        try { await fetch(`${API_URL}/api/salary-excel-templates/${editing.template_id}/lock`, { method: 'POST', headers: jsonHeaders(), credentials: 'include' }); } catch { /* keep going */ }
+      }
     } finally {
       setSaving(false);
     }
@@ -332,7 +367,7 @@ export default function ExcelSalaryTemplates() {
                 <Button size="sm" variant="outline" onClick={() => openPreview(t)} data-testid={`preview-btn-${t.template_id}`}>
                   <Eye className="w-4 h-4 mr-1" /> Preview
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => openEditor(t)} disabled={t.locked} data-testid={`edit-btn-${t.template_id}`}>
+                <Button size="sm" variant="outline" onClick={() => openEditor(t)} data-testid={`edit-btn-${t.template_id}`}>
                   <Pencil className="w-4 h-4 mr-1" /> Edit
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => toggleLock(t)} data-testid={`lock-btn-${t.template_id}`}>
@@ -514,7 +549,20 @@ export default function ExcelSalaryTemplates() {
               </div>
 
               <div>
-                <p className="text-sm font-semibold text-slate-700 mb-2">Columns ({form.columns.length})</p>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-2">
+                  <p className="text-sm font-semibold text-slate-700">Columns ({form.columns.length})</p>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-500">Live example:</span>
+                    <Select value={liveEmp} onValueChange={runLivePreview}>
+                      <SelectTrigger className="h-8 w-[200px] text-xs" data-testid="live-preview-emp"><SelectValue placeholder="Pick an employee…" /></SelectTrigger>
+                      <SelectContent>
+                        {sampleEmps.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{e.name} · {e.employee_id}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    {liveEmp && <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => runLivePreview(liveEmp)} disabled={liveBusy} data-testid="live-preview-refresh">{liveBusy ? 'Computing…' : 'Recompute'}</Button>}
+                  </div>
+                </div>
+                {liveEmp && <p className="text-[11px] text-indigo-600 mb-2" data-testid="live-preview-hint">Numbers on the right show this employee computed with your current formulas — edit a formula and Recompute to verify before saving.</p>}
                 <div className="space-y-2">
                   {form.columns.map((c, i) => (
                     <div key={i} className="rounded-lg border bg-white p-2.5 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`col-row-${i}`}>
@@ -523,7 +571,7 @@ export default function ExcelSalaryTemplates() {
                         <span className="text-[10px] text-slate-400">cell {c.col_letter} · e.g. {money(c.sample)}</span>
                       </div>
                       <Select value={c.kind} onValueChange={(v) => setCol(i, { kind: v })}>
-                        <SelectTrigger className="h-8 sm:w-[190px] text-xs" data-testid={`col-kind-${i}`}><SelectValue /></SelectTrigger>
+                        <SelectTrigger className="h-8 sm:w-[150px] text-xs" data-testid={`col-kind-${i}`}><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="field">{KIND_LABEL.field}</SelectItem>
                           <SelectItem value="formula">{KIND_LABEL.formula}</SelectItem>
@@ -547,16 +595,39 @@ export default function ExcelSalaryTemplates() {
                           </Select>
                         )}
                         {c.kind === 'formula' && (
-                          <code className="block text-[11px] bg-indigo-50 text-indigo-700 rounded px-2 py-1.5 truncate" data-testid={`col-formula-${i}`}>{c.formula}</code>
+                          <Input value={c.formula || ''} onChange={e => setCol(i, { formula: e.target.value })}
+                            className="h-8 text-[11px] font-mono bg-indigo-50 text-indigo-700 border-indigo-200"
+                            placeholder="=D2+E2+F2" data-testid={`col-formula-${i}`} />
                         )}
                         {c.kind === 'constant' && (
                           <Input value={c.constant ?? ''} onChange={e => setCol(i, { constant: e.target.value })} className="h-8 text-xs" placeholder="Fixed value" data-testid={`col-constant-${i}`} />
                         )}
                       </div>
+                      {c.kind !== 'field' || numFields.some(f => f.key === c.field_key) ? (
+                        <Select value={c.role || '__none'} onValueChange={(v) => setCol(i, { role: v === '__none' ? null : v })}>
+                          <SelectTrigger className="h-8 sm:w-[128px] text-xs" data-testid={`col-role-${i}`}><SelectValue placeholder="Maps to…" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none">— no mapping —</SelectItem>
+                            <SelectItem value="basic">Basic</SelectItem>
+                            <SelectItem value="da">DA</SelectItem>
+                            <SelectItem value="hra">HRA</SelectItem>
+                            <SelectItem value="gross">Gross</SelectItem>
+                            <SelectItem value="deductions">Deductions</SelectItem>
+                            <SelectItem value="net">Net</SelectItem>
+                            <SelectItem value="present_days">Present days</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      ) : <div className="sm:w-[128px]" />}
+                      {liveEmp ? (
+                        <span className="sm:w-24 text-right text-xs font-semibold text-slate-700 tabular-nums shrink-0" data-testid={`col-live-${i}`}>
+                          {liveVals && c.col_letter in liveVals ? (typeof liveVals[c.col_letter] === 'number' ? money(liveVals[c.col_letter]) : String(liveVals[c.col_letter] ?? '—')) : '—'}
+                        </span>
+                      ) : null}
                       <Badge className={`${KIND_COLOR[c.kind]} shrink-0`}>{c.kind}</Badge>
                     </div>
                   ))}
                 </div>
+                <p className="text-[11px] text-slate-400 mt-2">Tip: "Maps to" lets a formula column (e.g. Gross/Net) feed the Payroll records, stat cards and reports so every screen shows the same number as this sheet.</p>
               </div>
             </div>
           )}
