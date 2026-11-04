@@ -87,6 +87,27 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const showTemplatePicker = !isEmployee && (canApprovePayroll || canEditPayroll || canGeneratePayroll);
   const tmoney = (v) => (typeof v === 'number' ? v.toLocaleString('en-IN', { maximumFractionDigits: 0 }) : (v ?? '—'));
 
+  // Template-wise scoping: which staff belong to each template, and the staff the
+  // currently selected option (Default vs a specific template) should act on.
+  const coveredIds = useMemo(() => {
+    const s = new Set();
+    (templateView?.templates || []).forEach(t => (t.rows || []).forEach(r => s.add(r.employee_id)));
+    return s;
+  }, [templateView]);
+  const templateEmpIds = useMemo(() => {
+    const m = {};
+    (templateView?.templates || []).forEach(t => { m[t.template_id] = new Set((t.rows || []).map(r => r.employee_id)); });
+    return m;
+  }, [templateView]);
+  const scopedEmployees = useMemo(() => {
+    if (selectedTemplate === 'default') return employees.filter(e => !coveredIds.has(e.employee_id));
+    const ids = templateEmpIds[selectedTemplate];
+    return ids ? employees.filter(e => ids.has(e.employee_id)) : [];
+  }, [employees, coveredIds, templateEmpIds, selectedTemplate]);
+  const selectedTemplateName = selectedTemplate === 'default'
+    ? 'Default (standard salary)'
+    : ((templateView?.templates || []).find(t => t.template_id === selectedTemplate)?.name || 'template');
+
   // Load the month's template-wise sheets so the Records view can switch between the
   // standard (Default) sheet and each custom Excel template (e.g. Gurumauli).
   useEffect(() => {
@@ -131,10 +152,10 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     } catch (e) { toast.error(e.message); } finally { setTmplDownloading(false); }
   };
 
-  // Filter option lists sourced live from the master-data staff list (includes child wings).
-  const filterByCategory = useCallback((cat) => employees.filter(e =>
+  // Filter the staff available to the generate controls (scoped to the selected template).
+  const filterByCategory = useCallback((cat) => scopedEmployees.filter(e =>
     cat === 'all' || (e.category || '').trim().toLowerCase() === cat.toLowerCase()
-  ), [employees]);
+  ), [scopedEmployees]);
 
   const categoryOptions = useMemo(() => Array.from(
     new Set(employees.map(e => (e.category || '').trim()).filter(Boolean))
@@ -518,11 +539,6 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     return name.includes(searchTerm.toLowerCase()) || pay.employee_id.toLowerCase().includes(searchTerm.toLowerCase());
   });
 
-  const coveredIds = useMemo(() => {
-    const s = new Set();
-    (templateView?.templates || []).forEach(t => (t.rows || []).forEach(r => s.add(r.employee_id)));
-    return s;
-  }, [templateView]);
   // Default-mode stats exclude template-covered staff so they match the standard Review Sheet.
   const defaultRecords = filtered.filter(p => !coveredIds.has(p.employee_id));
   const totalGross = defaultRecords.reduce((s, p) => s + (p.gross_salary || 0), 0);
@@ -594,7 +610,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                         <Label>Employee</Label>
                         <Select value={formData.employee_id} onValueChange={v => setFormData({...formData, employee_id: v})}>
                           <SelectTrigger data-testid="select-employee"><SelectValue placeholder="Select employee" /></SelectTrigger>
-                          <SelectContent>{employees.map(emp => (<SelectItem key={emp.employee_id} value={emp.employee_id}>{fullName(emp)} - {formatCurrency(emp.basic_salary)}</SelectItem>))}</SelectContent>
+                          <SelectContent>{scopedEmployees.map(emp => (<SelectItem key={emp.employee_id} value={emp.employee_id}>{fullName(emp)} - {formatCurrency(emp.basic_salary)}</SelectItem>))}</SelectContent>
                         </Select>
                       </div>
                       <div className="space-y-2">
@@ -617,7 +633,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   <DialogContent>
                     <DialogHeader><DialogTitle>Bulk Generate Payroll</DialogTitle></DialogHeader>
                     <div className="space-y-4 mt-4">
-                      <p className="text-sm text-slate-600">Generate payroll for all active employees in <strong>{selectedEntity?.name || 'selected institute'}</strong> for <strong>{formatMonth(monthFilter)}</strong>.</p>
+                      <p className="text-sm text-slate-600">Generate payroll for <strong>{selectedTemplateName}</strong> staff in <strong>{selectedEntity?.name || 'selected institute'}</strong> for <strong>{formatMonth(monthFilter)}</strong>.</p>
                       <div className="space-y-1.5">
                         <Label>Staff Category</Label>
                         <Select value={bulkCategory} onValueChange={setBulkCategory}>
@@ -674,17 +690,17 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 </Dialog>
               </div>
             )}
-            {isFinance && sheetLocked && (
+            {isFinance && sheetLocked && selectedTemplate === 'default' && (
               <Button variant="outline" onClick={handleBankExport} data-testid="bank-export-btn">
                 <Download className="w-4 h-4 mr-1.5" />Bank Export
               </Button>
             )}
-            {(canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
+            {selectedTemplate === 'default' && (canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
               <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => setStmtOpen(true)} data-testid="dl-statement-open">
                 <Download className="w-4 h-4 mr-1.5" />Salary Statement
               </Button>
             )}
-            {(canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
+            {selectedTemplate === 'default' && (canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
               <Button variant="outline" className="border-purple-500 text-purple-700 hover:bg-purple-50" onClick={() => setReportsOpen(true)} data-testid="dl-reports-open">
                 <Download className="w-4 h-4 mr-1.5" />Monthly Reports
               </Button>
