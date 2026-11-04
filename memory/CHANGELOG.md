@@ -1581,3 +1581,21 @@ across seeded Oct-2026 scenarios + Excel export + UI render.
    shown as `–` = Pending). Summary now also prints `TOT` beside `PAY`.
 - Legend updated (P/WO/HO/CL/ML/DL/CO/LWP/–/PAY/Dur). Frontend `cellColor()` colours combined cells
   (½P½CL amber, LWP red, pending `–` grey). Excel summary row rebuilt to match.
+
+---
+## 2026-06 — Excel Salary Template ↔ Payroll full parity (Iter 113)
+Custom locked Excel templates (e.g. Gurumauli/Fixture2) now behave like Default Payroll but scoped to their own staff & using their own template format.
+
+**Backend**
+- `helpers/excel_payroll.py`: added `template_mapped_by_emp(month, emps, payroll_by_emp)` returning `{emp_id: mapped figures}` (role-based + HR field/cell overrides) via the same `build_template_rows` path the on-screen sheet uses.
+- `routes/salary_reports.py`: `_load_rows(..., employee_ids=...)` now overlays each template-covered row's payroll with the template's mapped figures (gross_salary/net_salary/basic_salary/da/hra/total_deductions/payable_days). Derives `total_deductions = gross − net` when the template has no deductions-role column. Added `employee_ids` to `pf` & `pt` reports (net-pay/summary/workbook already had it). → Bank file / summary / workbook now MATCH the template sheet (verified: Fix27 net 29619, Fix31 32933, TOTAL 62552).
+- Formula editing is workbook-aware: PUT rewrites workbook cells (`_rewrite_workbook_cells`); `preview-draft` endpoint gives a live single-employee example with proposed formulas before saving.
+- Template `payroll-edit` makes EVERY column editable for the month (manual value wins; input fields feed formulas, calculated cells can be pinned).
+
+**Frontend**
+- `ExcelSalaryTemplates.js`: editor now has editable formula inputs (`col-formula-*`), a per-column role "Maps to" select (`col-role-*`), and a Live-example employee picker (`live-preview-emp`) showing per-column computed values (`col-live-*`). `saveEditor` does seamless unlock→PUT→re-lock for locked templates and now PRESERVES `entity_ids` (was wiping scope) and sends `role`. Dialog widened to max-w-5xl + wrapping col rows (overflow fixed).
+- `Payroll.js`: template Records table + stat cards use each row's `mapped` template figures; deductions derived as gross−net when no deductions column; Edit Payroll Attribute dialog all-columns-editable with "pinnable" badge; Monthly Reports/Salary Statement/Delete All scoped to the selected template's staff.
+
+**KNOWN FOLLOW-UP (deferred, not blocking):** saving a template month-edit does NOT write back to the raw payroll record, so an individual payslip / Salary History / Form-16 for a template staff still shows the Default-engine numbers (not the template figures). All template-mode surfaces (Records, sheet, edit dialog, reports, statement, bank file) are consistent.
+
+**Test fixtures:** template `Fixture2` (id `tmpl_fixture_test2`, appointment_type `FixtureExcelType`, entity `entity_a1b1dc51`), staff EMP_FIX27 (27 days, gen 2026-05), EMP_FIX31 (31 days, gen 2026-05), EMP_FIX_NOPAY (not generated). Month with data: 2026-05.

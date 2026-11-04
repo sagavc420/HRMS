@@ -173,6 +173,35 @@ def compute_template_fv(emp: dict, month: str, cla_cfg: Optional[dict],
     return _apply_overrides(fv, overrides)
 
 
+async def template_mapped_by_emp(month: str, emps: List[dict], payroll_by_emp: dict) -> dict:
+    """{employee_id: mapped figures} for every template-claimed employee for `month`, using the
+    same compute path (incl. HR field + cell overrides) as the on-screen template sheet. Lets
+    reports/statements show the TEMPLATE's own numbers instead of the raw payroll record."""
+    assign, _ = await assign_excel_templates(emps)
+    if not assign:
+        return {}
+    from routes.payroll import cla_cfg_map
+    cla_map = await cla_cfg_map([e.get("entity_id") for e in emps])
+    ov_docs = await db.salary_excel_template_overrides.find({"month": month}, {"_id": 0}).to_list(20000)
+    ov_index = {}
+    for d in ov_docs:
+        ov_index.setdefault(d["template_id"], {})[d["employee_id"]] = {
+            "field": d.get("overrides") or {}, "cell": d.get("cell_overrides") or {}}
+    groups = {}
+    for e in emps:
+        t = assign.get(e["employee_id"])
+        if t:
+            groups.setdefault(t["template_id"], {"tmpl": t, "emps": []})["emps"].append(e)
+    out = {}
+    for g in groups.values():
+        t = g["tmpl"]
+        _cols, rows, _tot = build_template_rows(t, g["emps"], payroll_by_emp, month, "payroll",
+                                                cla_map, ov_index.get(t["template_id"]))
+        for r in rows:
+            out[r["employee_id"]] = r.get("mapped") or {}
+    return out
+
+
 def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
                         month: str, mode: str, cla_map: dict,
                         overrides_by_emp: Optional[dict] = None) -> Tuple[list, list, dict]:

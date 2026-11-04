@@ -565,7 +565,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           employee_id: r.employee_id,
           basic_salary: m.basic ?? base.basic_salary ?? 0,
           gross_salary: m.gross ?? base.gross_salary ?? 0,
-          total_deductions: m.deductions ?? base.total_deductions ?? 0,
+          total_deductions: m.deductions ?? ((m.gross != null && m.net != null) ? Math.max(0, Math.round((m.gross - m.net) * 100) / 100) : (base.total_deductions ?? 0)),
           net_salary: m.net ?? base.net_salary ?? 0,
           present_days: m.present_days ?? base.present_days,
           _generated: r.generated,
@@ -1210,7 +1210,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                             <Badge variant="outline" className="ml-2 text-[10px] uppercase">{c.kind === 'formula' ? 'formula' : 'fixed'}</Badge>
                           )}
                           {!c.input_field && c.editable && (
-                            <Badge variant="outline" className="ml-1 text-[10px] uppercase border-amber-300 text-amber-700">override</Badge>
+                            <Badge variant="outline" className="ml-1 text-[10px] uppercase border-amber-300 text-amber-700">pinnable</Badge>
                           )}
                         </TableCell>
                         <TableCell className="text-right py-2">

@@ -158,6 +158,29 @@ async def _load_rows(entity_ids: List[str], month: str, *, category: Optional[st
         if covered:
             items = [it for it in items if it["emp"]["employee_id"] not in covered]
 
+    # When a template scope is explicitly requested (employee_ids set), make the report figures
+    # match the TEMPLATE sheet: overlay each row's generated payroll with the template's mapped
+    # (role-based + HR-overridden) numbers so the bank file / summary agree with what HR approved.
+    if employee_ids and items:
+        from helpers.excel_payroll import template_mapped_by_emp
+        pay_by_emp = {it["emp"]["employee_id"]: it["p"] for it in items}
+        mapped = await template_mapped_by_emp(month, [it["emp"] for it in items], pay_by_emp)
+        _FIELD = {"gross": "gross_salary", "net": "net_salary", "basic": "basic_salary",
+                  "da": "da", "hra": "hra", "deductions": "total_deductions"}
+        for it in items:
+            m = mapped.get(it["emp"]["employee_id"])
+            if not m:
+                continue
+            p = it["p"]
+            for mk, pk in _FIELD.items():
+                if mk in m:
+                    p[pk] = m[mk]
+            if "deductions" not in m and "gross" in m and "net" in m:
+                p["total_deductions"] = round(float(m["gross"]) - float(m["net"]), 2)
+            if "present_days" in m:
+                p["payable_days"] = m["present_days"]
+                p["present_days"] = m["present_days"]
+
     items.sort(key=lambda it: (
         it["emp"].get("display_order") if isinstance(it["emp"].get("display_order"), (int, float)) else 999999,
         (it["emp"].get("first_name") or "").lower(),

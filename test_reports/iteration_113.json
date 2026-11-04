@@ -1,0 +1,45 @@
+{
+  "summary": "Iter 113: end-to-end UI test (plus backend regression) of template-vs-default payroll parity on Fixture2 for 2026-05, Sanjay Ghodawat Junior College (entity_a1b1dc51). PASSED: login; Issue 1, where the sheet, Records table and stat cards agree (Fix 27: 27 days, Basic 23,000, Gross 30,000, Net 29,619; Records=3, Gross 95,866, Net 95,485); Issue 2, where in the template edit dialog column A is read-only and B to H are editable, HRA=3000 + Recalculate recomputes Gross, pinned Gross 31000 sticks, Save shows 'Template values saved for this month' and closes the dialog, the sheet, records and stats then show 31,000 / 30,413, and reopening keeps F=3000 and G=31000; Issue 3, where the formula inputs show =D2+E2+F2 and =G2, the roles show Gross and Net, the live example works, =G2-100 + Recompute lowers Net by 100, Save shows 'Template saved (re-locked)', and the change reaches payroll-view; Issue 4, where Net Pay and Workbook requests carry employee_ids=EMP_FIX27,EMP_FIX31,EMP_FIX_NOPAY in template mode and not in Default, Salary Statement in template mode POSTs /salary-excel-templates/tmpl_fixture_test2/generate with no dialog while Default opens the 'Download Salary Statement' dialog, and Delete All asks 'Delete ALL 2 ... for Fixture2' in template mode vs '1 ... for Sanjay Ghodawat Junior College' in Default (both dismissed). FAILED: the Monthly Reports content is not template-figure aligned (see the issue below). The fixture was restored afterwards: Net formula back to =G2 and Fix 27 edits back to {D:23000, G:30000}.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "/api/salary-reports/net-pay, /summary, /workbook (with employee_ids)", "issue": "Scoping works, but the figures come from the RAW payroll record, not the template's mapped/overridden values. Fix 27: Net Pay report pays 29,380.27, while the template sheet, Records and edit dialog show 29,619 (30,413 after the test edit). Fix 31: report 33,732.90 vs template 32,933. The template TOTAL is 95,485 (62,552 for the 2 generated rows), but the bank file total is 63,113.17. The bank transfer does not match the sheet HR approved, which breaks 'saved manual change must reflect everywhere for that month'.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "/api/salary-excel-templates/payroll-edit + payroll-view (apply_cell_overrides)", "issue": "Pinned cells are overlaid AFTER the formulas are evaluated, so dependent formulas never see the pinned value. With Gross pinned at 30000 and Net '=G2', Net = 29,619 (D+E+F) instead of 30,000. The row then shows Gross greater than Net while Deductions = 0, which is inconsistent. This matches the review request ('Net recomputes from inputs'), but it differs from how Excel works. Confirm it with the user, or feed pinned values into dependent formulas."},
+      {"endpoint": "PAY_FIX27 payroll record", "issue": "Saving a template edit does not update the payroll record (gross_salary 29,380.27 is unchanged). The salary slip (/api/payroll/{id}/slip), Salary History, Form 16 and the employee My Report will therefore show the old numbers."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ExcelSalaryTemplates editor dialog", "issue": "At 1920x1080 the content is wider than the sm:max-w-3xl dialog and the right side is clipped: Priority input, Department select, Recompute button, and the col-live-* values (e.g. '3', '20,00'). Use a wider dialog (max-w-5xl) or let the column rows wrap.", "selector": "[data-testid='editor-dialog']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Monthly Reports in template mode", "issue": "The frontend sends employee_ids correctly, but the downloaded figures are raw payroll figures, not template figures (see the backend critical issue).", "affected_selectors": ["dl-netpay-btn", "dl-full-pack-btn", "dl-summary-btn"]}
+    ],
+    "design_issues": [
+      {"screen": "Template edit dialog", "issues": ["The amber 'OVERRIDE' badge appears on Days, MonthDays and Net even when they are NOT overridden (edits only has D and G). It reads as 'already overridden'. Rename it to 'Pinnable', or show it only when c.overridden is true.", "Stat card Deductions shows ₹0 in template mode even though Gross minus Net = ₹381 (the template has no deductions-role column). Consider deriving deductions as gross minus net when no column maps to deductions."]},
+      {"screen": "Template editor live example", "issue_note": "The employee dropdown lists 50 staff in total, not the template's covered staff first, so Fix 27/31 were not among the first options.", "issues": ["Show the template's covered staff first in the live-example list."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter113_template_parity.py", "/app/test_reports/pytest/pytest_iter113.xml"],
+  "action_items": [
+    "HIGH: Make salary-reports (net-pay/summary/workbook/pf/pt) use the template's mapped figures plus per-cell overrides (payroll-view 'mapped') for template-covered staff, so the bank file and summary match the template sheet. test_net_pay_report_matches_template_net currently fails.",
+    "MEDIUM: When template edits are saved, sync the payroll record (gross/net/deductions/basic), or make the slip, history and View dialog read the template figures.",
+    "MEDIUM: Fix the horizontal overflow in the ExcelSalaryTemplates editor dialog.",
+    "LOW: Decide whether pinned cells should feed dependent formulas (Net '=G2' with Gross pinned).",
+    "LOW: Show the 'OVERRIDE' badge only for columns that are actually overridden. Derive template-mode Deductions when no deductions-role column exists.",
+    "LOW: saveEditor always sends entity_ids: [], which wipes any entity scoping a template had. Preserve editing.entity_ids."
+  ],
+  "critical_code_review_comments": [
+    "ExcelSalaryTemplates.saveEditor hardcodes entity_ids: []. Saving any entity-scoped template silently clears its entity scope.",
+    "In template mode, displayRecords includes not-generated rows (Fix NoPay), so the stat totals add a full month of figures for staff with no payroll. The sheet does the same, which is consistent, but the Records count (3) differs from Delete All's count (2). Consider labelling the cards.",
+    "Payroll.js is about 2,170 lines, far above the 700-line guideline. Split PayrollRecordsTab and its dialogs into separate files.",
+    "handleBulkDelete sends one DELETE per record in sequence and uses a search-filtered list, so 'Delete All' can delete only a subset."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter113_template_parity.py", "/app/backend/tests/_restore_iter113.py"],
+  "success_rate": {"backend": "83% (5/6)", "frontend": "95% (all requested UI flows passed; report content mismatch and editor overflow found)"},
+  "seed_data_creation": "None. During the test, Fix 27 edits were changed (F=3000, G=31000) and the Fixture2 Net formula was set to =G2-100. Both were RESTORED with _restore_iter113.py: Net '=G2', edits {D:23000, G:30000}, template re-locked. Nothing was generated or deleted.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login: POST /api/auth/login from the page, then localStorage 'hrms-token' (wait for networkidle before evaluate). Pick entity-selector, then entity-option-entity_a1b1dc51. Fill month-filter with '2026-05'. Open payroll-template-select, then payroll-template-opt-tmpl_fixture_test2. The edit button is edit-payroll-PAY_FIX27. Empty tmpl-edit-input-* boxes show the computed value as a placeholder. Editor col indexes are 0-based (col-formula-6 = Gross). Run /app/backend/tests/_restore_iter113.py to reset the fixture. Retest test_net_pay_report_matches_template_net after the fix."
+}

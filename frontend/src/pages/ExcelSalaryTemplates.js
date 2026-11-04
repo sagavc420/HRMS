@@ -160,7 +160,7 @@ export default function ExcelSalaryTemplates() {
     try {
       const body = {
         name: form.name.trim(), description: form.description,
-        entity_ids: [], priority: Number(form.priority) || 0,
+        entity_ids: editing.entity_ids || [], priority: Number(form.priority) || 0,
         applies_to: form.applies_to,
         columns: form.columns.map((c, i) => ({
           index: c.index ?? i + 1, col_letter: c.col_letter, header: c.header,
@@ -501,7 +501,7 @@ export default function ExcelSalaryTemplates() {
 
       {/* ---------- editor dialog ---------- */}
       <Dialog open={!!editing} onOpenChange={(o) => !o && closeEditor()}>
-        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto" data-testid="editor-dialog">
+        <DialogContent className="sm:max-w-5xl max-h-[90vh] overflow-y-auto" data-testid="editor-dialog">
           <DialogHeader>
             <DialogTitle>Configure template</DialogTitle>
             <DialogDescription>Check the auto-detected column mapping, choose who it applies to, then save.</DialogDescription>
@@ -565,7 +565,7 @@ export default function ExcelSalaryTemplates() {
                 {liveEmp && <p className="text-[11px] text-indigo-600 mb-2" data-testid="live-preview-hint">Numbers on the right show this employee computed with your current formulas — edit a formula and Recompute to verify before saving.</p>}
                 <div className="space-y-2">
                   {form.columns.map((c, i) => (
-                    <div key={i} className="rounded-lg border bg-white p-2.5 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`col-row-${i}`}>
+                    <div key={i} className="rounded-lg border bg-white p-2.5 flex flex-col sm:flex-row sm:items-center sm:flex-wrap gap-2" data-testid={`col-row-${i}`}>
                       <div className="sm:w-40 min-w-0">
                         <Input value={c.header} onChange={e => setCol(i, { header: e.target.value })} className="h-8 text-sm font-medium" data-testid={`col-header-${i}`} />
                         <span className="text-[10px] text-slate-400">cell {c.col_letter} · e.g. {money(c.sample)}</span>

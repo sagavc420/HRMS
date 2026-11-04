@@ -681,3 +681,8 @@ options present, template sheet gone, stats/records/bulk/single exclude Fix* sta
 standard dialog. NOTE (by design, not a bug): a template's own 'Gross' formula column can differ from the system
 gross_salary shown in the stat cards (e.g. a template Gross = Basic+DA+HRA excludes CLA). All changes in preview —
 REDEPLOY/PUBLISH required for production.
+
+---
+## STATUS 2026-06 (Iter 113) — Excel Salary Template ↔ Payroll parity: COMPLETE & VERIFIED
+Custom locked Excel templates now mirror the Default Payroll workflow but scoped to their own staff and using their own template format. Verified: template Records/stats use template mapped figures with ACTUAL attendance; Edit Payroll Attribute makes every column editable (manual value wins) and reflects for that month; template formulas are editable with a live employee example (workbook-aware); Monthly Reports / Salary Statement / Delete All scoped to the selected template; bank file & reports totals MATCH the template sheet.
+Deferred (P2, non-blocking): write template month-edits back to the raw payroll record so individual payslip / Salary History / Form-16 also show template figures. Details in CHANGELOG.md.
