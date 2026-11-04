@@ -1,0 +1,37 @@
+{
+  "summary": "Frontend-only test of the template-wise salary view in Payroll > Records (month 2026-05, super admin). UI flows all PASS: dropdown with 'Default (standard salary)' and 'Fixture2 (3)'; Default mode shows the 4 stat cards and the Review Sheet/Records toggle, and the standard review sheet shows 0 employees; Template mode shows the sheet card with columns Name/Days/MonthDays/Basic/DA/HRA/Gross/Net, 3 rows, the 'Not generated' badge on EMP_FIX_NOPAY, a TOTAL row and the amber note, and hides the stat cards and toggle; Download gives HTTP 200, the file Fixture2_2026-05.xlsx and a success toast; switching back to Default restores everything. FAILED expectation: 'Fix 27' shows Days=31 and Basic 25,333 / Gross 32,933 (full month) instead of Days=27 and Basic 22,064 / Gross 28,684. Root cause is in the backend: the GET /api/payroll auto-refresh overwrote the fixture payroll record (see RCA).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/payroll -> routes/payroll.py _refresh_stale_payrolls (lines 586-603)", "issue": "When no locked attendance snapshot exists for the employee, payable is left as None and _compute_payroll_for_employee recomputes payable_days as the full month. The record's own payable_days is ignored. PAY_FIX27 (present_days=27) was rewritten to payable_days=31, gross 33,732.9 (refreshed_at 2026-11-04T00:54:07). That is why the template view now shows Fix 27 as a full month. It also means opening the Payroll page silently changes stored payroll data.", "priority": "HIGH"}
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Template sheet proration", "issue": "Fix 27 shows Days=31 and full-month earnings, not the prorated 27/31 figures. The UI correctly shows what the backend returns; the stored payroll was overwritten by the auto-refresh.", "affected_selectors": ["[data-testid='payroll-template-row-EMP_FIX27']"]}
+    ],
+    "design_issues": [
+      {"screen": "Payroll Records toolbar (Default mode, 1920 viewport)", "issues": ["Toolbar overflows to the right: with the template dropdown and the Review Sheet/Records toggle added, the 'Apply to Master' button is cut off at the card edge. It should wrap (flex-wrap)."]},
+      {"screen": "Payroll Records Default mode", "issues": ["Stat cards show Records=3 / Gross 72,434 while the standard Review Sheet shows 0 employees. The stats still count template-covered staff, which can confuse users. Consider excluding them or labelling the stats."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "In _refresh_stale_payrolls, when there is no snapshot payable_days, fall back to the record's existing p['payable_days'] (or present_days) instead of None, so refresh does not reset days to the full month. Then re-seed PAY_FIX27 with payable_days=27 and re-verify the template proration (Basic 22,064 / Gross 28,684).",
+    "Add flex-wrap to the Records toolbar so 'Apply to Master' is not cut off in Default mode.",
+    "Optional: make the Default-mode stat cards match the standard sheet (exclude template-covered staff), or add a label explaining what they include."
+  ],
+  "critical_code_review_comments": [
+    "Payroll.js is about 2,100 lines; PayrollRecordsTab should be split, e.g. a separate TemplateSheet component.",
+    "Template-sheet block: if templateView is loaded but empty, the fallback effect resets to 'default'. That is fine, but a failed fetch is silently treated as no templates, with no error toast.",
+    "GET endpoints should not mutate data (side-effecting refresh in GET /api/payroll); this caused the fixture regression."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "86% (6/7 listed checks; proration values failed because of backend data overwrite)"},
+  "seed_data_creation": "None. No data modified by the tester. Observed that PAY_FIX27 had already been modified by the backend auto-refresh before the test ran.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login sagar.chavan@sginstitute.in/admin123 -> /payroll, fill [data-testid=month-filter] with 2026-05. All template testids work. Check that PAY_FIX27.payable_days==27 in the DB before checking proration; loading /payroll calls GET /api/payroll, which auto-refreshes records.",
+  "rca of the issue": "Repro: open /payroll for 2026-05 -> frontend calls GET /api/payroll -> _refresh_stale_payrolls recomputes PAY_FIX27. With no monthly_attendance_approvals snapshot, payable=None and the compute uses the full month, so payable_days=31 is saved. payroll-view then prorates by payable_days (31/31) and shows full-month figures. Fix: fall back to the existing p.get('payable_days') when there is no snapshot."
+}

@@ -593,6 +593,10 @@ async def _refresh_stale_payrolls(payrolls: list) -> list:
         payable = None
         if snap and snap.get("payable_days") is not None:
             payable = float(snap["payable_days"])
+        elif p.get("payable_days") is not None:
+            # No locked snapshot for this record — keep the payable days already computed
+            # at generation instead of letting it reset to the full month.
+            payable = float(p["payable_days"])
         # Preserve per-month manual one-offs; ESIC/TDS/Bus/Quarters re-read from master.
         # Auto late-penalty is dropped (payable days from the snapshot already account
         # for late-mark deductions)

@@ -518,16 +518,23 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     return name.includes(searchTerm.toLowerCase()) || pay.employee_id.toLowerCase().includes(searchTerm.toLowerCase());
   });
 
-  const totalGross = filtered.reduce((s, p) => s + (p.gross_salary || 0), 0);
-  const totalNet = filtered.reduce((s, p) => s + (p.net_salary || 0), 0);
-  const totalDeductions = filtered.reduce((s, p) => s + (p.total_deductions || 0), 0);
+  const coveredIds = useMemo(() => {
+    const s = new Set();
+    (templateView?.templates || []).forEach(t => (t.rows || []).forEach(r => s.add(r.employee_id)));
+    return s;
+  }, [templateView]);
+  // Default-mode stats exclude template-covered staff so they match the standard Review Sheet.
+  const defaultRecords = filtered.filter(p => !coveredIds.has(p.employee_id));
+  const totalGross = defaultRecords.reduce((s, p) => s + (p.gross_salary || 0), 0);
+  const totalNet = defaultRecords.reduce((s, p) => s + (p.net_salary || 0), 0);
+  const totalDeductions = defaultRecords.reduce((s, p) => s + (p.total_deductions || 0), 0);
 
   return (
     <div className="space-y-5">
       {/* Stats */}
       {selectedTemplate === 'default' && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card data-testid="stat-records"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Records</p><p className="text-2xl font-bold mt-1">{filtered.length}</p></div><FileText className="w-8 h-8 text-slate-400" /></div></CardContent></Card>
+        <Card data-testid="stat-records"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Records</p><p className="text-2xl font-bold mt-1">{defaultRecords.length}</p></div><FileText className="w-8 h-8 text-slate-400" /></div></CardContent></Card>
         {!isEmployee && (
           <>
             <Card data-testid="stat-gross"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Gross Salary</p><p className="text-xl font-bold mt-1">{formatCurrency(totalGross)}</p></div><IndianRupee className="w-8 h-8 text-emerald-500" /></div></CardContent></Card>
@@ -541,7 +548,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       {/* Filters + Actions */}
       <Card>
         <CardContent className="p-4">
-          <div className="flex flex-col md:flex-row gap-3 items-end">
+          <div className="flex flex-col md:flex-row md:flex-wrap gap-3 items-stretch md:items-end">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
               <Input placeholder="Search employee..." className="pl-10" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} data-testid="payroll-search" />

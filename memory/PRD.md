@@ -607,3 +607,29 @@ VERIFIED (live curl + screenshot, super_admin, Fixture2 template):
    (generated=false, full-month, badged).
  - download 2026-05 → HTTP 200, xlsx has all 3 rows; download for 2026-09 (ZERO payroll that month) → HTTP 200.
  - Desktop + mobile (390px) UI renders badge + banner correctly. NOTE: fix is in preview; redeploy for production.
+
+## Iteration 115d (Jun 2026) — Template-wise salary view INSIDE Payroll + proration-reset root cause
+User (choices): wanted template-wise salary visible INSIDE the Payroll module (not only the separate
+/excel-salary-templates page). Chosen UX: a template dropdown at the top of Payroll → Records; "Default" =
+standard salary sheet for staff NOT on a custom template; each Excel template (e.g. Gurumauli) is its own
+separate-format sheet with its own Download. "both template columns are different so want separate sheet".
+IMPLEMENTED (frontend /app/frontend/src/pages/Payroll.js, PayrollRecordsTab):
+ - New dropdown data-testid 'payroll-template-select' (shown only to managers when ≥1 template claims staff for
+   the month). Options: 'Default (standard salary)' + each template 'payroll-template-opt-{id}'.
+ - Default → existing stat cards + Review Sheet/Records toggle + standard review sheet (unchanged).
+ - Template selected → renders that template's own-column sheet (data-testid 'payroll-template-sheet-{id}') with
+   prorated/generated rows, 'Not generated' amber badge for staff without payroll, TOTAL row, amber banner, and a
+   Download button ('payroll-template-download-{id}') that POSTs /salary-excel-templates/{id}/generate. Stats cards
+   + view toggle are hidden in template mode. Fetches GET /salary-excel-templates/payroll-view?month=&mode=payroll.
+ - Fallback: if the selected template no longer covers anyone (month change) it resets to Default.
+ - Default-mode stat cards now EXCLUDE template-covered staff (coveredIds from payroll-view) so they match the
+   standard Review Sheet. Toolbar row given md:flex-wrap so 'Apply to Master' is not cut off.
+BACKEND ROOT-CAUSE FIX (/app/backend/routes/payroll.py _refresh_stale_payrolls): GET /api/payroll auto-refresh
+was resetting payable_days to the FULL month whenever a record had no locked monthly snapshot (payable stayed
+None → recompute → full month), silently wiping generation-time proration. Now falls back to the record's existing
+p['payable_days'] when no snapshot. This is the record-level cause of "present 27 but taken 31". Snapshot, when
+present, is still authoritative.
+VERIFIED (testing_agent iter_110 PASS on all UI flows + self-test): dropdown, Default vs Template modes, badge,
+TOTAL, download HTTP 200, switch-back. After fix: EMP_FIX27 KEEPS payable_days=27 after a GET /api/payroll refresh
+(was 31); payroll-view shows 27 days / basic 22064 / gross 28684; toolbar no longer clipped; stats exclude covered.
+NOTE: all fixes are in preview; REDEPLOY/PUBLISH required for production (Smita / Gurumauli live data).
