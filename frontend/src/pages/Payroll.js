@@ -367,15 +367,19 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   };
 
   const handleBulkDelete = async () => {
-    if (!selectedEntity) { toast.error('Select an institute first'); return; }
-    if (!window.confirm(`Delete ALL ${payrollRecords.length} generated payroll record(s) for ${selectedEntity?.name || 'this institute'} in ${formatMonth(monthFilter)}?\n\nThis cannot be undone. You can re-generate afterwards.`)) return;
+    const recs = groupRecords;
+    if (!recs.length) { toast.error('No records to delete'); return; }
+    const label = selectedTemplate === 'default' ? (selectedEntity?.name || 'this institute') : selectedTemplateName;
+    if (!window.confirm(`Delete ALL ${recs.length} generated payroll record(s) for ${label} in ${formatMonth(monthFilter)}?\n\nThis cannot be undone. You can re-generate afterwards.`)) return;
     try {
-      const res = await fetch(`${API_URL}/api/payroll/bulk/clear?entity_id=${selectedEntity.entity_id}&month=${monthFilter}&include_descendants=true`, {
-        method: 'DELETE', headers: getHeaders(), credentials: 'include'
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) { toast.success(data.message || `Deleted ${data.deleted} record(s)`); fetchPayroll(); }
-      else toast.error(data.detail || 'Failed to delete payroll');
+      let deleted = 0, failed = 0;
+      for (const p of recs) {
+        const res = await fetch(`${API_URL}/api/payroll/${p.payroll_id}`, { method: 'DELETE', headers: getHeaders(), credentials: 'include' });
+        if (res.ok) deleted++; else failed++;
+      }
+      if (deleted) toast.success(`Deleted ${deleted} record(s)`);
+      if (failed) toast.error(`${failed} record(s) could not be deleted`);
+      fetchPayroll();
     } catch { toast.error('Failed to delete payroll'); }
   };
 
@@ -539,18 +543,22 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     return name.includes(searchTerm.toLowerCase()) || pay.employee_id.toLowerCase().includes(searchTerm.toLowerCase());
   });
 
-  // Default-mode stats exclude template-covered staff so they match the standard Review Sheet.
-  const defaultRecords = filtered.filter(p => !coveredIds.has(p.employee_id));
-  const totalGross = defaultRecords.reduce((s, p) => s + (p.gross_salary || 0), 0);
-  const totalNet = defaultRecords.reduce((s, p) => s + (p.net_salary || 0), 0);
-  const totalDeductions = defaultRecords.reduce((s, p) => s + (p.total_deductions || 0), 0);
+  // Records belonging to the currently selected option (Default = non-template staff;
+  // a template = only that template's staff). Stats, Records table and Delete All all use this
+  // so each option behaves as its own payroll group.
+  const groupRecords = selectedTemplate === 'default'
+    ? filtered.filter(p => !coveredIds.has(p.employee_id))
+    : filtered.filter(p => (templateEmpIds[selectedTemplate] || new Set()).has(p.employee_id));
+  const totalGross = groupRecords.reduce((s, p) => s + (p.gross_salary || 0), 0);
+  const totalNet = groupRecords.reduce((s, p) => s + (p.net_salary || 0), 0);
+  const totalDeductions = groupRecords.reduce((s, p) => s + (p.total_deductions || 0), 0);
+  const selectedTemplateObj = (templateView?.templates || []).find(t => t.template_id === selectedTemplate) || null;
 
   return (
     <div className="space-y-5">
-      {/* Stats */}
-      {selectedTemplate === 'default' && (
+      {/* Stats — shown for both Default and each template, scoped to that group's records */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card data-testid="stat-records"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Records</p><p className="text-2xl font-bold mt-1">{defaultRecords.length}</p></div><FileText className="w-8 h-8 text-slate-400" /></div></CardContent></Card>
+        <Card data-testid="stat-records"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Records</p><p className="text-2xl font-bold mt-1">{groupRecords.length}</p></div><FileText className="w-8 h-8 text-slate-400" /></div></CardContent></Card>
         {!isEmployee && (
           <>
             <Card data-testid="stat-gross"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Gross Salary</p><p className="text-xl font-bold mt-1">{formatCurrency(totalGross)}</p></div><IndianRupee className="w-8 h-8 text-emerald-500" /></div></CardContent></Card>
@@ -559,7 +567,6 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           </>
         )}
       </div>
-      )}
 
       {/* Filters + Actions */}
       <Card>
@@ -585,7 +592,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 </SelectContent>
               </Select>
             )}
-            {!isEmployee && selectedTemplate === 'default' && (
+            {!isEmployee && (
               <div className="flex rounded-md border overflow-hidden shrink-0">
                 <button type="button" onClick={() => setViewMode('sheet')} data-testid="view-mode-sheet"
                   className={`px-3 py-2 text-xs font-medium transition-colors ${viewMode === 'sheet' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
@@ -695,17 +702,19 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Download className="w-4 h-4 mr-1.5" />Bank Export
               </Button>
             )}
-            {selectedTemplate === 'default' && (canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
-              <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50" onClick={() => setStmtOpen(true)} data-testid="dl-statement-open">
+            {(canApprovePayroll || canEditPayroll) && (selectedTemplate === 'default' ? (sheetLocked || groupRecords.length > 0) : (selectedTemplateObj && selectedTemplateObj.count > 0)) && (
+              <Button variant="outline" className="border-emerald-500 text-emerald-700 hover:bg-emerald-50"
+                onClick={() => { if (selectedTemplate === 'default') setStmtOpen(true); else if (selectedTemplateObj) downloadTemplate(selectedTemplateObj); }}
+                disabled={selectedTemplate !== 'default' && tmplDownloading} data-testid="dl-statement-open">
                 <Download className="w-4 h-4 mr-1.5" />Salary Statement
               </Button>
             )}
-            {selectedTemplate === 'default' && (canApprovePayroll || canEditPayroll) && (sheetLocked || payrollRecords.length > 0) && (
+            {(canApprovePayroll || canEditPayroll) && (sheetLocked || groupRecords.length > 0) && (
               <Button variant="outline" className="border-purple-500 text-purple-700 hover:bg-purple-50" onClick={() => setReportsOpen(true)} data-testid="dl-reports-open">
                 <Download className="w-4 h-4 mr-1.5" />Monthly Reports
               </Button>
             )}
-            {selectedTemplate === 'default' && canEditPayroll && !sheetLocked && payrollRecords.length > 0 && (
+            {canEditPayroll && (selectedTemplate !== 'default' || !sheetLocked) && groupRecords.length > 0 && (
               <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={handleBulkDelete} data-testid="bulk-delete-payroll-btn">
                 <Trash2 className="w-4 h-4 mr-1.5" />Delete All
               </Button>
@@ -724,8 +733,8 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
         </CardContent>
       </Card>
 
-      {/* Template-wise salary sheet (Default = standard sheet below; else a custom Excel template) */}
-      {showTemplatePicker && selectedTemplate !== 'default' && (() => {
+      {/* Template-wise salary sheet (Review Sheet view) */}
+      {showTemplatePicker && selectedTemplate !== 'default' && viewMode === 'sheet' && (() => {
         const t = (templateView?.templates || []).find(x => x.template_id === selectedTemplate);
         if (templateViewLoading) return (
           <Card><CardContent className="py-16 text-center text-slate-400"><Loader2 className="w-5 h-5 animate-spin inline mr-2" />Loading template sheet…</CardContent></Card>
@@ -741,10 +750,6 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <FileText className="w-4 h-4 text-indigo-600" />{t.name} — {formatMonth(monthFilter)}
                 <span className="text-xs font-normal text-slate-500">({t.count} staff)</span>
               </CardTitle>
-              <Button size="sm" onClick={() => downloadTemplate(t)} disabled={tmplDownloading}
-                className="bg-indigo-600 hover:bg-indigo-700" data-testid={`payroll-template-download-${t.template_id}`}>
-                {tmplDownloading ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Download className="w-4 h-4 mr-1" />}Download
-              </Button>
             </CardHeader>
             <CardContent>
               {hasUngen && (
@@ -800,13 +805,13 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       )}
 
       {/* Table */}
-      {(isEmployee || (selectedTemplate === 'default' && viewMode === 'records')) && (
+      {(isEmployee || viewMode === 'records') && (
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><IndianRupee className="w-4 h-4 text-[#DC2626]" />Payroll Records - {formatMonth(monthFilter)}</CardTitle></CardHeader>
         <CardContent>
           {loading ? (
             <div className="space-y-3">{[...Array(4)].map((_, i) => <div key={i} className="h-14 bg-slate-100 rounded animate-pulse" />)}</div>
-          ) : filtered.length === 0 ? (
+          ) : groupRecords.length === 0 ? (
             <div className="text-center py-12"><IndianRupee className="w-12 h-12 mx-auto text-slate-300 mb-3" /><h3 className="font-medium text-slate-900">No payroll records</h3><p className="text-sm text-slate-500">Generate payroll for this month</p></div>
           ) : (
             <div className="overflow-x-auto responsive-card-table">
@@ -823,7 +828,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtered.map(pay => (
+                  {groupRecords.map(pay => (
                     <TableRow key={pay.payroll_id} data-testid={`payroll-row-${pay.payroll_id}`}>
                       <TableCell><p className="font-medium text-sm">{getEmployeeName(pay.employee_id)}</p><code className="text-xs text-slate-400">{pay.employee_id}</code></TableCell>
                       <TableCell className="text-right font-mono text-sm">{formatCurrency(pay.basic_salary)}</TableCell>
