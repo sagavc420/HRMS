@@ -1,0 +1,27 @@
+{
+  "summary": "Frontend-only test of /payroll Records template-scoped flows (month 2026-05, super admin). ALL requested checks PASS. Default mode: Bulk dialog text 'Generate payroll for Default (standard salary) staff...', bulk list 54 staff with no Fix 27/Fix 31/Fix NoPay; Single dropdown 54 staff, no fixture staff; stat cards, Review/Records toggle, Salary Statement, Monthly Reports visible. Template mode (Fixture2 (3)): sheet columns Name,Days,MonthDays,Basic,DA,HRA,Gross,Net; Fix 27 Days=27 Basic=22,064; Fix 31 Days=31 Basic=25,333; Fix NoPay shows 'Not generated' badge; TOTAL row present (89/93/72,730/.../94,550). Single+Bulk both present; Bulk dialog says 'Generate payroll for Fixture2 staff...' with exactly [Fix 27, Fix 31, Fix NoPay]; Single dropdown exactly those 3. Download produced Fixture2_2026-05.xlsx (generate API HTTP 200). Stat cards/toggle/Statement/Reports hidden in template mode. Switching back to Default restores them and hides the template sheet. No generation was submitted.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PayrollRecordsTab - Delete All", "issue": "'Delete All' (bulk-delete-payroll-btn) is still shown in template mode, but it calls /api/payroll/bulk/clear for the whole entity/month. A user viewing Fixture2 could wipe Default staff payroll too. Either hide it in template mode or scope it to the template's employee_ids.", "selector": "[data-testid='bulk-delete-payroll-btn']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Hide or scope 'Delete All' in template mode (it currently deletes all payroll for the month, not just template staff).",
+    "Optional: 'Who's Missing?' and 'Apply to Master' are also not template-scoped in template mode; check that this is intended.",
+    "Optional: reset formData.employee_id when selectedTemplate changes, so the Single dialog doesn't keep an employee picked in another mode."
+  ],
+  "critical_code_review_comments": [
+    "coveredIds comes from templateView, which loads asynchronously. If the user opens Bulk in Default mode before payroll-view loads, or if that call fails (it falls back to templates: []), template staff show up in the Default list. Consider disabling Bulk/Single while templateViewLoading.",
+    "Payroll.js is 2135 lines; it should be split into separate modules."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "skipped", "frontend": "100%"},
+  "seed_data_creation": "None",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Iter 111 verified template-scoped Single/Bulk lists, the Fixture2 sheet's actual days/basic, the Download, and the button visibility toggles on /payroll for 2026-05. Fixture: tmpl_fixture_test2 with EMP_FIX27/EMP_FIX31/EMP_FIX_NOPAY."
+}

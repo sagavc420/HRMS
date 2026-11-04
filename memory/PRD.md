@@ -633,3 +633,29 @@ VERIFIED (testing_agent iter_110 PASS on all UI flows + self-test): dropdown, De
 TOTAL, download HTTP 200, switch-back. After fix: EMP_FIX27 KEEPS payable_days=27 after a GET /api/payroll refresh
 (was 31); payroll-view shows 27 days / basic 22064 / gross 28684; toolbar no longer clipped; stats exclude covered.
 NOTE: all fixes are in preview; REDEPLOY/PUBLISH required for production (Smita / Gurumauli live data).
+
+## Iteration 115e (Jun 2026) — Each template option is a FULL separate payroll flow + correct data
+User (frustrated): the Payroll template dropdown must make Default and each custom template (Gurumauli) their
+OWN separate flow with the SAME capabilities (Single + Bulk generate + sheet + Download) but SEPARATE staff
+lists; Default's Bulk was listing Gurumauli staff too; Gurumauli had Single but no Bulk; Gurumauli sheet showed
+WRONG data / wrong present days. "same as default template flow gurumauli template flow build and give exact
+same report as default template."
+FIXES (frontend /app/frontend/src/pages/Payroll.js PayrollRecordsTab):
+ - Added coveredIds + templateEmpIds + scopedEmployees memos. scopedEmployees = (Default) staff on NO template,
+   (template) only that template's staff. Single-generate dropdown and Bulk dialog (via filterByCategory, now
+   based on scopedEmployees) are scoped per selected option. Bulk honors these via employee_ids body.
+   => Default Bulk/Single list 54 non-template staff (Gurumauli excluded); Gurumauli Bulk/Single list ONLY the
+      3 Gurumauli staff. Bulk dialog text names the selected option.
+ - Both Single AND Bulk now available in template mode (buttons never gated by template).
+ - Default-only (gated selectedTemplate==='default'): Salary Statement, Monthly Reports, Bank Export, Delete All,
+   stat cards, Review/Records toggle. (Delete All hidden in template mode — it clears the whole entity/month, so
+   it must not be reachable while viewing a single template.) Template mode uses the sheet's own Download button.
+FIX (backend /app/backend/helpers/excel_payroll.py compute_template_fv): template sheet now reads the ACTUAL
+generated payroll record (actual basic/da/hra, present & payable days, deductions, net) instead of re-synthesizing
+full-month master values and linearly prorating. _prorate_to_attendance deprecated (no-op). => Gurumauli sheet
+matches the real payroll exactly and shows correct present days (EMP_FIX27 Days=27, Basic 22,064). Full-month
+master synth is used ONLY as a fallback for staff with no payroll yet (flagged generated=false).
+VERIFIED (testing_agent iter_111 ALL PASS + screenshots): Default bulk/single exclude Gurumauli (54, no Fix*);
+Gurumauli bulk/single list exactly [Fix 27,Fix 31,Fix NoPay]; sheet Days 27/31/31 with actual figures + TOTAL +
+Not-generated badge; Download HTTP 200; report buttons + Delete All hidden in template mode, shown in Default;
+switching back restores Default. NOTE: all changes in preview — REDEPLOY/PUBLISH required for production.

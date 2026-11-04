@@ -705,7 +705,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
                 <Download className="w-4 h-4 mr-1.5" />Monthly Reports
               </Button>
             )}
-            {canEditPayroll && !sheetLocked && payrollRecords.length > 0 && (
+            {selectedTemplate === 'default' && canEditPayroll && !sheetLocked && payrollRecords.length > 0 && (
               <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={handleBulkDelete} data-testid="bulk-delete-payroll-btn">
                 <Trash2 className="w-4 h-4 mr-1.5" />Delete All
               </Button>
