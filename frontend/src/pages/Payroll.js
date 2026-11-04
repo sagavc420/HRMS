@@ -78,6 +78,58 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const [formData, setFormData] = useState({ employee_id: '', month: monthFilter });
   const [viewMode, setViewMode] = useState('sheet');
   const [sheetLocked, setSheetLocked] = useState(false);
+  // Template-wise salary view inside Records: 'default' = standard sheet; else an Excel template id
+  const [selectedTemplate, setSelectedTemplate] = useState('default');
+  const [templateView, setTemplateView] = useState(null);
+  const [templateViewLoading, setTemplateViewLoading] = useState(false);
+  const [tmplDownloading, setTmplDownloading] = useState(false);
+
+  const showTemplatePicker = !isEmployee && (canApprovePayroll || canEditPayroll || canGeneratePayroll);
+  const tmoney = (v) => (typeof v === 'number' ? v.toLocaleString('en-IN', { maximumFractionDigits: 0 }) : (v ?? '—'));
+
+  // Load the month's template-wise sheets so the Records view can switch between the
+  // standard (Default) sheet and each custom Excel template (e.g. Gurumauli).
+  useEffect(() => {
+    if (!showTemplatePicker || !monthFilter) { setTemplateView(null); return; }
+    let cancelled = false;
+    (async () => {
+      setTemplateViewLoading(true);
+      try {
+        const res = await fetch(`${API_URL}/api/salary-excel-templates/payroll-view?month=${encodeURIComponent(monthFilter)}&mode=payroll`,
+          { headers: getHeaders(), credentials: 'include' });
+        const d = res.ok ? await res.json() : { templates: [] };
+        if (!cancelled) setTemplateView(d && !d.detail ? d : { templates: [] });
+      } catch { if (!cancelled) setTemplateView({ templates: [] }); }
+      finally { if (!cancelled) setTemplateViewLoading(false); }
+    })();
+    return () => { cancelled = true; };
+  }, [monthFilter, showTemplatePicker]);
+
+  // If the chosen template no longer covers anyone (e.g. month changed), fall back to Default.
+  useEffect(() => {
+    if (selectedTemplate !== 'default' && templateView &&
+        !(templateView.templates || []).some(t => t.template_id === selectedTemplate)) {
+      setSelectedTemplate('default');
+    }
+  }, [templateView, selectedTemplate]);
+
+  const downloadTemplate = async (tmpl) => {
+    setTmplDownloading(true);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-excel-templates/${tmpl.template_id}/generate`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...getHeaders() },
+        credentials: 'include', body: JSON.stringify({ month: monthFilter }),
+      });
+      if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || `Failed (HTTP ${res.status})`); }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(tmpl.name || 'salary').replace(/[^a-zA-Z0-9]+/g, '_')}_${monthFilter}.xlsx`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
+      toast.success('Salary file downloaded');
+    } catch (e) { toast.error(e.message); } finally { setTmplDownloading(false); }
+  };
 
   // Filter option lists sourced live from the master-data staff list (includes child wings).
   const filterByCategory = useCallback((cat) => employees.filter(e =>
@@ -473,6 +525,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   return (
     <div className="space-y-5">
       {/* Stats */}
+      {selectedTemplate === 'default' && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card data-testid="stat-records"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-slate-500 font-medium">Records</p><p className="text-2xl font-bold mt-1">{filtered.length}</p></div><FileText className="w-8 h-8 text-slate-400" /></div></CardContent></Card>
         {!isEmployee && (
@@ -483,6 +536,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
           </>
         )}
       </div>
+      )}
 
       {/* Filters + Actions */}
       <Card>
@@ -493,7 +547,22 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
               <Input placeholder="Search employee..." className="pl-10" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} data-testid="payroll-search" />
             </div>
             <Input type="month" value={monthFilter} onChange={e => setMonthFilter(e.target.value)} className="w-full md:w-[180px]" data-testid="month-filter" />
-            {!isEmployee && (
+            {showTemplatePicker && (templateView?.templates?.length > 0) && (
+              <Select value={selectedTemplate} onValueChange={setSelectedTemplate}>
+                <SelectTrigger className="w-full md:w-[210px] shrink-0" data-testid="payroll-template-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">Default (standard salary)</SelectItem>
+                  {(templateView?.templates || []).map(t => (
+                    <SelectItem key={t.template_id} value={t.template_id} data-testid={`payroll-template-opt-${t.template_id}`}>
+                      {t.name} ({t.count})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            {!isEmployee && selectedTemplate === 'default' && (
               <div className="flex rounded-md border overflow-hidden shrink-0">
                 <button type="button" onClick={() => setViewMode('sheet')} data-testid="view-mode-sheet"
                   className={`px-3 py-2 text-xs font-medium transition-colors ${viewMode === 'sheet' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
@@ -632,8 +701,73 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
         </CardContent>
       </Card>
 
+      {/* Template-wise salary sheet (Default = standard sheet below; else a custom Excel template) */}
+      {showTemplatePicker && selectedTemplate !== 'default' && (() => {
+        const t = (templateView?.templates || []).find(x => x.template_id === selectedTemplate);
+        if (templateViewLoading) return (
+          <Card><CardContent className="py-16 text-center text-slate-400"><Loader2 className="w-5 h-5 animate-spin inline mr-2" />Loading template sheet…</CardContent></Card>
+        );
+        if (!t) return (
+          <Card><CardContent className="py-16 text-center text-slate-500" data-testid="payroll-template-empty">No staff are covered by this template for {formatMonth(monthFilter)}.</CardContent></Card>
+        );
+        const hasUngen = (t.rows || []).some(r => r.generated === false);
+        return (
+          <Card data-testid={`payroll-template-sheet-${t.template_id}`}>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <CardTitle className="text-base flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-600" />{t.name} — {formatMonth(monthFilter)}
+                <span className="text-xs font-normal text-slate-500">({t.count} staff)</span>
+              </CardTitle>
+              <Button size="sm" onClick={() => downloadTemplate(t)} disabled={tmplDownloading}
+                className="bg-indigo-600 hover:bg-indigo-700" data-testid={`payroll-template-download-${t.template_id}`}>
+                {tmplDownloading ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Download className="w-4 h-4 mr-1" />}Download
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {hasUngen && (
+                <p className="mb-3 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2" data-testid="payroll-template-ungen-note">
+                  Some staff have no generated payroll for {formatMonth(monthFilter)} yet — showing full-month figures. Generate payroll so attendance (days) is applied.
+                </p>
+              )}
+              <div className="overflow-x-auto responsive-card-table">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-600">
+                      {t.columns.map(c => <th key={c.col_letter} className="px-3 py-2 text-left font-semibold whitespace-nowrap">{c.header}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {t.rows.map(r => (
+                      <tr key={r.employee_id} className={`border-t ${r.generated === false ? 'bg-amber-50/60' : ''}`} data-testid={`payroll-template-row-${r.employee_id}`}>
+                        {t.columns.map((c, ci) => (
+                          <td key={c.col_letter} className={`px-3 py-2 whitespace-nowrap ${c.kind === 'formula' ? 'text-indigo-700 font-medium' : 'text-slate-700'}`}>
+                            {ci === 0 ? (
+                              <span className="inline-flex items-center gap-2">
+                                {tmoney(r.values[c.col_letter])}
+                                {r.generated === false && <Badge className="bg-amber-100 text-amber-700 text-[10px] px-1.5 py-0" data-testid={`payroll-template-ungen-badge-${r.employee_id}`}>Not generated</Badge>}
+                              </span>
+                            ) : tmoney(r.values[c.col_letter])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    <tr className="border-t-2 bg-slate-50 font-semibold text-slate-800" data-testid="payroll-template-total">
+                      {t.columns.map((c, i) => (
+                        <td key={c.col_letter} className="px-3 py-2 whitespace-nowrap">
+                          {i === 0 ? 'TOTAL' : (t.totals[c.col_letter] !== undefined ? tmoney(t.totals[c.col_letter]) : '')}
+                        </td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {/* Review Sheet view (full statement table for cross-checking before lock) */}
-      {!isEmployee && viewMode === 'sheet' && (
+      {selectedTemplate === 'default' && !isEmployee && viewMode === 'sheet' && (
         <PayrollReviewSheet
           selectedEntity={selectedEntity}
           month={monthFilter}
@@ -643,7 +777,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       )}
 
       {/* Table */}
-      {(isEmployee || viewMode === 'records') && (
+      {(isEmployee || (selectedTemplate === 'default' && viewMode === 'records')) && (
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><IndianRupee className="w-4 h-4 text-[#DC2626]" />Payroll Records - {formatMonth(monthFilter)}</CardTitle></CardHeader>
         <CardContent>
