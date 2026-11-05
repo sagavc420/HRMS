@@ -15,7 +15,7 @@ from typing import List, Optional, Any
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from openpyxl import Workbook, load_workbook
+from openpyxl import load_workbook
 
 from database import db
 from auth import get_current_user
@@ -24,7 +24,7 @@ from helpers.names import full_name
 from helpers.entity_tree import get_descendant_entity_ids
 from helpers.salary_templates import field_values
 from helpers.excel_salary import (
-    parse_workbook, mappable_fields, text_values, TemplateEngine,
+    parse_workbook, mappable_fields, text_values, compute_template_row, normalize_formula,
     encode_file, decode_file, NUM_KEYS, TEXT_KEYS,
 )
 from helpers.excel_payroll import (
@@ -132,6 +132,14 @@ def _public(doc: dict) -> dict:
     doc = dict(doc)
     doc.pop("_id", None)
     doc.pop("file_b64", None)            # never ship the raw file in list/detail JSON
+    src = doc.get("columns") or []
+    cols = []
+    for c in src:
+        c = dict(c)
+        if c.get("kind") == "formula":
+            c["formula"] = normalize_formula(c.get("formula") or "", src)
+        cols.append(c)
+    doc["columns"] = cols
     return doc
 
 
@@ -401,11 +409,7 @@ async def payroll_template_edit_get(payroll_id: str, current_user: dict = Depend
     cell_ov = (ovdoc or {}).get("cell_overrides") or {}
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
-    engine = _engine_for(tmpl)
-    try:
-        row = engine.compute(fv, text_values(emp))
-    finally:
-        engine.close()
+    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp))
     apply_cell_overrides(row, cell_ov)
     return {"covered": True,
             "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
@@ -441,11 +445,7 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
                     pass
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
-    engine = _engine_for(tmpl)
-    try:
-        row = engine.compute(fv, text_values(emp))
-    finally:
-        engine.close()
+    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp))
     apply_cell_overrides(row, cell_ov)
 
     persisted = []
@@ -494,26 +494,6 @@ async def get_template(template_id: str, current_user: dict = Depends(get_curren
     return _public(doc)
 
 
-def _rewrite_workbook_cells(file_b64: str, sheet: str, prow: int, columns: list) -> str:
-    """Write each column's edited formula/constant into the pattern row of the stored workbook
-    so the compute engine (which reads the workbook) uses the new formulas. Field columns are
-    left untouched — the engine fills their value at run time."""
-    raw = decode_file(file_b64)
-    wb = load_workbook(io.BytesIO(raw))
-    ws = wb[sheet] if sheet in wb.sheetnames else wb.active
-    for c in columns:
-        cell = f"{c['col_letter']}{int(prow)}"
-        if c.get("kind") == "formula" and c.get("formula") not in (None, ""):
-            f = str(c["formula"]).strip()
-            ws[cell] = f if f.startswith("=") else ("=" + f)
-        elif c.get("kind") == "constant":
-            ws[cell] = c.get("constant")
-    out = io.BytesIO()
-    wb.save(out)
-    out.seek(0)
-    return encode_file(out.read())
-
-
 # ---------- update ----------
 @router.put("/salary-excel-templates/{template_id}")
 async def update_template(template_id: str, body: TemplateUpdate,
@@ -537,12 +517,6 @@ async def update_template(template_id: str, body: TemplateUpdate,
         "columns": _clean_columns(body.columns),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-    # Persist edited formulas/constants back into the workbook so computations use them.
-    try:
-        update["file_b64"] = _rewrite_workbook_cells(
-            existing["file_b64"], existing["sheet_name"], existing["pattern_row"], update["columns"])
-    except Exception as e:
-        logger.warning("Workbook rewrite skipped for %s: %s", template_id, e)
     await db.salary_excel_templates.update_one({"template_id": template_id}, {"$set": update})
     await log_audit(current_user, "update", "salary_excel_template", template_id,
                     f"Updated Excel salary template '{update['name']}'")
@@ -569,11 +543,6 @@ async def _employee_fv_preview(emp: dict, month: Optional[str]):
     return field_values(emp, p, ctc, md)
 
 
-def _engine_for(doc: dict) -> TemplateEngine:
-    raw = decode_file(doc["file_b64"])
-    return TemplateEngine(raw, doc["sheet_name"], doc["pattern_row"], doc["columns"])
-
-
 def _row_payload(doc: dict, engine_row: dict):
     cols = [{"col_letter": c["col_letter"], "header": c["header"], "kind": c["kind"],
              "field_key": c.get("field_key")} for c in doc["columns"]]
@@ -596,11 +565,7 @@ async def preview_template(template_id: str, body: PreviewIn,
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
     fv = await _employee_fv_preview(emp, body.month)
-    engine = _engine_for(doc)
-    try:
-        row = engine.compute(fv, text_values(emp))
-    finally:
-        engine.close()
+    row, _ = compute_template_row(doc["columns"], fv, text_values(emp))
     out = _row_payload(doc, row)
     out["employee"] = {"employee_id": emp["employee_id"], "name": full_name(emp),
                        "designation": emp.get("designation", ""),
@@ -613,7 +578,8 @@ async def preview_template(template_id: str, body: PreviewIn,
 async def preview_template_draft(template_id: str, body: PreviewDraftIn,
                                  current_user: dict = Depends(get_current_user)):
     """Live preview for the editor: compute one employee's row using the PROPOSED (unsaved)
-    columns/formulas, so HR can confirm a formula edit before saving."""
+    columns/formulas, so HR can confirm a formula edit before saving. Returns per-column errors
+    so a bad formula can be flagged inline."""
     _require_manage(current_user)
     doc = await db.salary_excel_templates.find_one({"template_id": template_id})
     if not doc:
@@ -626,17 +592,10 @@ async def preview_template_draft(template_id: str, body: PreviewDraftIn,
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
     cols = _clean_columns(body.columns)
-    try:
-        new_b64 = _rewrite_workbook_cells(doc["file_b64"], doc["sheet_name"], doc["pattern_row"], cols)
-    except Exception:
-        new_b64 = doc["file_b64"]
     fv = await _employee_fv_preview(emp, body.month)
-    engine = TemplateEngine(decode_file(new_b64), doc["sheet_name"], doc["pattern_row"], cols)
-    try:
-        row = engine.compute(fv, text_values(emp))
-    finally:
-        engine.close()
+    row, errors = compute_template_row(cols, fv, text_values(emp))
     return {"values": {c["col_letter"]: row.get(c["col_letter"]) for c in cols},
+            "errors": errors,
             "employee": {"employee_id": emp["employee_id"], "name": full_name(emp),
                          "designation": emp.get("designation", "")}}
 
@@ -701,6 +660,58 @@ async def unlock_template(template_id: str, current_user: dict = Depends(get_cur
 
 
 # ---------- generate combined workbook ----------
+def _render_formatted_workbook(doc: dict, staff_rows: list):
+    """Write computed staff rows into the UPLOADED workbook, preserving its layout, header
+    titles and cell styling. The sample (pattern) row's styles are cloned for each employee so
+    the download looks exactly like the template HR uploaded."""
+    from copy import copy
+    raw = decode_file(doc["file_b64"])
+    wb = load_workbook(io.BytesIO(raw))
+    sheet = doc.get("sheet_name")
+    ws = wb[sheet] if sheet in wb.sheetnames else wb.active
+    cols = doc["columns"]
+    prow = int(doc["pattern_row"])
+    hrow = int(doc.get("header_row") or (prow - 1))
+
+    for c in cols:                       # reflect header renames made in the editor
+        try:
+            ws.cell(hrow, int(c["index"])).value = c["header"]
+        except Exception:
+            pass
+
+    sample = {}
+    for c in cols:
+        idx = int(c["index"])
+        cell = ws.cell(prow, idx)
+        sample[idx] = (copy(cell.font), copy(cell.fill), copy(cell.border),
+                       copy(cell.alignment), cell.number_format)
+    sample_h = ws.row_dimensions[prow].height
+
+    n = max(len(staff_rows), 1)
+    if n > 1:
+        ws.insert_rows(prow + 1, n - 1)
+
+    for i, row in enumerate(staff_rows):
+        r = prow + i
+        if sample_h:
+            ws.row_dimensions[r].height = sample_h
+        for c in cols:
+            idx = int(c["index"])
+            cell = ws.cell(r, idx)
+            cell.value = row.get(c["col_letter"])
+            font, fill, border, align, numfmt = sample[idx]
+            cell.font = copy(font)
+            cell.fill = copy(fill)
+            cell.border = copy(border)
+            cell.alignment = copy(align)
+            cell.number_format = numfmt
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return out
+
+
 @router.post("/salary-excel-templates/{template_id}/generate")
 async def generate_workbook(template_id: str, body: GenerateIn,
                             current_user: dict = Depends(get_current_user)):
@@ -754,33 +765,23 @@ async def generate_workbook(template_id: str, body: GenerateIn,
     chosen.sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
                                (e.get("first_name") or "").lower()))
 
-    engine = _engine_for(doc)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = (doc.get("sheet_name") or "Salary")[:31]
-    headers = [c["header"] for c in doc["columns"]]
-    ws.append(headers)
     md = _month_days(month)
-    try:
-        from routes.payroll import cla_cfg_map
-        _cla_map = await cla_cfg_map([e.get("entity_id") for e in chosen])
-        ov_docs = await db.salary_excel_template_overrides.find(
-            {"template_id": template_id, "month": month}, {"_id": 0}).to_list(20000)
-        ov_by_emp = {d["employee_id"]: d for d in ov_docs}
-        for e in chosen:
-            od = ov_by_emp.get(e["employee_id"]) or {}
-            fv = compute_template_fv(e, month, _cla_map.get(e.get("entity_id")),
-                                     od.get("overrides") or {}, md,
-                                     payroll=pay_by_emp.get(e["employee_id"]))
-            row = engine.compute(fv, text_values(e))
-            apply_cell_overrides(row, od.get("cell_overrides") or {})
-            ws.append([row.get(c["col_letter"]) for c in doc["columns"]])
-    finally:
-        engine.close()
+    from routes.payroll import cla_cfg_map
+    _cla_map = await cla_cfg_map([e.get("entity_id") for e in chosen])
+    ov_docs = await db.salary_excel_template_overrides.find(
+        {"template_id": template_id, "month": month}, {"_id": 0}).to_list(20000)
+    ov_by_emp = {d["employee_id"]: d for d in ov_docs}
+    staff_rows = []
+    for e in chosen:
+        od = ov_by_emp.get(e["employee_id"]) or {}
+        fv = compute_template_fv(e, month, _cla_map.get(e.get("entity_id")),
+                                 od.get("overrides") or {}, md,
+                                 payroll=pay_by_emp.get(e["employee_id"]))
+        row, _ = compute_template_row(doc["columns"], fv, text_values(e))
+        apply_cell_overrides(row, od.get("cell_overrides") or {})
+        staff_rows.append(row)
 
-    out = io.BytesIO()
-    wb.save(out)
-    out.seek(0)
+    out = _render_formatted_workbook(doc, staff_rows)
     await log_audit(current_user, "export", "salary_excel_template", template_id,
                     f"Generated '{doc['name']}' salary file for {month} ({len(chosen)} staff)")
     safe = (doc.get("name") or "salary").replace(" ", "_").replace("/", "-")

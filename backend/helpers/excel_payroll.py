@@ -13,7 +13,7 @@ from database import db
 from helpers.entity_tree import get_descendant_entity_ids
 from helpers.names import full_name
 from helpers.salary_templates import field_values
-from helpers.excel_salary import TemplateEngine, text_values, decode_file, TEXT_KEYS
+from helpers.excel_salary import compute_template_row, text_values, TEXT_KEYS
 
 
 def _month_days(month: Optional[str]) -> float:
@@ -211,28 +211,23 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
     edits (feed formulas) and final per-cell edits (a typed value wins). mode='live' ignores edits.
     Each row carries `mapped` (basic/gross/deductions/net/present_days) for other screens."""
     cols = template["columns"]
-    engine = TemplateEngine(decode_file(template["file_b64"]), template["sheet_name"],
-                            template["pattern_row"], cols)
     rows = []
     md = _month_days(month)
     ov_map = overrides_by_emp or {}
     pub_cols = _public_columns(template)
-    try:
-        for e in emps:
-            pr = payroll_by_emp.get(e["employee_id"])
-            cla_cfg = cla_map.get(e.get("entity_id"))
-            od = ov_map.get(e["employee_id"]) if mode != "live" else None
-            field_ov = (od or {}).get("field") or {}
-            cell_ov = (od or {}).get("cell") or {}
-            pr_for_calc = pr if mode != "live" else None
-            fv = compute_template_fv(e, month, cla_cfg, field_ov, md, payroll=pr_for_calc)
-            row = engine.compute(fv, text_values(e))
-            apply_cell_overrides(row, cell_ov)
-            rows.append({"employee_id": e["employee_id"], "name": full_name(e),
-                         "values": row, "generated": bool(pr),
-                         "mapped": mapped_financials(pub_cols, row)})
-    finally:
-        engine.close()
+    for e in emps:
+        pr = payroll_by_emp.get(e["employee_id"])
+        cla_cfg = cla_map.get(e.get("entity_id"))
+        od = ov_map.get(e["employee_id"]) if mode != "live" else None
+        field_ov = (od or {}).get("field") or {}
+        cell_ov = (od or {}).get("cell") or {}
+        pr_for_calc = pr if mode != "live" else None
+        fv = compute_template_fv(e, month, cla_cfg, field_ov, md, payroll=pr_for_calc)
+        row, _ = compute_template_row(cols, fv, text_values(e))
+        apply_cell_overrides(row, cell_ov)
+        rows.append({"employee_id": e["employee_id"], "name": full_name(e),
+                     "values": row, "generated": bool(pr),
+                     "mapped": mapped_financials(pub_cols, row)})
 
     totals = {}
     for c in cols:

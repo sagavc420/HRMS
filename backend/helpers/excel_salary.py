@@ -22,7 +22,7 @@ import datetime as _dt
 from typing import Dict, List, Optional
 
 import openpyxl
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, column_index_from_string
 
 from helpers.salary_templates import FIELD_CATALOG
 from helpers.names import full_name
@@ -238,3 +238,120 @@ def encode_file(file_bytes: bytes) -> str:
 
 def decode_file(b64: str) -> bytes:
     return base64.b64decode(b64.encode("ascii"))
+
+
+# ---- Name-based formula calculation ---------------------------------------
+_RANGE_RE = re.compile(r"\$?([A-Za-z]{1,3})\$?\d+:\$?([A-Za-z]{1,3})\$?\d+")
+_CELL_RE = re.compile(r"\$?([A-Za-z]{1,3})\$?(\d+)")
+
+
+def normalize_formula(formula: Optional[str], columns: List[dict]) -> str:
+    """Convert an OLD cell-letter formula (=D2+E2+F2, SUM(D2:F2)) into the name-based form
+    (=[Basic]+[DA]+[HRA]). Name-based formulas (already containing '[') are returned unchanged,
+    so this is safe to run repeatedly."""
+    if not formula or not isinstance(formula, str):
+        return formula or ""
+    f = formula.strip()
+    if f.startswith("="):
+        f = f[1:]
+    if "[" in f:                       # already name-based
+        return f
+    letter_to_header = {c["col_letter"].upper(): c["header"] for c in columns}
+
+    def _hdr(letter):
+        return letter_to_header.get(letter.upper())
+
+    def repl_range(m):
+        try:
+            lo, hi = sorted([column_index_from_string(m.group(1).upper()),
+                             column_index_from_string(m.group(2).upper())])
+        except ValueError:
+            return m.group(0)
+        parts = []
+        for ci in range(lo, hi + 1):
+            h = _hdr(get_column_letter(ci))
+            if h is None:
+                return m.group(0)
+            parts.append(f"[{h}]")
+        return ",".join(parts)
+
+    def repl_cell(m):
+        h = _hdr(m.group(1))
+        return f"[{h}]" if h is not None else m.group(0)
+
+    f = _RANGE_RE.sub(repl_range, f)
+    f = _CELL_RE.sub(repl_cell, f)
+    return f
+
+
+def _coerce_const(x):
+    if x in (None, ""):
+        return 0.0
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        return x
+    try:
+        return float(str(x).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return x
+
+
+def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
+                         fv_text: Dict[str, str]):
+    """Compute every column's value for one employee WITHOUT a spreadsheet engine.
+    field    → employee value (number or text)
+    constant → the fixed value
+    formula  → evaluated by the name-based formula engine against other columns' values
+    Formulas may reference other formula columns (resolved on demand; cycles are flagged).
+    Returns (row_by_col_letter, errors_by_col_letter)."""
+    from helpers.formula_engine import evaluate, FormulaError
+    by_letter = {c["col_letter"]: c for c in columns}
+    name_idx = {}
+    for c in columns:
+        name_idx[_norm(c["header"])] = c["col_letter"]
+        name_idx.setdefault(_norm(c["col_letter"]), c["col_letter"])
+    cache, visiting, errors = {}, set(), {}
+
+    def resolve(name):
+        letter = name_idx.get(_norm(name))
+        if letter is None:
+            raise FormulaError(f'Unknown column "{name}"')
+        return value_of(letter)
+
+    def value_of(letter):
+        if letter in cache:
+            return cache[letter]
+        if letter in visiting:
+            raise FormulaError("Circular reference between columns")
+        c = by_letter.get(letter)
+        if not c:
+            return 0.0
+        visiting.add(letter)
+        try:
+            kind = c.get("kind")
+            if kind == "field":
+                fk = c.get("field_key")
+                if fk in TEXT_KEYS:
+                    v = fv_text.get(fk, "")
+                else:
+                    v = float(fv_num.get(fk, 0) or 0)
+            elif kind == "constant":
+                v = _coerce_const(c.get("constant"))
+            elif kind == "formula":
+                v = evaluate(normalize_formula(c.get("formula") or "", columns), resolve)
+            else:
+                v = 0.0
+        finally:
+            visiting.discard(letter)
+        cache[letter] = v
+        return v
+
+    row = {}
+    for c in columns:
+        cl = c["col_letter"]
+        try:
+            v = value_of(cl)
+        except FormulaError as e:
+            errors[cl] = str(e)
+            v = None
+        row[cl] = _round(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+    return row, errors

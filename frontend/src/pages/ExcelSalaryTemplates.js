@@ -107,11 +107,14 @@ export default function ExcelSalaryTemplates() {
   const [saving, setSaving] = useState(false);
   const [liveEmp, setLiveEmp] = useState('');
   const [liveVals, setLiveVals] = useState(null);
+  const [liveErrors, setLiveErrors] = useState({});
   const [liveBusy, setLiveBusy] = useState(false);
+  const [activeFormula, setActiveFormula] = useState(null);   // col index whose builder is open
+  const formulaRefs = useRef({});
 
   const openEditor = (t) => {
     setEditing(t);
-    setLiveEmp(''); setLiveVals(null); setEmpQuery('');
+    setLiveEmp(''); setLiveVals(null); setLiveErrors({}); setActiveFormula(null); setEmpQuery('');
     fetchSampleEmps('');
     setForm({
       name: t.name || '',
@@ -125,7 +128,23 @@ export default function ExcelSalaryTemplates() {
       columns: (t.columns || []).map(c => ({ ...c })),
     });
   };
-  const closeEditor = () => { setEditing(null); setForm(null); setLiveEmp(''); setLiveVals(null); };
+  const closeEditor = () => { setEditing(null); setForm(null); setLiveEmp(''); setLiveVals(null); setLiveErrors({}); setActiveFormula(null); };
+
+  // Insert a token (e.g. "[Basic]" or "ROUND(") into a formula at the caret.
+  const insertIntoFormula = (i, token) => {
+    const el = formulaRefs.current[i];
+    const cur = form.columns[i].formula || '';
+    let next, caret;
+    if (el && typeof el.selectionStart === 'number') {
+      const s = el.selectionStart, e = el.selectionEnd;
+      next = cur.slice(0, s) + token + cur.slice(e);
+      caret = s + token.length;
+    } else {
+      next = cur + token; caret = next.length;
+    }
+    setCol(i, { formula: next });
+    requestAnimationFrame(() => { if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch { /* noop */ } } });
+  };
 
   const runLivePreview = async (empId) => {
     setLiveEmp(empId);
@@ -143,8 +162,17 @@ export default function ExcelSalaryTemplates() {
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Preview failed');
       setLiveVals(d.values || {});
+      setLiveErrors(d.errors || {});
     } catch (e) { toast.error(e.message); setLiveVals(null); } finally { setLiveBusy(false); }
   };
+
+  // Re-run the live example (debounced) whenever formulas/columns change, so numbers update as you type.
+  useEffect(() => {
+    if (!liveEmp || !editing) return;
+    const id = setTimeout(() => { runLivePreview(liveEmp); }, 500);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form?.columns, liveEmp]);
 
   const setCol = (i, patch) => setForm(f => ({ ...f, columns: f.columns.map((c, idx) => idx === i ? { ...c, ...patch } : c) }));
 
@@ -596,8 +624,10 @@ export default function ExcelSalaryTemplates() {
                         )}
                         {c.kind === 'formula' && (
                           <Input value={c.formula || ''} onChange={e => setCol(i, { formula: e.target.value })}
-                            className="h-8 text-[11px] font-mono bg-indigo-50 text-indigo-700 border-indigo-200"
-                            placeholder="=D2+E2+F2" data-testid={`col-formula-${i}`} />
+                            ref={el => { formulaRefs.current[i] = el; }}
+                            onFocus={() => setActiveFormula(i)}
+                            className={`h-8 text-[11px] font-mono bg-indigo-50 text-indigo-700 ${liveErrors[c.col_letter] ? 'border-red-400 ring-1 ring-red-300' : 'border-indigo-200'}`}
+                            placeholder="e.g. [Basic] + [DA] + [HRA]" data-testid={`col-formula-${i}`} />
                         )}
                         {c.kind === 'constant' && (
                           <Input value={c.constant ?? ''} onChange={e => setCol(i, { constant: e.target.value })} className="h-8 text-xs" placeholder="Fixed value" data-testid={`col-constant-${i}`} />
@@ -619,11 +649,41 @@ export default function ExcelSalaryTemplates() {
                         </Select>
                       ) : <div className="sm:w-[128px]" />}
                       {liveEmp ? (
-                        <span className="sm:w-24 text-right text-xs font-semibold text-slate-700 tabular-nums shrink-0" data-testid={`col-live-${i}`}>
-                          {liveVals && c.col_letter in liveVals ? (typeof liveVals[c.col_letter] === 'number' ? money(liveVals[c.col_letter]) : String(liveVals[c.col_letter] ?? '—')) : '—'}
+                        <span className={`sm:w-24 text-right text-xs font-semibold tabular-nums shrink-0 ${liveErrors[c.col_letter] ? 'text-red-500' : 'text-slate-700'}`} data-testid={`col-live-${i}`}>
+                          {liveErrors[c.col_letter] ? 'error' : (liveVals && c.col_letter in liveVals ? (typeof liveVals[c.col_letter] === 'number' ? money(liveVals[c.col_letter]) : String(liveVals[c.col_letter] ?? '—')) : '—')}
                         </span>
                       ) : null}
                       <Badge className={`${KIND_COLOR[c.kind]} shrink-0`}>{c.kind}</Badge>
+
+                      {c.kind === 'formula' && activeFormula === i && (
+                        <div className="basis-full w-full mt-1.5 rounded-md border border-indigo-100 bg-indigo-50/60 p-2 space-y-1.5" data-testid={`formula-builder-${i}`}>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] uppercase tracking-wide text-slate-500 mr-1">Columns:</span>
+                            {form.columns.filter((_, j) => j !== i).map((oc) => (
+                              <button key={oc.col_letter} type="button"
+                                onClick={() => insertIntoFormula(i, `[${oc.header}]`)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-[11px] text-indigo-700 hover:bg-indigo-100 transition-colors"
+                                data-testid={`fx-col-${i}-${oc.col_letter}`}>{oc.header}</button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] uppercase tracking-wide text-slate-500 mr-1">Insert:</span>
+                            {['+', '-', '*', '/', '(', ')', '%', ','].map(op => (
+                              <button key={op} type="button" onClick={() => insertIntoFormula(i, op)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-mono text-slate-700 hover:bg-slate-100"
+                                data-testid={`fx-op-${i}-${op}`}>{op}</button>
+                            ))}
+                            {['SUM(', 'IF(', 'MIN(', 'MAX(', 'ROUND('].map(fn => (
+                              <button key={fn} type="button" onClick={() => insertIntoFormula(i, fn)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-[11px] font-mono text-amber-700 hover:bg-amber-100"
+                                data-testid={`fx-fn-${i}-${fn.replace('(', '')}`}>{fn}</button>
+                            ))}
+                          </div>
+                          {liveErrors[c.col_letter]
+                            ? <p className="text-[11px] text-red-500" data-testid={`fx-error-${i}`}>⚠ {liveErrors[c.col_letter]}</p>
+                            : <p className="text-[11px] text-slate-400">Write it like a sum: <span className="font-mono">[Basic] + [DA] + [HRA]</span>. Use IF for rules, e.g. <span className="font-mono">IF([Basic]&gt;15000, 1800, [Basic]*12%)</span>.</p>}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
