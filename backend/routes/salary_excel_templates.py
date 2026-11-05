@@ -29,7 +29,7 @@ from helpers.excel_salary import (
 )
 from helpers.excel_payroll import (
     assign_excel_templates, build_template_rows, compute_template_fv, DERIVED_KEYS,
-    apply_cell_overrides, mapped_financials,
+    apply_cell_overrides, mapped_financials, stat_rules_for,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ def _clean_columns(cols: List[ColumnIn]) -> list:
     out = []
     for c in cols:
         d = c.dict()
-        if d["kind"] not in ("field", "formula", "constant"):
+        if d["kind"] not in ("field", "formula", "constant", "serial"):
             d["kind"] = "constant"
         if d["kind"] == "field":
             fk = d.get("field_key")
@@ -377,7 +377,7 @@ def _edit_columns(tmpl: dict, row: dict, field_ov: dict, cell_ov: dict) -> list:
         overridden = (cl in cell_ov) or (is_input and fk in field_ov)
         cols.append({"col_letter": cl, "header": c["header"], "kind": c["kind"],
                      "field_key": fk, "role": c.get("role"),
-                     "editable": not is_text, "input_field": is_input,
+                     "editable": not is_text and c["kind"] != "serial", "input_field": is_input,
                      "overridden": overridden, "value": row.get(cl)})
     return cols
 
@@ -432,7 +432,7 @@ async def payroll_template_edit_get(payroll_id: str, current_user: dict = Depend
     cell_ov = (ovdoc or {}).get("cell_overrides") or {}
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
-    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp))
+    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
     apply_cell_overrides(row, cell_ov)
     return {"covered": True,
             "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
@@ -468,7 +468,7 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
                     pass
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
-    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp))
+    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
     apply_cell_overrides(row, cell_ov)
 
     persisted = []
@@ -589,7 +589,7 @@ async def preview_template(template_id: str, body: PreviewIn,
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
     fv = await _employee_fv_preview(emp, body.month)
-    row, _ = compute_template_row(doc["columns"], fv, text_values(emp))
+    row, _ = compute_template_row(doc["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
     out = _row_payload(doc, row)
     out["employee"] = {"employee_id": emp["employee_id"], "name": full_name(emp),
                        "designation": emp.get("designation", ""),
@@ -617,7 +617,7 @@ async def preview_template_draft(template_id: str, body: PreviewDraftIn,
         raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
     cols = _clean_columns(body.columns)
     fv = await _employee_fv_preview(emp, body.month)
-    row, errors = compute_template_row(cols, fv, text_values(emp))
+    row, errors = compute_template_row(cols, fv, text_values(emp), stat_rules_for(emp), serial=1)
     return {"values": {c["col_letter"]: row.get(c["col_letter"]) for c in cols},
             "errors": errors,
             "employee": {"employee_id": emp["employee_id"], "name": full_name(emp),
@@ -710,6 +710,8 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
         sample[idx] = (copy(cell.font), copy(cell.fill), copy(cell.border),
                        copy(cell.alignment), cell.number_format)
     sample_h = ws.row_dimensions[prow].height
+    listed_idx = {int(c["index"]) for c in cols}
+    max_col = max([ws.max_column] + list(listed_idx))
 
     n = max(len(staff_rows), 1)
     if n > 1:
@@ -719,6 +721,9 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
         r = prow + i
         if sample_h:
             ws.row_dimensions[r].height = sample_h
+        for ci in range(1, max_col + 1):      # clear any column not in the template (e.g. deleted)
+            if ci not in listed_idx:
+                ws.cell(r, ci).value = None
         for c in cols:
             idx = int(c["index"])
             cell = ws.cell(r, idx)
@@ -788,6 +793,10 @@ async def generate_workbook(template_id: str, body: GenerateIn,
 
     chosen.sort(key=lambda e: (e.get("display_order") if isinstance(e.get("display_order"), (int, float)) else 1e9,
                                (e.get("first_name") or "").lower()))
+    chosen = [e for e in chosen if pay_by_emp.get(e["employee_id"])]   # only generated payrolls
+    if not chosen:
+        raise HTTPException(status_code=400,
+                            detail="No payroll has been generated for this template's staff for the selected month. Generate payroll first, then download.")
 
     md = _month_days(month)
     from routes.payroll import cla_cfg_map
@@ -796,12 +805,13 @@ async def generate_workbook(template_id: str, body: GenerateIn,
         {"template_id": template_id, "month": month}, {"_id": 0}).to_list(20000)
     ov_by_emp = {d["employee_id"]: d for d in ov_docs}
     staff_rows = []
-    for e in chosen:
+    for i, e in enumerate(chosen):
         od = ov_by_emp.get(e["employee_id"]) or {}
         fv = compute_template_fv(e, month, _cla_map.get(e.get("entity_id")),
                                  od.get("overrides") or {}, md,
                                  payroll=pay_by_emp.get(e["employee_id"]))
-        row, _ = compute_template_row(doc["columns"], fv, text_values(e))
+        row, _ = compute_template_row(doc["columns"], fv, text_values(e),
+                                      stat_rules_for(e), serial=i + 1)
         apply_cell_overrides(row, od.get("cell_overrides") or {})
         staff_rows.append(row)
 

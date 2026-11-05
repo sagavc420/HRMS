@@ -296,11 +296,15 @@ def _coerce_const(x):
 
 
 def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
-                         fv_text: Dict[str, str]):
+                         fv_text: Dict[str, str], stat_rules: Optional[dict] = None,
+                         serial: Optional[int] = None):
     """Compute every column's value for one employee WITHOUT a spreadsheet engine.
     field    → employee value (number or text)
     constant → the fixed value
+    serial   → the row's running number (1, 2, 3 …)
     formula  → evaluated by the name-based formula engine against other columns' values
+    Columns whose `role` is pf/pt/esic follow the master rule in `stat_rules`
+    (not applicable → 0; fixed amount set → that amount; else the formula result).
     Formulas may reference other formula columns (resolved on demand; cycles are flagged).
     Returns (row_by_col_letter, errors_by_col_letter)."""
     from helpers.formula_engine import evaluate, FormulaError
@@ -336,10 +340,20 @@ def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
                     v = float(fv_num.get(fk, 0) or 0)
             elif kind == "constant":
                 v = _coerce_const(c.get("constant"))
+            elif kind == "serial":
+                v = serial if serial is not None else ""
             elif kind == "formula":
                 v = evaluate(normalize_formula(c.get("formula") or "", columns), resolve)
             else:
                 v = 0.0
+            role = c.get("role")
+            if stat_rules and role in ("pf", "pt", "esic"):
+                rule = stat_rules.get(role) or {}
+                if not rule.get("applicable"):
+                    v = 0.0
+                elif rule.get("fixed", 0) > 0:
+                    v = rule["fixed"]
+                # else: keep the computed formula/field value
         finally:
             visiting.discard(letter)
         cache[letter] = v

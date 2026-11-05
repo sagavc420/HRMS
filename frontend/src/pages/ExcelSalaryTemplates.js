@@ -23,8 +23,8 @@ const authHeader = () => {
 };
 const jsonHeaders = () => ({ ...authHeader(), 'Content-Type': 'application/json' });
 
-const KIND_LABEL = { field: 'From employee data', formula: 'Formula (auto-calculated)', constant: 'Fixed value' };
-const KIND_COLOR = { field: 'bg-emerald-100 text-emerald-700', formula: 'bg-indigo-100 text-indigo-700', constant: 'bg-slate-100 text-slate-600' };
+const KIND_LABEL = { field: 'From employee data', formula: 'Formula (auto-calculated)', constant: 'Fixed value', serial: 'Serial number (auto)' };
+const KIND_COLOR = { field: 'bg-emerald-100 text-emerald-700', formula: 'bg-indigo-100 text-indigo-700', constant: 'bg-slate-100 text-slate-600', serial: 'bg-amber-100 text-amber-700' };
 
 const money = (v) => {
   if (v === null || v === undefined || v === '') return '';
@@ -175,6 +175,8 @@ export default function ExcelSalaryTemplates() {
   }, [form?.columns, liveEmp]);
 
   const setCol = (i, patch) => setForm(f => ({ ...f, columns: f.columns.map((c, idx) => idx === i ? { ...c, ...patch } : c) }));
+
+  const deleteCol = (i) => setForm(f => ({ ...f, columns: f.columns.filter((_, idx) => idx !== i) }));
 
   // Rename a column header AND keep every formula that references it in sync ([Old] -> [New]).
   const renameHeader = (i, newHeader) => {
@@ -618,6 +620,18 @@ export default function ExcelSalaryTemplates() {
                   </div>
                 </div>
                 {liveEmp && <p className="text-[11px] text-indigo-600 mb-2" data-testid="live-preview-hint">Numbers on the right show this employee computed with your current formulas — edit a formula and Recompute to verify before saving.</p>}
+                {(() => {
+                  const roles = new Set((form.columns || []).map(c => c.role).filter(Boolean));
+                  const missing = ['gross', 'net', 'deductions'].filter(r => !roles.has(r));
+                  if (missing.length === 0) return null;
+                  const label = { gross: 'Gross', net: 'Net', deductions: 'Deductions' };
+                  return (
+                    <div className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800" data-testid="role-mapping-warning">
+                      <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                      <span>Set <strong>"Maps to"</strong> on your {missing.map(m => label[m]).join(', ')} column{missing.length > 1 ? 's' : ''} so the Payroll Records tab, stat cards and reports show the same totals as this sheet. Without it they fall back to the standard payroll figures.</span>
+                    </div>
+                  );
+                })()}
                 <div className="space-y-2">
                   {form.columns.map((c, i) => (
                     <div key={i} className="rounded-lg border bg-white p-2.5 flex flex-col sm:flex-row sm:items-center sm:flex-wrap gap-2" data-testid={`col-row-${i}`}>
@@ -631,6 +645,7 @@ export default function ExcelSalaryTemplates() {
                           <SelectItem value="field">{KIND_LABEL.field}</SelectItem>
                           <SelectItem value="formula">{KIND_LABEL.formula}</SelectItem>
                           <SelectItem value="constant">{KIND_LABEL.constant}</SelectItem>
+                          <SelectItem value="serial">{KIND_LABEL.serial}</SelectItem>
                         </SelectContent>
                       </Select>
                       <div className="flex-1 min-w-0">
@@ -659,8 +674,11 @@ export default function ExcelSalaryTemplates() {
                         {c.kind === 'constant' && (
                           <Input value={c.constant ?? ''} onChange={e => setCol(i, { constant: e.target.value })} className="h-8 text-xs" placeholder="Fixed value" data-testid={`col-constant-${i}`} />
                         )}
+                        {c.kind === 'serial' && (
+                          <span className="text-[11px] text-amber-600">Auto-numbered 1, 2, 3 … per staff row</span>
+                        )}
                       </div>
-                      {c.kind !== 'field' || numFields.some(f => f.key === c.field_key) ? (
+                      {(c.kind === 'formula' || c.kind === 'constant' || (c.kind === 'field' && numFields.some(f => f.key === c.field_key))) ? (
                         <Select value={c.role || '__none'} onValueChange={(v) => setCol(i, { role: v === '__none' ? null : v })}>
                           <SelectTrigger className="h-8 sm:w-[128px] text-xs" data-testid={`col-role-${i}`}><SelectValue placeholder="Maps to…" /></SelectTrigger>
                           <SelectContent>
@@ -669,9 +687,12 @@ export default function ExcelSalaryTemplates() {
                             <SelectItem value="da">DA</SelectItem>
                             <SelectItem value="hra">HRA</SelectItem>
                             <SelectItem value="gross">Gross</SelectItem>
-                            <SelectItem value="deductions">Deductions</SelectItem>
+                            <SelectItem value="deductions">Deductions (total)</SelectItem>
                             <SelectItem value="net">Net</SelectItem>
                             <SelectItem value="present_days">Present days</SelectItem>
+                            <SelectItem value="pf">PF (from master)</SelectItem>
+                            <SelectItem value="pt">Professional Tax (from master)</SelectItem>
+                            <SelectItem value="esic">ESIC (from master)</SelectItem>
                           </SelectContent>
                         </Select>
                       ) : <div className="sm:w-[128px]" />}
@@ -681,7 +702,10 @@ export default function ExcelSalaryTemplates() {
                         </span>
                       ) : null}
                       <Badge className={`${KIND_COLOR[c.kind]} shrink-0`}>{c.kind}</Badge>
-
+                      <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-slate-400 hover:text-red-600"
+                        onClick={() => deleteCol(i)} data-testid={`col-delete-${i}`} title="Remove this column">
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
                       {c.kind === 'formula' && activeFormula === i && (
                         <div className="basis-full w-full mt-1.5 rounded-md border border-indigo-100 bg-indigo-50/60 p-2 space-y-1.5" data-testid={`formula-builder-${i}`}>
                           <div className="flex flex-wrap items-center gap-1">

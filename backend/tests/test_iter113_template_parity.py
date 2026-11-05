@@ -31,10 +31,10 @@ def _tmpl(s):
 def test_payroll_view_fix27_actual_days(s):
     t = _tmpl(s)
     rows = {r["employee_id"]: r for r in t["rows"]}
-    assert set(FIX_IDS) <= set(rows)
+    assert {"EMP_FIX27", "EMP_FIX31"} <= set(rows)
     assert rows["EMP_FIX27"]["values"]["B"] == 27
     assert rows["EMP_FIX27"]["mapped"]["present_days"] == 27
-    assert rows["EMP_FIX_NOPAY"]["generated"] is False
+    assert "EMP_FIX_NOPAY" not in rows            # un-generated staff are no longer listed
 
 
 # payroll-edit: every column except text Name is editable

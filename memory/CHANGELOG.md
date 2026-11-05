@@ -1619,3 +1619,15 @@ User approved a major revision of how template salaries are calculated and edite
 **Editor UX** (`frontend/src/pages/ExcelSalaryTemplates.js`): per-formula builder (`formula-builder-<i>`) with clickable column chips (`fx-col-*`), operator buttons (`fx-op-*`) and function buttons (`fx-fn-*`) that insert at the caret; live example employee (`live-preview-emp`) with a search box (`live-preview-search`) + inline per-column errors (`fx-error-*`); debounced auto-recompute on formula change. Renaming a header auto-rewrites [Old]->[New] in all formulas. Formulas validated server-side on save (`_validate_formulas`) — unknown columns / syntax errors are rejected (400) instead of silently producing blank payroll.
 
 **Testing**: iteration_114 = 15/15 backend pytest (engine units, preview-draft values/errors, payroll-view numbers, formatted download, migration) + iter113 regression, and 100% of requested frontend flows. Plus curl-verified save-rejection of a bad formula. Fixtures restored (Fixture2 locked, G=[Basic]+[DA]+[HRA], H=[Gross]).
+
+---
+## 2026-06 — Template editor upgrades + PF/PT/ESIC master rule + no-preview-before-generate
+Addresses user feedback after creating the live Gurumauli template.
+
+1. **Records tab shows template's own figures** — the Records tab/stat cards read each money column via its "Maps to" role; when a custom template's Gross/Net columns aren't mapped it was falling back to the standard-payroll numbers (the "incorrect" values). Added an amber **mapping warning** in the editor (`role-mapping-warning`) listing which of Gross/Net/Deductions still need a "Maps to", so HR maps them and the Records/reports match the sheet.
+2. **Serial-number column** — new column kind `serial` (`helpers/excel_salary.py compute_template_row` takes a `serial` arg; callers pass the running 1..N index). Editor has a "Serial number (auto)" kind.
+3. **Delete a column** — trash button per column in the editor (`col-delete-<i>`); the formatted download now clears any physical column not in the template so deleted columns don't leak the sample value.
+4. **PF / PT / ESIC follow the employee MASTER** — `excel_payroll.stat_rules_for(emp)` + `compute_template_row(stat_rules=...)`: for a column whose role is pf/pt/esic → not applicable = 0 (formula ignored); applicable + fixed amount in master = that amount; applicable + 0 = the template formula. New "Maps to" options PF / Professional Tax / ESIC. Verified all three branches via preview-draft (fixed 1800 wins; 0→formula 200; not-applicable→0).
+5. **No preview before generation** — `build_template_rows` now lists ONLY staff with a generated payroll record (un-generated staff are not shown; they appear after generating and disappear if the record is deleted). The template download (`generate`) also requires generated payroll and errors clearly otherwise.
+
+Backend: 15/15 pytest (iter113+iter114, updated to expect generated-only rows) + manual curl for every new branch. Frontend: editor controls verified by screenshot (serial note, 8 delete buttons, mapping warning, PF/PT/ESIC roles). Fixture2 preserved (8 cols, locked, G=gross/H=net).

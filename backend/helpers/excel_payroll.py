@@ -121,6 +121,26 @@ def mapped_financials(cols: list, row: dict) -> dict:
     return m
 
 
+def _f(x):
+    try:
+        return float(x or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def stat_rules_for(emp: dict) -> dict:
+    """PF / PT / ESIC decision from the employee MASTER, per the rule:
+    not applicable -> 0 (ignore any template formula); applicable + a fixed amount in master ->
+    use that amount; applicable + 0 -> fall back to the template's own formula."""
+    exempt_pt = bool(emp.get("is_handicapped") or emp.get("is_senior_citizen"))
+    return {
+        "pf":   {"applicable": bool(emp.get("pf_applicable", True)),  "fixed": _f(emp.get("provident_fund"))},
+        "pt":   {"applicable": bool(emp.get("pt_applicable", True)) and not exempt_pt,
+                 "fixed": _f(emp.get("profession_tax"))},
+        "esic": {"applicable": bool(emp.get("esic_applicable", False)), "fixed": _f(emp.get("esic"))},
+    }
+
+
 def apply_cell_overrides(row: dict, cell_ov: Optional[dict]) -> dict:
     """Overlay HR's final per-cell edits (by column letter) onto a computed row. A manual value
     wins over the formula/derived result so any last-minute adjustment sticks."""
@@ -206,10 +226,10 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
                         month: str, mode: str, cla_map: dict,
                         overrides_by_emp: Optional[dict] = None) -> Tuple[list, list, dict]:
     """Compute (columns, rows, totals) for one template's employees.
-    When a payroll record exists the row uses its ACTUAL figures/days; otherwise a full-month
-    fallback is shown (generated=False). mode='payroll' also applies HR edits — both input-field
-    edits (feed formulas) and final per-cell edits (a typed value wins). mode='live' ignores edits.
-    Each row carries `mapped` (basic/gross/deductions/net/present_days) for other screens."""
+    Only staff WITH a generated payroll record for the month are listed (no pre-generation
+    preview). mode='payroll' applies HR edits — both input-field edits (feed formulas) and
+    final per-cell edits (a typed value wins); mode='live' ignores edits. Each row carries
+    `mapped` (basic/gross/deductions/net/present_days) and PF/PT/ESIC follow the master rule."""
     cols = template["columns"]
     rows = []
     md = _month_days(month)
@@ -217,16 +237,18 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
     pub_cols = _public_columns(template)
     for e in emps:
         pr = payroll_by_emp.get(e["employee_id"])
+        if not pr:
+            continue                       # don't preview un-generated staff
         cla_cfg = cla_map.get(e.get("entity_id"))
         od = ov_map.get(e["employee_id"]) if mode != "live" else None
         field_ov = (od or {}).get("field") or {}
         cell_ov = (od or {}).get("cell") or {}
         pr_for_calc = pr if mode != "live" else None
         fv = compute_template_fv(e, month, cla_cfg, field_ov, md, payroll=pr_for_calc)
-        row, _ = compute_template_row(cols, fv, text_values(e))
+        row, _ = compute_template_row(cols, fv, text_values(e), stat_rules_for(e), serial=len(rows) + 1)
         apply_cell_overrides(row, cell_ov)
         rows.append({"employee_id": e["employee_id"], "name": full_name(e),
-                     "values": row, "generated": bool(pr),
+                     "values": row, "generated": True,
                      "mapped": mapped_financials(pub_cols, row)})
 
     totals = {}
