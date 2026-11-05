@@ -1599,3 +1599,9 @@ Custom locked Excel templates (e.g. Gurumauli/Fixture2) now behave like Default 
 **KNOWN FOLLOW-UP (deferred, not blocking):** saving a template month-edit does NOT write back to the raw payroll record, so an individual payslip / Salary History / Form-16 for a template staff still shows the Default-engine numbers (not the template figures). All template-mode surfaces (Records, sheet, edit dialog, reports, statement, bank file) are consistent.
 
 **Test fixtures:** template `Fixture2` (id `tmpl_fixture_test2`, appointment_type `FixtureExcelType`, entity `entity_a1b1dc51`), staff EMP_FIX27 (27 days, gen 2026-05), EMP_FIX31 (31 days, gen 2026-05), EMP_FIX_NOPAY (not generated). Month with data: 2026-05.
+
+---
+## 2026-06 — Template-mode payroll respects the selected institute (scope fix)
+- `routes/salary_excel_templates.py`: added `_resolve_scope(current_user, entity_id)` = user's allowed entity set, narrowed to the UI-selected institute (and descendants). `payroll-view` now takes an optional `entity_id`; `generate` (GenerateIn) now carries `entity_id`. A restricted user can never widen past their own scope; super_admin with no institute selected still sees all institutes.
+- `frontend/src/pages/Payroll.js`: template `payroll-view` fetch and template download (`/generate`) now pass `selectedEntity.entity_id`, and the view re-fetches when the institute changes (added `selectedEntity` to the effect deps).
+- Verified via curl: super_admin all-institutes vs one-institute; branch_admin own vs foreign institute → foreign returns 0 staff (strict). Only manage roles (super_admin/admin/hr/institute_admin/branch_admin/finance) can reach this view; principal/director are not salary-template manage roles.

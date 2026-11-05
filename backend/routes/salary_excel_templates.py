@@ -93,6 +93,7 @@ class PreviewDraftIn(BaseModel):
 
 class GenerateIn(BaseModel):
     month: str
+    entity_id: Optional[str] = None
 
 
 class TemplateEditIn(BaseModel):
@@ -140,6 +141,17 @@ async def _scope_entity_set(current_user: dict) -> Optional[set]:
     if role == "super_admin" or not current_user.get("entity_id"):
         return None
     return set(await get_descendant_entity_ids(current_user["entity_id"]))
+
+
+async def _resolve_scope(current_user: dict, entity_id: Optional[str]) -> Optional[set]:
+    """User's allowed entity set, further narrowed to the UI-selected institute (and its
+    descendants). Returns None only when unrestricted (super_admin with NO institute selected,
+    i.e. 'all institutes'). A restricted user can never widen past their own allowed scope."""
+    allowed = await _scope_entity_set(current_user)
+    if entity_id:
+        sel = set(await get_descendant_entity_ids(entity_id))
+        return sel if allowed is None else (sel & allowed)
+    return allowed
 
 
 async def _template_entity_set(tmpl: dict) -> Optional[set]:
@@ -244,14 +256,17 @@ async def upload_template(file: UploadFile = File(...), current_user: dict = Dep
 
 @router.get("/salary-excel-templates/payroll-view")
 async def payroll_view(month: str, mode: str = "payroll",
+                       entity_id: Optional[str] = None,
                        current_user: dict = Depends(get_current_user)):
     """On-screen template-wise salary sheets for a month. Each locked template that claims
     staff (with payroll that month) is returned with its columns, staff rows and totals.
-    mode='payroll' uses the generated payroll figures; mode='live' recalculates from master."""
+    mode='payroll' uses the generated payroll figures; mode='live' recalculates from master.
+    When `entity_id` is given, the view is strictly limited to that institute (and its
+    descendants); super_admin with none selected sees all institutes."""
     _require_manage(current_user)
     if mode not in ("payroll", "live"):
         mode = "payroll"
-    scope = await _scope_entity_set(current_user)
+    scope = await _resolve_scope(current_user, entity_id)
     pay_q = {"month": month}
     if scope is not None:
         pay_q["entity_id"] = {"$in": list(scope)}
@@ -694,7 +709,7 @@ async def generate_workbook(template_id: str, body: GenerateIn,
     if not doc:
         raise HTTPException(status_code=404, detail="Template not found")
     month = body.month
-    scope = await _scope_entity_set(current_user)
+    scope = await _resolve_scope(current_user, body.entity_id)
 
     pay_q = {"month": month}
     if scope is not None:

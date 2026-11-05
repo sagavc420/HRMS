@@ -117,7 +117,8 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     (async () => {
       setTemplateViewLoading(true);
       try {
-        const res = await fetch(`${API_URL}/api/salary-excel-templates/payroll-view?month=${encodeURIComponent(monthFilter)}&mode=payroll`,
+        const entParam = selectedEntity?.entity_id ? `&entity_id=${encodeURIComponent(selectedEntity.entity_id)}` : '';
+        const res = await fetch(`${API_URL}/api/salary-excel-templates/payroll-view?month=${encodeURIComponent(monthFilter)}&mode=payroll${entParam}`,
           { headers: getHeaders(), credentials: 'include' });
         const d = res.ok ? await res.json() : { templates: [] };
         if (!cancelled) setTemplateView(d && !d.detail ? d : { templates: [] });
@@ -125,7 +126,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
       finally { if (!cancelled) setTemplateViewLoading(false); }
     })();
     return () => { cancelled = true; };
-  }, [monthFilter, showTemplatePicker, tmplRefresh]);
+  }, [monthFilter, showTemplatePicker, tmplRefresh, selectedEntity]);
 
   // If the chosen template no longer covers anyone (e.g. month changed), fall back to Default.
   useEffect(() => {
@@ -140,7 +141,7 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
     try {
       const res = await fetch(`${API_URL}/api/salary-excel-templates/${tmpl.template_id}/generate`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...getHeaders() },
-        credentials: 'include', body: JSON.stringify({ month: monthFilter }),
+        credentials: 'include', body: JSON.stringify({ month: monthFilter, entity_id: selectedEntity?.entity_id || null }),
       });
       if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || `Failed (HTTP ${res.status})`); }
       const blob = await res.blob();
