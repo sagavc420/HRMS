@@ -25,7 +25,7 @@ from helpers.entity_tree import get_descendant_entity_ids
 from helpers.salary_templates import field_values
 from helpers.excel_salary import (
     parse_workbook, mappable_fields, text_values, compute_template_row, normalize_formula,
-    encode_file, decode_file, NUM_KEYS, TEXT_KEYS,
+    encode_file, decode_file, NUM_KEYS, TEXT_KEYS, _norm,
 )
 from helpers.excel_payroll import (
     assign_excel_templates, build_template_rows, compute_template_fv, DERIVED_KEYS,
@@ -126,6 +126,29 @@ def _clean_columns(cols: List[ColumnIn]) -> list:
                                     detail=f"Unknown field '{fk}' mapped to column '{d['header']}'")
         out.append(d)
     return out
+
+
+def _validate_formulas(columns: list) -> None:
+    """Reject saving a template whose formulas have syntax errors or reference columns that
+    don't exist (so a broken formula can't silently produce blank payroll values)."""
+    from helpers.formula_engine import extract_refs, FormulaError
+    names = {_norm(c["header"]) for c in columns} | {_norm(c["col_letter"]) for c in columns}
+    for c in columns:
+        if c.get("kind") != "formula":
+            continue
+        expr = normalize_formula(c.get("formula") or "", columns)
+        if not expr.strip():
+            raise HTTPException(status_code=400,
+                                detail=f"Column '{c['header']}' is set to Formula but is empty.")
+        try:
+            refs = extract_refs(expr)
+        except FormulaError as e:
+            raise HTTPException(status_code=400, detail=f"Column '{c['header']}': {e}")
+        missing = sorted({r for r in refs if _norm(r) not in names})
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Column '{c['header']}' uses unknown column(s): {', '.join(missing)}")
 
 
 def _public(doc: dict) -> dict:
@@ -517,6 +540,7 @@ async def update_template(template_id: str, body: TemplateUpdate,
         "columns": _clean_columns(body.columns),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    _validate_formulas(update["columns"])
     await db.salary_excel_templates.update_one({"template_id": template_id}, {"$set": update})
     await log_audit(current_user, "update", "salary_excel_template", template_id,
                     f"Updated Excel salary template '{update['name']}'")

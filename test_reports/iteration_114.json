@@ -1,0 +1,40 @@
+{
+  "summary": "Iter 114 - name-based salary formula engine + editor formula builder. Backend: 9 new pytest cases (engine unit, preview-draft values/errors for unknown col, IF/MIN/MAX/SUM/ROUND, div-by-zero, syntax error, circular ref, payroll-view numbers, formatted .xlsx download, migration) + 6 iter113 regression cases = 15/15 PASS (re-run after UI save also 15/15). Frontend: Excel Salary Templates editor on LOCKED Fixture2 opens; col-formula-6='[Basic]+[DA]+[HRA]', col-formula-7='[Gross]'; live example populates col-live-0..7; formula-builder-6 shows 7 column chips + SUM/IF/ROUND/op buttons; caret insertion works ('+' then DA chip at caret 7 -> [Basic]+[DA]+[DA]+[HRA], live value updated 32,999 -> 42,998); invalid [Nope] -> col-live-7 'error' + fx-error-7 'Unknown column \"Nope\"' + red border; fixing back clears error; Save -> toast 'Template saved (re-locked)', template still locked, formulas persisted as [Basic]+[DA]+[HRA]/[Gross]. Payroll regression: institute entity_a1b1dc51, month 2026-05, Fixture2 template -> sheet Fix 27 = 27|31|23,000|4,413|2,206|30,000|29,619, Fix 31 Gross=Net=32,933; Records=3, Gross 95,866, Net 95,485; edit-payroll-PAY_FIX27 dialog opens with 7 editable inputs (B..H), overrides D=23000 and G=30000 intact, Recalculate toast 'Recalculated with your figures'. No functional bugs found.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "helpers/excel_salary.compute_template_row", "issue": "Pinned (overridden) formula cell does not propagate to dependent formulas: Fix 27 Gross pinned 30000 but Net=[Gross] stays 29619 (pre-pin), so Records shows a phantom -381 deduction. Matches the stated expected behaviour, but confirm this is what HR wants."},
+      {"endpoint": "helpers/formula_engine", "issue": "No column-rename propagation: if HR renames a header (e.g. Basic -> Basic Pay) all formulas referencing [Basic] silently become 'Unknown column' errors at payroll time. Consider rewriting [Old] -> [New] on header rename in the editor, or validating formulas on PUT (reject save when preview-draft has errors)."},
+      {"endpoint": "PUT /api/salary-excel-templates/{id}", "issue": "Saving a template with invalid formulas (e.g. [Nope]) is not blocked server-side; the error only surfaces as None values in payroll/download. Recommend validating formulas on save."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Editor Live example picker", "issue": "Dropdown lists only the first 50 employees with no search; template's own staff (EMP_FIX27/31) were not selectable, so HR can't preview a covered employee. Add a search box or prioritise employees matching the template's applies_to.", "selector": "[data-testid='live-preview-emp']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Template editor column rows", "issues": ["'cell X · e.g.' sample text is empty for every column (sample missing) - looks broken", "Focused formula input shows a red-ish focus ring identical to the error state border - can be confused with an error"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter114_formula_engine.py", "/app/backend/tests/test_iter113_template_parity.py", "/app/test_reports/pytest/pytest_iter114.xml"],
+  "action_items": [
+    "Add search / template-matching employees to the editor Live example picker (live-preview-emp)",
+    "Validate formulas server-side on template save (reject or warn on unknown columns / syntax errors)",
+    "Auto-update [Header] references when a column header is renamed",
+    "Fix empty 'e.g.' sample text in editor rows; differentiate focus ring vs error border",
+    "Confirm product intent: pinned Gross should (or should not) flow into Net=[Gross]"
+  ],
+  "critical_code_review_comments": [
+    "formula_engine: safe recursive-descent, no eval - good. Range syntax (D2:F2) only supported via normalize_formula migration; a user typing a ':' in a name-based formula gets 'Unexpected character' (acceptable).",
+    "normalize_formula skips conversion when '[' is present, so mixed formulas like '[Basic]+E2' are not migrated - E2 is then treated as an unknown column name.",
+    "Bare (unbracketed) multi-word headers are tokenised as separate identifiers -> 'Unexpected extra input'; builder always inserts brackets so OK.",
+    "salary_excel_templates.py is 792 lines (>700) - consider splitting render/preview helpers out."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter114_formula_engine.py"],
+  "success_rate": {"backend": "100% (15/15)", "frontend": "100% of requested flows"},
+  "seed_data_creation": "None. Fixture2 edited via UI (Gross formula temporarily changed, Net set to [Nope]) and restored before save; final saved state verified: G='[Basic]+[DA]+[HRA]' role gross, H='[Gross]' role net, locked=True, entity_ids [] (unchanged). Fix 27 overrides D=23000, G pinned 30000 untouched (Recalculate only, no Save).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login via API then localStorage 'hrms-token'=access_token and 'hrms-active-entity'='entity_a1b1dc51' for Payroll page. Payroll template selector: payroll-template-select -> payroll-template-opt-tmpl_fixture_test2; view-mode-sheet / view-mode-records. Editor live picker shows only first 50 employees (fixture staff not in list). Run: pytest tests/test_iter114_formula_engine.py tests/test_iter113_template_parity.py -p no:xdist."
+}

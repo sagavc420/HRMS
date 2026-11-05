@@ -686,3 +686,7 @@ REDEPLOY/PUBLISH required for production.
 ## STATUS 2026-06 (Iter 113) — Excel Salary Template ↔ Payroll parity: COMPLETE & VERIFIED
 Custom locked Excel templates now mirror the Default Payroll workflow but scoped to their own staff and using their own template format. Verified: template Records/stats use template mapped figures with ACTUAL attendance; Edit Payroll Attribute makes every column editable (manual value wins) and reflects for that month; template formulas are editable with a live employee example (workbook-aware); Monthly Reports / Salary Statement / Delete All scoped to the selected template; bank file & reports totals MATCH the template sheet.
 Deferred (P2, non-blocking): write template month-edits back to the raw payroll record so individual payslip / Salary History / Form-16 also show template figures. Details in CHANGELOG.md.
+
+---
+## STATUS 2026-06 (Iter 114) — Name-based salary-template formulas: COMPLETE & VERIFIED
+Template formulas are now authored by COLUMN NAME ([Basic]+[DA]+[HRA]) with a builder (chips + function buttons) and a live example employee; a safe built-in engine (SUM/IF/MIN/MAX/ROUND/%, round-half-up) calculates values (replacing the embedded-Excel/pycel path, fixing static/wrong numbers); the uploaded Excel is used only for the download's format/styling; old cell-letter formulas auto-migrated to names; bad formulas are rejected on save. 15/15 backend + 100% frontend tests passed. See CHANGELOG.md for details.

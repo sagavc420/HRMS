@@ -1605,3 +1605,17 @@ Custom locked Excel templates (e.g. Gurumauli/Fixture2) now behave like Default 
 - `routes/salary_excel_templates.py`: added `_resolve_scope(current_user, entity_id)` = user's allowed entity set, narrowed to the UI-selected institute (and descendants). `payroll-view` now takes an optional `entity_id`; `generate` (GenerateIn) now carries `entity_id`. A restricted user can never widen past their own scope; super_admin with no institute selected still sees all institutes.
 - `frontend/src/pages/Payroll.js`: template `payroll-view` fetch and template download (`/generate`) now pass `selectedEntity.entity_id`, and the view re-fetches when the institute changes (added `selectedEntity` to the effect deps).
 - Verified via curl: super_admin all-institutes vs one-institute; branch_admin own vs foreign institute → foreign returns 0 staff (strict). Only manage roles (super_admin/admin/hr/institute_admin/branch_admin/finance) can reach this view; principal/director are not salary-template manage roles.
+
+---
+## 2026-06 — MAJOR: name-based salary-template formula engine (Iter 114)
+User approved a major revision of how template salaries are calculated and edited.
+
+**New built-in formula engine** (`helpers/formula_engine.py`): safe tokenizer + recursive-descent AST (no eval). Formulas reference columns BY NAME via [Column Name] tokens; supports + - * / %, parentheses, comparisons, and SUM / MIN / MAX / ABS / ROUND / ROUNDUP / ROUNDDOWN / IF / AND / OR / NOT. Round-half-up (2500.50->2501). `extract_refs()` validates without evaluating.
+
+**Calculation moved off the embedded-Excel/pycel path** → `helpers/excel_salary.py:compute_template_row(columns, fv_num, fv_text)` resolves field/constant/formula columns in dependency order (cycle-safe) and returns (row, errors). This fixes the old "static value / wrong number" problem. `normalize_formula()` auto-converts old cell-letter formulas (=D2+E2+F2, SUM(D2:F2)) to [Header] form; a one-time migration (`scripts/migrate_formula_names.py`) persisted this for stored templates. pycel `TemplateEngine` is no longer used for calculation.
+
+**Uploaded Excel = download format only**: `routes/salary_excel_templates.py:_render_formatted_workbook()` writes computed staff rows into the UPLOADED workbook, cloning the sample row's styling (font/fill/border/alignment/number-format) and reflecting header renames → the download keeps the template's look with correct numbers. `generate` endpoint now uses it (was building a plain sheet).
+
+**Editor UX** (`frontend/src/pages/ExcelSalaryTemplates.js`): per-formula builder (`formula-builder-<i>`) with clickable column chips (`fx-col-*`), operator buttons (`fx-op-*`) and function buttons (`fx-fn-*`) that insert at the caret; live example employee (`live-preview-emp`) with a search box (`live-preview-search`) + inline per-column errors (`fx-error-*`); debounced auto-recompute on formula change. Renaming a header auto-rewrites [Old]->[New] in all formulas. Formulas validated server-side on save (`_validate_formulas`) — unknown columns / syntax errors are rejected (400) instead of silently producing blank payroll.
+
+**Testing**: iteration_114 = 15/15 backend pytest (engine units, preview-draft values/errors, payroll-view numbers, formatted download, migration) + iter113 regression, and 100% of requested frontend flows. Plus curl-verified save-rejection of a bad formula. Fixtures restored (Fixture2 locked, G=[Basic]+[DA]+[HRA], H=[Gross]).

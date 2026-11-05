@@ -250,3 +250,31 @@ def evaluate(expr, resolve):
         return 0.0
     node = _Parser(_tokenize(expr)).parse()
     return _eval(node, resolve)
+
+
+def extract_refs(expr):
+    """Parse a formula (syntax-checking it) and return the set of column names it references.
+    Raises FormulaError on a syntax error. Does NOT evaluate, so it is safe for validation."""
+    expr = (expr or "").strip()
+    if expr.startswith("="):
+        expr = expr[1:].strip()
+    if not expr:
+        return set()
+    node = _Parser(_tokenize(expr)).parse()
+    refs = set()
+
+    def walk(n):
+        k = n[0]
+        if k == "col":
+            refs.add(n[1])
+        elif k in ("neg", "pct"):
+            walk(n[1])
+        elif k in ("bin", "cmp"):
+            walk(n[2])
+            walk(n[3])
+        elif k == "func":
+            for a in n[2]:
+                walk(a)
+
+    walk(node)
+    return refs

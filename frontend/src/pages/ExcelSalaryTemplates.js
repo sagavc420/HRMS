@@ -176,6 +176,23 @@ export default function ExcelSalaryTemplates() {
 
   const setCol = (i, patch) => setForm(f => ({ ...f, columns: f.columns.map((c, idx) => idx === i ? { ...c, ...patch } : c) }));
 
+  // Rename a column header AND keep every formula that references it in sync ([Old] -> [New]).
+  const renameHeader = (i, newHeader) => {
+    setForm(f => {
+      const old = (f.columns[i].header || '').trim();
+      const cols = f.columns.map((c, idx) => {
+        if (idx === i) return { ...c, header: newHeader };
+        if (c.kind === 'formula' && c.formula && old && newHeader.trim()) {
+          const esc = old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp('\\[\\s*' + esc + '\\s*\\]', 'gi');
+          return { ...c, formula: c.formula.replace(re, `[${newHeader}]`) };
+        }
+        return c;
+      });
+      return { ...f, columns: cols };
+    });
+  };
+
   // Selecting every option (MultiSelect "All") means "no filter" → store [].
   const setApplies = (key, vals, options) => {
     const next = (vals.length === (options || []).length) ? [] : vals;
@@ -273,6 +290,12 @@ export default function ExcelSalaryTemplates() {
     const t = setTimeout(() => fetchSampleEmps(empQuery), 300);
     return () => clearTimeout(t);
   }, [empQuery, previewFor, fetchSampleEmps]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const t = setTimeout(() => fetchSampleEmps(empQuery), 300);
+    return () => clearTimeout(t);
+  }, [empQuery, editing, fetchSampleEmps]);
 
   const openPreview = (t) => {
     setPreviewFor(t); setPreviewRow(null); setPreviewEmp(''); setEmpQuery('');
@@ -581,10 +604,14 @@ export default function ExcelSalaryTemplates() {
                   <p className="text-sm font-semibold text-slate-700">Columns ({form.columns.length})</p>
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-slate-500">Live example:</span>
+                    <Input className="h-8 w-[150px] text-xs" placeholder="Search staff…"
+                      value={empQuery} onChange={e => setEmpQuery(e.target.value)} data-testid="live-preview-search" />
                     <Select value={liveEmp} onValueChange={runLivePreview}>
                       <SelectTrigger className="h-8 w-[200px] text-xs" data-testid="live-preview-emp"><SelectValue placeholder="Pick an employee…" /></SelectTrigger>
                       <SelectContent>
-                        {sampleEmps.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{e.name} · {e.employee_id}</SelectItem>)}
+                        {sampleEmps.length === 0
+                          ? <div className="px-2 py-1.5 text-xs text-slate-400">No staff found</div>
+                          : sampleEmps.map(e => <SelectItem key={e.employee_id} value={e.employee_id}>{e.name} · {e.employee_id}</SelectItem>)}
                       </SelectContent>
                     </Select>
                     {liveEmp && <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => runLivePreview(liveEmp)} disabled={liveBusy} data-testid="live-preview-refresh">{liveBusy ? 'Computing…' : 'Recompute'}</Button>}
@@ -595,8 +622,8 @@ export default function ExcelSalaryTemplates() {
                   {form.columns.map((c, i) => (
                     <div key={i} className="rounded-lg border bg-white p-2.5 flex flex-col sm:flex-row sm:items-center sm:flex-wrap gap-2" data-testid={`col-row-${i}`}>
                       <div className="sm:w-40 min-w-0">
-                        <Input value={c.header} onChange={e => setCol(i, { header: e.target.value })} className="h-8 text-sm font-medium" data-testid={`col-header-${i}`} />
-                        <span className="text-[10px] text-slate-400">cell {c.col_letter} · e.g. {money(c.sample)}</span>
+                        <Input value={c.header} onChange={e => renameHeader(i, e.target.value)} className="h-8 text-sm font-medium" data-testid={`col-header-${i}`} />
+                        <span className="text-[10px] text-slate-400">cell {c.col_letter}{(c.sample !== null && c.sample !== undefined && c.sample !== '') ? ` · e.g. ${money(c.sample)}` : ''}</span>
                       </div>
                       <Select value={c.kind} onValueChange={(v) => setCol(i, { kind: v })}>
                         <SelectTrigger className="h-8 sm:w-[150px] text-xs" data-testid={`col-kind-${i}`}><SelectValue /></SelectTrigger>
