@@ -687,9 +687,11 @@ async def unlock_template(template_id: str, current_user: dict = Depends(get_cur
 # ---------- generate combined workbook ----------
 def _render_formatted_workbook(doc: dict, staff_rows: list):
     """Write computed staff rows into the UPLOADED workbook, preserving its layout, header
-    titles and cell styling. The sample (pattern) row's styles are cloned for each employee so
-    the download looks exactly like the template HR uploaded."""
+    titles, cell styling AND its merged-cell pattern so the download looks exactly like the
+    template HR uploaded. Title/header merges above the data row are kept; the sample row's
+    merges are replicated on every employee row; stray merges below the sample row are dropped."""
     from copy import copy
+    from openpyxl.utils import range_boundaries
     raw = decode_file(doc["file_b64"])
     wb = load_workbook(io.BytesIO(raw))
     sheet = doc.get("sheet_name")
@@ -697,6 +699,18 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
     cols = doc["columns"]
     prow = int(doc["pattern_row"])
     hrow = int(doc.get("header_row") or (prow - 1))
+
+    # Classify existing merges relative to the data (pattern) row, then unmerge all so we can
+    # edit cells freely; we re-apply the ones we want after writing.
+    header_merges, pattern_spans = [], []
+    for mr in list(ws.merged_cells.ranges):
+        min_c, min_r, max_c, max_r = range_boundaries(str(mr))
+        if max_r < prow:
+            header_merges.append((min_c, min_r, max_c, max_r))
+        elif min_r <= prow <= max_r and min_c != max_c:
+            pattern_spans.append((min_c, max_c))         # a per-row horizontal merge
+    for mr in list(ws.merged_cells.ranges):
+        ws.unmerge_cells(str(mr))
 
     for c in cols:                       # reflect header renames made in the editor
         try:
@@ -735,6 +749,17 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
             cell.border = copy(border)
             cell.alignment = copy(align)
             cell.number_format = numfmt
+        for (mn, mx) in pattern_spans:        # keep the sample row's merge pattern per employee
+            try:
+                ws.merge_cells(start_row=r, start_column=mn, end_row=r, end_column=mx)
+            except Exception:
+                pass
+
+    for (mn, mnr, mx, mxr) in header_merges:  # restore title/header merges unchanged
+        try:
+            ws.merge_cells(start_row=mnr, start_column=mn, end_row=mxr, end_column=mx)
+        except Exception:
+            pass
 
     out = io.BytesIO()
     wb.save(out)
