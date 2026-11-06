@@ -1631,3 +1631,8 @@ Addresses user feedback after creating the live Gurumauli template.
 5. **No preview before generation** — `build_template_rows` now lists ONLY staff with a generated payroll record (un-generated staff are not shown; they appear after generating and disappear if the record is deleted). The template download (`generate`) also requires generated payroll and errors clearly otherwise.
 
 Backend: 15/15 pytest (iter113+iter114, updated to expect generated-only rows) + manual curl for every new branch. Frontend: editor controls verified by screenshot (serial note, 8 delete buttons, mapping warning, PF/PT/ESIC roles). Fixture2 preserved (8 cols, locked, G=gross/H=net).
+
+---
+## 2026-06 — Fix: can't regenerate template payroll after deleting it (regression)
+The "no preview before generation" change made `templateEmpIds`/`coveredIds` derive from the generated rows, so once a template's payroll was deleted the template vanished from the selector, its staff couldn't be found to regenerate, and they leaked into Default.
+Fix: `payroll-view` now returns `member_ids` (all staff the template CLAIMS for the month, regardless of payroll) per template; the Payroll page uses `member_ids` for the selector, Default-exclusion and the Single/Bulk generate lists, while `rows` (generated only) still drives the sheet/records display. Verified: Oct 2026 with no payroll → Fixture2 still listed, Bulk Generate shows all 3 claimed staff, sheet shows 0 rows until generated.

@@ -342,7 +342,8 @@ async def payroll_view(month: str, mode: str = "payroll",
                                                  ov_index.get(t["template_id"]))
         out.append({"template_id": t["template_id"], "name": t.get("name"),
                     "priority": t.get("priority", 0), "columns": cols,
-                    "rows": rows, "totals": totals, "count": len(rows)})
+                    "rows": rows, "totals": totals, "count": len(rows),
+                    "member_ids": [e["employee_id"] for e in g["emps"]]})
     return {"month": month, "mode": mode, "templates": out,
             "untemplated_count": untemplated, "total_payroll": len(payrolls)}
 

@@ -88,16 +88,16 @@ function PayrollRecordsTab({ selectedEntity, employees, isEmployee, myEmployeeId
   const showTemplatePicker = !isEmployee && (canApprovePayroll || canEditPayroll || canGeneratePayroll);
   const tmoney = (v) => (typeof v === 'number' ? v.toLocaleString('en-IN', { maximumFractionDigits: 0 }) : (v ?? '—'));
 
-  // Template-wise scoping: which staff belong to each template, and the staff the
-  // currently selected option (Default vs a specific template) should act on.
+  // Template-wise scoping: which staff BELONG to each template (claimed members, whether or
+  // not their payroll is generated yet) vs the generated rows shown in the sheet/records.
   const coveredIds = useMemo(() => {
     const s = new Set();
-    (templateView?.templates || []).forEach(t => (t.rows || []).forEach(r => s.add(r.employee_id)));
+    (templateView?.templates || []).forEach(t => (t.member_ids || (t.rows || []).map(r => r.employee_id)).forEach(id => s.add(id)));
     return s;
   }, [templateView]);
   const templateEmpIds = useMemo(() => {
     const m = {};
-    (templateView?.templates || []).forEach(t => { m[t.template_id] = new Set((t.rows || []).map(r => r.employee_id)); });
+    (templateView?.templates || []).forEach(t => { m[t.template_id] = new Set(t.member_ids || (t.rows || []).map(r => r.employee_id)); });
     return m;
   }, [templateView]);
   const scopedEmployees = useMemo(() => {
