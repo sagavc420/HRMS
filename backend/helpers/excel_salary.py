@@ -98,6 +98,23 @@ def detect_field(header) -> Optional[str]:
     return SYNONYMS.get(_norm(header))
 
 
+def detect_stat_role(header) -> Optional[str]:
+    """Recognise a PF / PT / ESIC column from its HEADER even when it isn't the exact
+    synonym (e.g. "PF 13%", "P.F 12%", "ESIC", "Prof. Tax"), so the master applicability
+    rule is enforced on statutory columns that were never tagged with an explicit role."""
+    n = _norm(header)
+    if not n:
+        return None
+    core = n.rstrip("0123456789")        # drop trailing % / slab digits: pf13 -> pf
+    if "esic" in n or core in ("esi",):
+        return "esic"
+    if core in ("pf", "epf") or core.startswith("providentfund"):
+        return "pf"
+    if core in ("pt", "ptax", "proftax", "professiontax", "professionaltax"):
+        return "pt"
+    return None
+
+
 def _json_safe(v):
     if isinstance(v, (_dt.datetime, _dt.date)):
         return v.isoformat()
@@ -347,8 +364,9 @@ def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
             else:
                 v = 0.0
             role = c.get("role")
-            if stat_rules and role in ("pf", "pt", "esic"):
-                rule = stat_rules.get(role) or {}
+            stat_role = role if role in ("pf", "pt", "esic") else detect_stat_role(c.get("header"))
+            if stat_rules and stat_role in ("pf", "pt", "esic"):
+                rule = stat_rules.get(stat_role) or {}
                 if not rule.get("applicable"):
                     v = 0.0
                 elif rule.get("fixed", 0) > 0:

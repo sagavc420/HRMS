@@ -1,6 +1,14 @@
 # SGI HRMS — Implementation Changelog
 Oldest first. Core requirements live in PRD.md; open items live in ROADMAP.md.
 
+### Iteration 115 (Jun 2026) — Production RCA fixes: untagged PF/PT/ESIC + download merges
+Root-caused via production deployer RCA (Gurumauli template `xltmpl_84e1a66e`, month 2026-10).
+1. **PF/PT/ESIC master rule now applies even when the column has no explicit `role`.** Gurumauli's PF columns O ("PF 13%") and T ("P.F 12%") are formula columns with `role=null`, so `compute_template_row` was bypassing the master applicability rule and computing PF from Earned Basic even for ABHIJEET BHOSALE (pf_applicable=false). Added `detect_stat_role(header)` in `helpers/excel_salary.py` (recognises PF/P.F/EPF, ESIC/ESI, PT/Prof.Tax incl. slab suffixes like "13%"); `compute_template_row` now uses explicit role OR detected role. Verified: not-applicable→0, applicable+0→formula, applicable+fixed→fixed.
+2. **Download merged-cell fix hardened.** `_render_formatted_workbook` already preserved title/header merges and replicated the sample-row merge per employee; added shifting of footer/total merges that sit *below* the pattern row by `n-1` so they move down with inserted rows instead of being dropped/misaligned. All other workbook sheets are preserved (whole workbook saved). Verified on synthetic workbook (title A1:F1, per-row A3:B3/A4:B4/A5:B5, footer shifted A4:F4→A6:F6).
+3. **Data-side notes for user (not code bugs):** SACHIN SHRAWASTHI HRA=0 is correct (he is ADHOC not Gurumauli; da_percentage=0 & stored hra=0). Gurumauli col V formula double-counts `[BUS CHARGES]` — user should remove the duplicate in the template editor.
+Tests: 15 passed (iter113/iter114). **Fixes require redeploy to reach production.**
+
+
 ### Iteration 59 (Feb 6, 2026) — 3 institute-admin UX fixes
 1. **Bulk-upload template + branch_code per row** — Added `branch_code` column to Excel template (Employees sheet) + new "Branches" reference sheet listing all branches in caller's scope. Bulk upload resolves `branch_code` per-row → out-of-scope codes produce a row-level error with clear message. Blank uses caller's default scope.
 2. **Add Employee dialog UX** — Restructured from single 2-col grid (squashed nested sections) to a vertical stack with per-section grids. Personal / Employment / Salary / Deductions / Qualifications each get coloured section heading and properly-aligned multi-column inputs.

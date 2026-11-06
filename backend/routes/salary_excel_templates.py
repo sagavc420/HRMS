@@ -702,11 +702,13 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
 
     # Classify existing merges relative to the data (pattern) row, then unmerge all so we can
     # edit cells freely; we re-apply the ones we want after writing.
-    header_merges, pattern_spans = [], []
+    header_merges, pattern_spans, below_merges = [], [], []
     for mr in list(ws.merged_cells.ranges):
         min_c, min_r, max_c, max_r = range_boundaries(str(mr))
         if max_r < prow:
             header_merges.append((min_c, min_r, max_c, max_r))
+        elif min_r > prow:
+            below_merges.append((min_c, min_r, max_c, max_r))   # footer/total merges
         elif min_r <= prow <= max_r and min_c != max_c:
             pattern_spans.append((min_c, max_c))         # a per-row horizontal merge
     for mr in list(ws.merged_cells.ranges):
@@ -758,6 +760,14 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
     for (mn, mnr, mx, mxr) in header_merges:  # restore title/header merges unchanged
         try:
             ws.merge_cells(start_row=mnr, start_column=mn, end_row=mxr, end_column=mx)
+        except Exception:
+            pass
+
+    shift = n - 1                             # footer/total merges move down with the inserted rows
+    for (mn, mnr, mx, mxr) in below_merges:
+        try:
+            ws.merge_cells(start_row=mnr + shift, start_column=mn,
+                           end_row=mxr + shift, end_column=mx)
         except Exception:
             pass
 
