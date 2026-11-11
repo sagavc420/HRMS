@@ -1,6 +1,9 @@
 # SGI HRMS — Implementation Changelog
 Oldest first. Core requirements live in PRD.md; open items live in ROADMAP.md.
 
+### Iteration 116 (Jun 2026) — Prod RCA: "SGJC Teaching" flat HRA ₹18,700 (CONFIG, not code)
+User reported HRA = flat 18,700 for all staff in the Records view (prod). Deployer RCA (RCA_711acef1...) found the template "SGJC Teaching" (xltmpl_389e1eaa) has its HRA column (col F, role=hra) set as kind="formula" with a hard-coded literal "13700+5000"=18700 — no employee/field reference — so every row inherits 18,700 (and GROSS=consolidated+HRA, EARNED HRA=[HRA]/31*days copy it). Master + payroll data are CORRECT and varied (ISHWAR hra 18700 / SACHIN 0 / ABHIJEET 4000). Sibling "SGJC GURUMAULI SERVICES" maps HRA correctly as kind=field. **Resolution = user action: in the template editor, re-map HRA col F from the hard-coded formula to kind=field "H.R.A. (earned)" (field_key=hra), save & re-lock. No source change, no redeploy.** Potential guardrail (backlog): warn in editor when a column mapped to a field-role (hra/gross/net/etc.) is a formula containing no [Column] references (a hard-coded literal).
+
 ### Iteration 115 (Jun 2026) — Production RCA fixes: untagged PF/PT/ESIC + download merges
 Root-caused via production deployer RCA (Gurumauli template `xltmpl_84e1a66e`, month 2026-10).
 1. **PF/PT/ESIC master rule now applies even when the column has no explicit `role`.** Gurumauli's PF columns O ("PF 13%") and T ("P.F 12%") are formula columns with `role=null`, so `compute_template_row` was bypassing the master applicability rule and computing PF from Earned Basic even for ABHIJEET BHOSALE (pf_applicable=false). Added `detect_stat_role(header)` in `helpers/excel_salary.py` (recognises PF/P.F/EPF, ESIC/ESI, PT/Prof.Tax incl. slab suffixes like "13%"); `compute_template_row` now uses explicit role OR detected role. Verified: not-applicable→0, applicable+0→formula, applicable+fixed→fixed.
