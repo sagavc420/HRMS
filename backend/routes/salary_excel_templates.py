@@ -549,6 +549,29 @@ async def update_template(template_id: str, body: TemplateUpdate,
     return _public(doc)
 
 
+@router.post("/salary-excel-templates/{template_id}/duplicate")
+async def duplicate_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    """Clone an existing template (columns, formatting, applies-to, uploaded file) into a new
+    DRAFT so HR can tweak and lock it without touching the original."""
+    _require_manage(current_user)
+    doc = await db.salary_excel_templates.find_one({"template_id": template_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Template not found")
+    now = datetime.now(timezone.utc).isoformat()
+    new = dict(doc)
+    new.pop("_id", None)
+    new["template_id"] = f"xltmpl_{uuid.uuid4().hex[:8]}"
+    new["name"] = f"{(doc.get('name') or 'Template')} (Copy)"[:120]
+    new["locked"] = False
+    new["created_by"] = current_user.get("name")
+    new["created_at"] = now
+    new["updated_at"] = now
+    await db.salary_excel_templates.insert_one(new)
+    await log_audit(current_user, "create", "salary_excel_template", new["template_id"],
+                    f"Duplicated '{doc.get('name')}' → '{new['name']}'")
+    return _public(new)
+
+
 @router.delete("/salary-excel-templates/{template_id}")
 async def delete_template(template_id: str, current_user: dict = Depends(get_current_user)):
     _require_manage(current_user)
@@ -730,6 +753,21 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
     listed_idx = {int(c["index"]) for c in cols}
     max_col = max([ws.max_column] + list(listed_idx))
 
+    # Detect a TOTAL/subtotal row immediately below the sample row. Its SUM formulas were
+    # written for a SINGLE sample row (=SUM(C2:C2)) and openpyxl's insert_rows does NOT expand
+    # them — so we recompute each aggregate column ourselves and write the real whole-rupee total.
+    total_src = prow + 1
+    total_agg_idx, is_total_row = set(), False
+    for c in cols:
+        idx = int(c["index"])
+        tv = ws.cell(total_src, idx).value
+        if isinstance(tv, str) and tv.strip().startswith("="):
+            total_agg_idx.add(idx); is_total_row = True
+        elif isinstance(tv, (int, float)) and not isinstance(tv, bool):
+            total_agg_idx.add(idx)
+        elif isinstance(tv, str) and "total" in tv.lower():
+            is_total_row = True
+
     n = max(len(staff_rows), 1)
     if n > 1:
         ws.insert_rows(prow + 1, n - 1)
@@ -770,6 +808,17 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
                            end_row=mxr + shift, end_column=mx)
         except Exception:
             pass
+
+    if is_total_row and total_agg_idx:        # rewrite the subtotal row with real column totals
+        total_dst = prow + n                  # original prow+1 shifted down by n-1
+        col_by_idx = {int(c["index"]): c["col_letter"] for c in cols}
+        for idx in total_agg_idx:
+            cl = col_by_idx.get(idx)
+            if not cl:
+                continue
+            s = sum(r.get(cl) for r in staff_rows
+                    if isinstance(r.get(cl), (int, float)) and not isinstance(r.get(cl), bool))
+            ws.cell(total_dst, idx).value = int(round(s))
 
     out = io.BytesIO()
     wb.save(out)

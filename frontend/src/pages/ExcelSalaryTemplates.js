@@ -14,7 +14,7 @@ import {
 import { MultiSelect } from '../components/MultiSelect';
 import { toast } from 'sonner';
 import {
-  Upload, FileSpreadsheet, Trash2, Pencil, Eye, Lock, Unlock, Loader2, Download, Save, Sparkles, AlertTriangle
+  Upload, FileSpreadsheet, Trash2, Pencil, Eye, Lock, Unlock, Loader2, Download, Save, Sparkles, AlertTriangle, Copy
 } from 'lucide-react';
 
 const authHeader = () => {
@@ -240,6 +240,21 @@ export default function ExcelSalaryTemplates() {
     }
   };
 
+  const [copyBusy, setCopyBusy] = useState(null);
+  const duplicateTemplate = async (t) => {
+    setCopyBusy(t.template_id);
+    try {
+      const res = await fetch(`${API_URL}/api/salary-excel-templates/${t.template_id}/duplicate`, {
+        method: 'POST', headers: jsonHeaders(), credentials: 'include',
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Copy failed');
+      toast.success(`Copied — "${d.name}" created as a draft you can edit`);
+      await load();
+      openEditor(d);
+    } catch (e) { toast.error(e.message); } finally { setCopyBusy(null); }
+  };
+
   const removeTemplate = async (t) => {
     if (!window.confirm(`Delete template "${t.name}"? This cannot be undone.`)) return;
     try {
@@ -422,6 +437,9 @@ export default function ExcelSalaryTemplates() {
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => openEditor(t)} data-testid={`edit-btn-${t.template_id}`}>
                   <Pencil className="w-4 h-4 mr-1" /> Edit
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => duplicateTemplate(t)} disabled={copyBusy === t.template_id} data-testid={`copy-btn-${t.template_id}`}>
+                  {copyBusy === t.template_id ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Copy className="w-4 h-4 mr-1" />} Copy
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => toggleLock(t)} data-testid={`lock-btn-${t.template_id}`}>
                   {t.locked ? <><Unlock className="w-4 h-4 mr-1" /> Unlock</> : <><Lock className="w-4 h-4 mr-1" /> Finalize & Lock</>}

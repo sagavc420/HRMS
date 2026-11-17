@@ -1,7 +1,15 @@
 # SGI HRMS — Implementation Changelog
 Oldest first. Core requirements live in PRD.md; open items live in ROADMAP.md.
 
-### Iteration 116 (Jun 2026) — Prod RCA: "SGJC Teaching" flat HRA ₹18,700 (CONFIG, not code)
+### Iteration 117 (Jun 2026) — Copy template, no day-rounding, subtotal fix (+ download merges)
+Three user requests + a continuation of the download-formatting work:
+1. **Copy/duplicate a template** — new `POST /api/salary-excel-templates/{id}/duplicate` clones columns, formatting, applies-to, entity scope AND the uploaded file into a new **unlocked draft** named "… (Copy)". Frontend: a **Copy** button on each template card (`data-testid=copy-btn-<id>`) that duplicates then opens the editor. Verified via curl (copy is draft, 8 cols, retains file_b64 for download; file_b64 not leaked in JSON).
+2. **Don't round payable/present days up** — `compute_template_row` now rounds `present_days`/`monthly_days` field columns to 1 decimal (e.g. 30.5 stays 30.5) instead of whole-rupee half-up (which turned 30.5→31). All other amounts still round to whole rupees. Affects both Records view and download. Verified.
+3. **Download subtotal wrong** — root cause: openpyxl `insert_rows` does NOT expand SUM ranges, so a template TOTAL row `=SUM(C2:C2)` stayed single-row. `_render_formatted_workbook` now detects the subtotal row (row below the sample; has a formula or a "total" label), and after inserting data rows writes the **real computed column totals** (whole rupees) into the shifted total row, preserving text labels. Verified (3 employees → correct 45000/7500/52500 totals; day fractions preserved).
+Also still in this renderer (from iter115/116, pending deploy): preserves title/header merges, replicates sample-row merges per employee, shifts footer/total merges down.
+**OPEN / needs user:** "name came duplicate" in download could NOT be reproduced with standard layouts (title+header+sample+total) — likely the old DEPLOYED renderer mangling merges (fixed in preview, not yet live) or a file-specific layout. Need the user's actual downloaded .xlsx to pinpoint. All fixes require redeploy to reach production. Tests: 15 passed.
+
+
 User reported HRA = flat 18,700 for all staff in the Records view (prod). Deployer RCA (RCA_711acef1...) found the template "SGJC Teaching" (xltmpl_389e1eaa) has its HRA column (col F, role=hra) set as kind="formula" with a hard-coded literal "13700+5000"=18700 — no employee/field reference — so every row inherits 18,700 (and GROSS=consolidated+HRA, EARNED HRA=[HRA]/31*days copy it). Master + payroll data are CORRECT and varied (ISHWAR hra 18700 / SACHIN 0 / ABHIJEET 4000). Sibling "SGJC GURUMAULI SERVICES" maps HRA correctly as kind=field. **Resolution = user action: in the template editor, re-map HRA col F from the hard-coded formula to kind=field "H.R.A. (earned)" (field_key=hra), save & re-lock. No source change, no redeploy.** Potential guardrail (backlog): warn in editor when a column mapped to a field-role (hra/gross/net/etc.) is a formula containing no [Column] references (a hard-coded literal).
 
 ### Iteration 115 (Jun 2026) — Production RCA fixes: untagged PF/PT/ESIC + download merges

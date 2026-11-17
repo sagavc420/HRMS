@@ -385,5 +385,11 @@ def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
         except FormulaError as e:
             errors[cl] = str(e)
             v = None
-        row[cl] = _round(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if c.get("kind") == "field" and c.get("field_key") in ("present_days", "monthly_days"):
+                row[cl] = round(v, 1)          # keep day fractions (e.g. 30.5) — never round up to a whole day
+            else:
+                row[cl] = _round(v)
+        else:
+            row[cl] = v
     return row, errors
