@@ -713,6 +713,7 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
     titles, cell styling AND its merged-cell pattern so the download looks exactly like the
     template HR uploaded. Title/header merges above the data row are kept; the sample row's
     merges are replicated on every employee row; stray merges below the sample row are dropped."""
+    import re
     from copy import copy
     from openpyxl.utils import range_boundaries
     raw = decode_file(doc["file_b64"])
@@ -722,20 +723,71 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
     cols = doc["columns"]
     prow = int(doc["pattern_row"])
     hrow = int(doc.get("header_row") or (prow - 1))
+    n = max(len(staff_rows), 1)
+    listed_idx = {int(c["index"]) for c in cols}
+    col_by_idx = {int(c["index"]): c for c in cols}
 
-    # Classify existing merges relative to the data (pattern) row, then unmerge all so we can
-    # edit cells freely; we re-apply the ones we want after writing.
+    # --- Find the FULL sample-data block. The uploaded sheet often ships with MANY sample rows
+    # (not just one). We must write exactly `n` employee rows and delete/insert the rest, otherwise
+    # the leftover sample rows show up as duplicate/garbage rows in the download. ---
+    id_idx = [int(c["index"]) for c in cols
+              if c.get("kind") == "serial" or c.get("field_key") in ("employee_name", "employee_code")]
+    if not id_idx:
+        id_idx = [int(c["index"]) for c in cols[:2]]
+    _rng = re.compile(r"[A-Z]+(\d+)\s*:\s*[A-Z]+(\d+)")
+
+    def _is_sample_row(r):
+        for idx in id_idx:
+            v = ws.cell(r, idx).value
+            if v is not None and not (isinstance(v, str) and v.strip() == ""):
+                return True
+        return False
+
+    def _is_total_like(r):                    # a subtotal/footer row, NOT an employee row
+        for c in cols:
+            v = ws.cell(r, int(c["index"])).value
+            if isinstance(v, str):
+                vl = v.strip().lower()
+                if "total" in vl or "grand" in vl:
+                    return True
+                if vl.startswith("="):
+                    for m in _rng.finditer(v):     # a vertical SUM spanning multiple rows
+                        if m.group(1) != m.group(2):
+                            return True
+        return False
+
+    block_end = prow
+    r = prow
+    while r <= ws.max_row and _is_sample_row(r) and not _is_total_like(r):
+        block_end = r
+        r += 1
+    sample_count = max(block_end - prow + 1, 1)
+
+    # Classify merges relative to the whole sample block, then unmerge all to edit freely.
     header_merges, pattern_spans, below_merges = [], [], []
     for mr in list(ws.merged_cells.ranges):
         min_c, min_r, max_c, max_r = range_boundaries(str(mr))
         if max_r < prow:
             header_merges.append((min_c, min_r, max_c, max_r))
-        elif min_r > prow:
-            below_merges.append((min_c, min_r, max_c, max_r))   # footer/total merges
-        elif min_r <= prow <= max_r and min_c != max_c:
-            pattern_spans.append((min_c, max_c))         # a per-row horizontal merge
+        elif min_r > block_end:
+            below_merges.append((min_c, min_r, max_c, max_r))        # footer/total merges
+        elif min_r <= prow <= max_r and min_c != max_c and max_r <= block_end:
+            pattern_spans.append((min_c, max_c))                     # a per-row horizontal merge
     for mr in list(ws.merged_cells.ranges):
         ws.unmerge_cells(str(mr))
+
+    # Capture the totals row (first row just below the sample block) BEFORE we resize.
+    total_src = block_end + 1
+    total_agg_idx, is_total_row = set(), False
+    for c in cols:
+        idx = int(c["index"])
+        tv = ws.cell(total_src, idx).value
+        if isinstance(tv, str) and tv.strip().startswith("="):
+            total_agg_idx.add(idx); is_total_row = True
+        elif isinstance(tv, (int, float)) and not isinstance(tv, bool):
+            total_agg_idx.add(idx)
+        elif isinstance(tv, str) and "total" in tv.lower():
+            is_total_row = True
 
     for c in cols:                       # reflect header renames made in the editor
         try:
@@ -750,27 +802,14 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
         sample[idx] = (copy(cell.font), copy(cell.fill), copy(cell.border),
                        copy(cell.alignment), cell.number_format)
     sample_h = ws.row_dimensions[prow].height
-    listed_idx = {int(c["index"]) for c in cols}
     max_col = max([ws.max_column] + list(listed_idx))
 
-    # Detect a TOTAL/subtotal row immediately below the sample row. Its SUM formulas were
-    # written for a SINGLE sample row (=SUM(C2:C2)) and openpyxl's insert_rows does NOT expand
-    # them — so we recompute each aggregate column ourselves and write the real whole-rupee total.
-    total_src = prow + 1
-    total_agg_idx, is_total_row = set(), False
-    for c in cols:
-        idx = int(c["index"])
-        tv = ws.cell(total_src, idx).value
-        if isinstance(tv, str) and tv.strip().startswith("="):
-            total_agg_idx.add(idx); is_total_row = True
-        elif isinstance(tv, (int, float)) and not isinstance(tv, bool):
-            total_agg_idx.add(idx)
-        elif isinstance(tv, str) and "total" in tv.lower():
-            is_total_row = True
-
-    n = max(len(staff_rows), 1)
-    if n > 1:
-        ws.insert_rows(prow + 1, n - 1)
+    # Resize the sample block to exactly `n` rows.
+    delta = n - sample_count
+    if delta > 0:
+        ws.insert_rows(block_end + 1, delta)
+    elif delta < 0:
+        ws.delete_rows(prow + n, -delta)        # drop the surplus sample rows (the "duplicate" rows)
 
     for i, row in enumerate(staff_rows):
         r = prow + i
@@ -801,24 +840,25 @@ def _render_formatted_workbook(doc: dict, staff_rows: list):
         except Exception:
             pass
 
-    shift = n - 1                             # footer/total merges move down with the inserted rows
-    for (mn, mnr, mx, mxr) in below_merges:
+    for (mn, mnr, mx, mxr) in below_merges:   # footer/total merges move with the resized block
         try:
-            ws.merge_cells(start_row=mnr + shift, start_column=mn,
-                           end_row=mxr + shift, end_column=mx)
+            ws.merge_cells(start_row=mnr + delta, start_column=mn,
+                           end_row=mxr + delta, end_column=mx)
         except Exception:
             pass
 
     if is_total_row and total_agg_idx:        # rewrite the subtotal row with real column totals
-        total_dst = prow + n                  # original prow+1 shifted down by n-1
-        col_by_idx = {int(c["index"]): c["col_letter"] for c in cols}
+        total_dst = prow + n                  # the totals row now sits right after the employees
         for idx in total_agg_idx:
-            cl = col_by_idx.get(idx)
-            if not cl:
+            c = col_by_idx.get(idx)
+            if not c:
                 continue
+            cl = c["col_letter"]
             s = sum(r.get(cl) for r in staff_rows
                     if isinstance(r.get(cl), (int, float)) and not isinstance(r.get(cl), bool))
-            ws.cell(total_dst, idx).value = int(round(s))
+            ws.cell(total_dst, idx).value = (round(s, 1)
+                                             if c.get("field_key") in ("present_days", "monthly_days")
+                                             else int(round(s)))
 
     out = io.BytesIO()
     wb.save(out)

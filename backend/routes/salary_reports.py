@@ -114,11 +114,13 @@ async def _scope_entity_ids(current_user: dict, entity_id: Optional[str],
 
 async def _load_rows(entity_ids: List[str], month: str, *, category: Optional[str] = None,
                      departments: Optional[str] = None, employee_ids: Optional[str] = None,
-                     exclude_excel_templated: bool = True):
+                     exclude_excel_templated: bool = False):
     """Return (sorted list of {emp, p, group}, entity_map). Reads generated payroll.
 
-    Staff claimed by a locked Excel salary template are excluded by default so they
-    appear only under their template sheet, not in the normal statement/reports."""
+    Statutory reports (salary statement, PF, PT, ESIC, net-pay, summary) are standalone
+    government/bank formats and must list EVERY employee who has generated payroll for the
+    month — including staff whose salary was produced from an Excel template. So by default
+    nothing is excluded. (The caller can still pass exclude_excel_templated=True if ever needed.)"""
     q = {"month": month}
     if entity_ids:
         q["entity_id"] = {"$in": entity_ids}
