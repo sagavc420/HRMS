@@ -434,7 +434,7 @@ async def payroll_template_edit_get(payroll_id: str, current_user: dict = Depend
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
     row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
-    apply_cell_overrides(row, cell_ov)
+    apply_cell_overrides(row, cell_ov, tmpl["columns"], set(field_ov.keys()))
     return {"covered": True,
             "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
             "month": month,
@@ -470,7 +470,7 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
     row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
-    apply_cell_overrides(row, cell_ov)
+    apply_cell_overrides(row, cell_ov, tmpl["columns"], set(field_ov.keys()))
 
     persisted = []
     if not body.dry_run:
@@ -937,7 +937,8 @@ async def generate_workbook(template_id: str, body: GenerateIn,
                                  payroll=pay_by_emp.get(e["employee_id"]))
         row, _ = compute_template_row(doc["columns"], fv, text_values(e),
                                       stat_rules_for(e), serial=i + 1)
-        apply_cell_overrides(row, od.get("cell_overrides") or {})
+        apply_cell_overrides(row, od.get("cell_overrides") or {},
+                             doc["columns"], set((od.get("overrides") or {}).keys()))
         staff_rows.append(row)
 
     out = _render_formatted_workbook(doc, staff_rows)

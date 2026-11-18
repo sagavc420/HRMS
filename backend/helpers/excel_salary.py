@@ -399,3 +399,45 @@ def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
         else:
             row[cl] = v
     return row, errors
+
+
+def stale_pinned_cols(columns, field_ov_keys) -> set:
+    """Col-letters of FORMULA columns that transitively reference a field column whose
+    field_key is being overridden by an input edit. A value pinned on such a column goes
+    stale the moment its input changes, so callers must ignore it and let the formula win."""
+    keys = set(field_ov_keys or [])
+    if not keys:
+        return set()
+    from helpers.formula_engine import extract_refs
+    by_header = {_norm(c.get("header")): c for c in columns}
+    tainted = {_norm(c.get("header")) for c in columns
+               if c.get("kind") == "field" and c.get("field_key") in keys}
+    if not tainted:
+        return set()
+    cache = {}
+
+    def depends(col):
+        cl = col.get("col_letter")
+        if cl in cache:
+            return cache[cl]
+        cache[cl] = False
+        if col.get("kind") != "formula":
+            return False
+        try:
+            refs = extract_refs(col.get("formula") or "")
+        except Exception:
+            return False
+        dep = False
+        for ref in refs:
+            rn = _norm(ref)
+            if rn in tainted:
+                dep = True
+                break
+            rc = by_header.get(rn)
+            if rc is not None and rc is not col and rc.get("kind") == "formula" and depends(rc):
+                dep = True
+                break
+        cache[cl] = dep
+        return dep
+
+    return {c["col_letter"] for c in columns if c.get("kind") == "formula" and depends(c)}

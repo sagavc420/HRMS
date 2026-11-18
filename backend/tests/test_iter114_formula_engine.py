@@ -103,7 +103,9 @@ def test_payroll_view_numbers(s):
     rows = {r["employee_id"]: r for r in t["rows"]}
     assert len(rows) == 2                       # only generated staff (NOPAY excluded)
     v = rows["EMP_FIX27"]["values"]
-    assert (v["B"], v["D"], v["G"], v["H"]) == (27, 23000, 30000, 29619)
+    # basic=23000 is an input override feeding Gross, so a stale pin on Gross (formula col) is
+    # ignored and Gross recomputes consistently (23000+4413+2206=29619), matching Net.
+    assert (v["B"], v["D"], v["G"], v["H"]) == (27, 23000, 29619, 29619)
     m = rows["EMP_FIX27"]["mapped"]
     for k in ["gross", "net", "basic", "da", "hra", "present_days"]:
         assert k in m
@@ -122,7 +124,8 @@ def test_generate_download(s):
     data = rows[hi[0] + 1:]
     assert len(data) == 2, data                 # only generated staff download
     fix = [x for x in data if x[0] == "Fix 27"][0]
-    assert [round(float(c)) if isinstance(c, (int, float)) else c for c in fix[:8]] == ["Fix 27", 27, 31, 23000, 4413, 2206, 30000, 29619]
+    # Gross recomputes (pin ignored because its input `basic` is overridden) and equals Net.
+    assert [round(float(c)) if isinstance(c, (int, float)) else c for c in fix[:8]] == ["Fix 27", 27, 31, 23000, 4413, 2206, 29619, 29619]
 
 
 # engine unit: round-half-up and normalize

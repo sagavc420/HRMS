@@ -141,13 +141,24 @@ def stat_rules_for(emp: dict) -> dict:
     }
 
 
-def apply_cell_overrides(row: dict, cell_ov: Optional[dict]) -> dict:
+def apply_cell_overrides(row: dict, cell_ov: Optional[dict],
+                         columns: Optional[list] = None,
+                         field_ov_keys: Optional[set] = None) -> dict:
     """Overlay HR's final per-cell edits (by column letter) onto a computed row. A manual value
-    wins over the formula/derived result so any last-minute adjustment sticks."""
+    wins over the formula/derived result so any last-minute adjustment sticks.
+
+    A value pinned on a FORMULA column goes STALE once one of its inputs is edited via a field
+    override (e.g. pinned Total Deduction = 1090, then Other Deduction raised to 5000). When
+    `columns` + `field_ov_keys` are supplied, such stale pins are ignored so the formula wins
+    and the sheet stays internally consistent (Total matches Net)."""
     if not cell_ov:
         return row
+    skip = set()
+    if columns is not None and field_ov_keys:
+        from helpers.excel_salary import stale_pinned_cols
+        skip = stale_pinned_cols(columns, field_ov_keys)
     for cl, v in cell_ov.items():
-        if v in (None, ""):
+        if cl in skip or v in (None, ""):
             continue
         try:
             row[cl] = float(v)
@@ -246,7 +257,7 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
         pr_for_calc = pr if mode != "live" else None
         fv = compute_template_fv(e, month, cla_cfg, field_ov, md, payroll=pr_for_calc)
         row, _ = compute_template_row(cols, fv, text_values(e), stat_rules_for(e), serial=len(rows) + 1)
-        apply_cell_overrides(row, cell_ov)
+        apply_cell_overrides(row, cell_ov, cols, set(field_ov.keys()))
         rows.append({"employee_id": e["employee_id"], "name": full_name(e),
                      "values": row, "generated": True,
                      "mapped": mapped_financials(pub_cols, row)})

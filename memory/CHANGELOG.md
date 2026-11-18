@@ -1,7 +1,12 @@
 # SGI HRMS — Implementation Changelog
 Oldest first. Core requirements live in PRD.md; open items live in ROADMAP.md.
 
-### Iteration 119 (Jun 2026) — "Other Deduction" dynamic field support
+### Iteration 120 (Jun 2026) — Stale pinned total on formula columns (Umesh / Other Deduction)
+Prod RCA (deployer): in template "SGJC Non Teaching", UMESH GHODKE's override doc held BOTH a field override `{other_deductions:5000}` AND a stale `cell_overrides={T:1090}` pin on the TOTAL DEDUCTION (a formula column) from an earlier manual edit. `build_template_rows` computes all formulas first — so NET PAYABLE (= Earnings − Total) used the correctly-computed Total incl. 5,000 (Net right) — then `apply_cell_overrides` overwrote the *displayed* Total with the stale 1090 (Total wrong, contradicting Net). Config itself was correct (OTHER DEDUCTION=field other_deductions, TOTAL DEDUCTION formula references it).
+Fix: `apply_cell_overrides(row, cell_ov, columns, field_ov_keys)` now ignores a pinned value on any FORMULA column that transitively references a field column whose field_key is currently overridden by an input edit (new helper `excel_salary.stale_pinned_cols` using `formula_engine.extract_refs`). The formula wins, so derived columns stay consistent with their inputs (Total matches Net). Applied at all 4 override sites: Records view (`build_template_rows`), template-edit GET + POST, and the download (`generate_workbook`). **Self-healing** — no data cleanup needed; stale pins are simply ignored on next display/download. Legitimate pins on columns NOT fed by an active input override are still honored.
+Updated 2 iter114 fixture assertions that had locked in the old buggy "stale pin wins" result (EMP_FIX27 Gross now recomputes 29619 == Net, was pinned 30000). Tests: 15 passed. Needs redeploy.
+
+
 User: dynamic deductions (electricity, other) entered via edit-payroll/template-edit don't reflect in payroll value or the Excel download.
 Findings (from the user's real SGJC_Teaching_2026-10.xlsx): **electricity already works** — col Q shows 1780 and is included in TOTAL DEDUCTION (3180) and NET (25520). The real gap was **`other_deductions` was not a supported template field at all**: missing from `FIELD_CATALOG` (so not selectable in the editor), from `field_values` (so no column could read it), and from `SYNONYMS` (so an "OTHER DEDUCTION" header auto-classified as a fixed constant). Worse, `_apply_overrides` skips any key not present in `field_values`, so an edited Other-Deduction override was silently dropped.
 Fixes:
