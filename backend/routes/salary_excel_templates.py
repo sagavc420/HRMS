@@ -109,7 +109,7 @@ MASTER_FIELD_MAP = {
     "hod_allowance": "hod_allowance", "special_allowance": "special_allowance",
     "pf": "provident_fund", "professional_tax": "profession_tax", "esic": "esic",
     "bus_charges": "bus", "tds": "tds", "staff_quarters": "accommodation",
-    "local_mart": "localmart",
+    "local_mart": "localmart", "other_deductions": "other_deduction",
 }
 
 

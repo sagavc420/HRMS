@@ -42,6 +42,7 @@ FIELD_CATALOG = [
     {"key": "staff_quarters", "label": "Staff Quarters", "bucket": "deduction"},
     {"key": "electricity", "label": "Electricity", "bucket": "deduction"},
     {"key": "local_mart", "label": "Local Mart Deduction", "bucket": "deduction"},
+    {"key": "other_deductions", "label": "Other Deduction", "bucket": "deduction"},
     {"key": "total_deductions", "label": "Total Deduction", "bucket": "info"},
     {"key": "net", "label": "Net Payable", "bucket": "info"},
 ]
@@ -86,6 +87,7 @@ def field_values(emp: dict, p: dict, ctc: dict, monthly_days: float) -> Dict[str
         "staff_quarters": float(p.get("staff_quarters") or 0),
         "electricity": float(p.get("electricity") or 0),
         "local_mart": float(p.get("local_mart_deduction") or 0),
+        "other_deductions": float(p.get("other_deductions") or 0),
         "total_deductions": float(p.get("total_deductions") or 0),
         "net": float(p.get("net_salary") or 0),
     }
