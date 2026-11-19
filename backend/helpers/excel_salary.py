@@ -375,9 +375,11 @@ def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
                 rule = stat_rules.get(stat_role) or {}
                 if not rule.get("applicable"):
                     v = 0.0
+                elif stat_role == "pt":
+                    v = rule.get("slab", 0.0)       # Maharashtra PT slab always wins when PT applies
                 elif rule.get("fixed", 0) > 0:
                     v = rule["fixed"]
-                # else: keep the computed formula/field value
+                # else (pf/esic applicable + no fixed): keep the computed formula/field value
         finally:
             visiting.discard(letter)
         cache[letter] = v

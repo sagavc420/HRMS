@@ -128,15 +128,19 @@ def _f(x):
         return 0.0
 
 
-def stat_rules_for(emp: dict) -> dict:
-    """PF / PT / ESIC decision from the employee MASTER, per the rule:
-    not applicable -> 0 (ignore any template formula); applicable + a fixed amount in master ->
-    use that amount; applicable + 0 -> fall back to the template's own formula."""
+def stat_rules_for(emp: dict, gross: float = 0.0, month: Optional[str] = None) -> dict:
+    """PF / PT / ESIC decision from the employee MASTER.
+    PF / ESIC: not applicable -> 0; applicable + a fixed master amount -> that amount;
+               applicable + 0 -> fall back to the template's own formula.
+    PT: not applicable -> 0; applicable -> the Maharashtra gender/gross/February slab (a fixed
+        master amount is intentionally IGNORED so every template uses the statutory slab)."""
+    from helpers.salary_master import compute_profession_tax_slab
     exempt_pt = bool(emp.get("is_handicapped") or emp.get("is_senior_citizen"))
+    pt_applicable = bool(emp.get("pt_applicable", True)) and not exempt_pt
+    pt_slab = compute_profession_tax_slab(float(gross or 0), emp.get("gender"), month) if pt_applicable else 0.0
     return {
         "pf":   {"applicable": bool(emp.get("pf_applicable", True)),  "fixed": _f(emp.get("provident_fund"))},
-        "pt":   {"applicable": bool(emp.get("pt_applicable", True)) and not exempt_pt,
-                 "fixed": _f(emp.get("profession_tax"))},
+        "pt":   {"applicable": pt_applicable, "fixed": _f(emp.get("profession_tax")), "slab": pt_slab},
         "esic": {"applicable": bool(emp.get("esic_applicable", False)), "fixed": _f(emp.get("esic"))},
     }
 
@@ -256,7 +260,8 @@ def build_template_rows(template: dict, emps: List[dict], payroll_by_emp: dict,
         cell_ov = (od or {}).get("cell") or {}
         pr_for_calc = pr if mode != "live" else None
         fv = compute_template_fv(e, month, cla_cfg, field_ov, md, payroll=pr_for_calc)
-        row, _ = compute_template_row(cols, fv, text_values(e), stat_rules_for(e), serial=len(rows) + 1)
+        row, _ = compute_template_row(cols, fv, text_values(e),
+                                      stat_rules_for(e, fv.get("gross_earned"), month), serial=len(rows) + 1)
         apply_cell_overrides(row, cell_ov, cols, set(field_ov.keys()))
         rows.append({"employee_id": e["employee_id"], "name": full_name(e),
                      "values": row, "generated": True,

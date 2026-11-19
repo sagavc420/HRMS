@@ -433,7 +433,8 @@ async def payroll_template_edit_get(payroll_id: str, current_user: dict = Depend
     cell_ov = (ovdoc or {}).get("cell_overrides") or {}
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
-    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
+    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp),
+                                  stat_rules_for(emp, fv.get("gross_earned"), month), serial=1)
     apply_cell_overrides(row, cell_ov, tmpl["columns"], set(field_ov.keys()))
     return {"covered": True,
             "template": {"template_id": tmpl["template_id"], "name": tmpl.get("name")},
@@ -469,7 +470,8 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
                     pass
     md = _month_days(month)
     fv = compute_template_fv(emp, month, cla_cfg, field_ov, md, payroll=p)
-    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
+    row, _ = compute_template_row(tmpl["columns"], fv, text_values(emp),
+                                  stat_rules_for(emp, fv.get("gross_earned"), month), serial=1)
     apply_cell_overrides(row, cell_ov, tmpl["columns"], set(field_ov.keys()))
 
     persisted = []
@@ -613,7 +615,8 @@ async def preview_template(template_id: str, body: PreviewIn,
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
     fv = await _employee_fv_preview(emp, body.month)
-    row, _ = compute_template_row(doc["columns"], fv, text_values(emp), stat_rules_for(emp), serial=1)
+    row, _ = compute_template_row(doc["columns"], fv, text_values(emp),
+                                  stat_rules_for(emp, fv.get("gross_earned"), body.month), serial=1)
     out = _row_payload(doc, row)
     out["employee"] = {"employee_id": emp["employee_id"], "name": full_name(emp),
                        "designation": emp.get("designation", ""),
@@ -641,7 +644,8 @@ async def preview_template_draft(template_id: str, body: PreviewDraftIn,
         raise HTTPException(status_code=404, detail="Employee not found or outside your scope")
     cols = _clean_columns(body.columns)
     fv = await _employee_fv_preview(emp, body.month)
-    row, errors = compute_template_row(cols, fv, text_values(emp), stat_rules_for(emp), serial=1)
+    row, errors = compute_template_row(cols, fv, text_values(emp),
+                                       stat_rules_for(emp, fv.get("gross_earned"), body.month), serial=1)
     return {"values": {c["col_letter"]: row.get(c["col_letter"]) for c in cols},
             "errors": errors,
             "employee": {"employee_id": emp["employee_id"], "name": full_name(emp),
@@ -936,7 +940,7 @@ async def generate_workbook(template_id: str, body: GenerateIn,
                                  od.get("overrides") or {}, md,
                                  payroll=pay_by_emp.get(e["employee_id"]))
         row, _ = compute_template_row(doc["columns"], fv, text_values(e),
-                                      stat_rules_for(e), serial=i + 1)
+                                      stat_rules_for(e, fv.get("gross_earned"), month), serial=i + 1)
         apply_cell_overrides(row, od.get("cell_overrides") or {},
                              doc["columns"], set((od.get("overrides") or {}).keys()))
         staff_rows.append(row)
