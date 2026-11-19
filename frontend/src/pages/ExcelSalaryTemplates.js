@@ -724,6 +724,16 @@ export default function ExcelSalaryTemplates() {
                         onClick={() => deleteCol(i)} data-testid={`col-delete-${i}`} title="Remove this column">
                         <Trash2 className="w-4 h-4" />
                       </Button>
+                      {c.role === 'pt' && (
+                        <div className="basis-full w-full mt-1.5 rounded-md border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-800" data-testid={`pt-auto-note-${i}`}>
+                          <strong>Auto Professional Tax — Maharashtra slab.</strong> When PT is ticked for an employee this column fills automatically (no formula needed): Male ≤₹7,500 → ₹0, ₹7,501–10,000 → ₹175, above ₹10,000 → ₹200; Female ≤₹25,000 → ₹0, above ₹25,000 → ₹200; <strong>February → ₹300</strong>. It uses the employee's gender &amp; gross and ignores any typed value or fixed amount. Not ticked (or handicapped/senior) → ₹0.
+                        </div>
+                      )}
+                      {(c.role === 'pf' || c.role === 'esic') && (
+                        <div className="basis-full w-full mt-1.5 rounded-md border border-sky-200 bg-sky-50 p-2 text-[11px] text-sky-800" data-testid={`stat-auto-note-${i}`}>
+                          <strong>{c.role === 'pf' ? 'PF' : 'ESIC'} from master.</strong> Ticked + a fixed amount in master → that amount; ticked + 0 → this column's own formula/value; not ticked → ₹0.
+                        </div>
+                      )}
                       {c.kind === 'formula' && activeFormula === i && (
                         <div className="basis-full w-full mt-1.5 rounded-md border border-indigo-100 bg-indigo-50/60 p-2 space-y-1.5" data-testid={`formula-builder-${i}`}>
                           <div className="flex flex-wrap items-center gap-1">
