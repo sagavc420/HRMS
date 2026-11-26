@@ -26,6 +26,7 @@ ALL_PERMISSIONS = [
     "leaves.view", "leaves.apply", "leaves.approve_l1", "leaves.approve_l2",
     "leaves.approve_l3", "leaves.reject", "leaves.view_all",
     "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
+    "payroll.edit", "payroll.delete", "payroll.bulk",
     "reports.view", "reports.export", "reports.compliance",
     "settings.view", "settings.edit", "settings.system",
     # Extended modules (sidebar features)
