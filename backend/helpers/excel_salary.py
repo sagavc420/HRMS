@@ -136,6 +136,56 @@ def _json_safe(v):
     return str(v)
 
 
+_REF_RE = re.compile(r"\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?")
+
+
+def _normalize_uploaded(formula, pattern_row, letter_to_header, ws, month_days_coord):
+    """Convert a raw Excel cell formula from the sample row into a name-based formula:
+      - same-row refs (F8, M8)          -> [Header]
+      - the monthly-days cell ($S$5)    -> [DAYS IN MONTH]  (dynamic month length)
+      - any other off-row fixed cell    -> its literal numeric value
+    Processed in a single left-to-right pass so inserted [names] are never rescanned."""
+    if not isinstance(formula, str):
+        return formula
+    f = formula.strip()
+    if f.startswith("="):
+        f = f[1:]
+
+    def _col_name(col):
+        h = letter_to_header.get(col.upper())
+        return f"[{h}]" if h else None
+
+    def ref_repl(m):
+        c1, r1 = m.group(1).upper(), int(m.group(2))
+        if m.group(3):                                    # a range A8:B8
+            c2, r2 = m.group(3).upper(), int(m.group(4))
+            if r1 == pattern_row and r2 == pattern_row:
+                lo, hi = sorted([column_index_from_string(c1), column_index_from_string(c2)])
+                parts = []
+                for ci in range(lo, hi + 1):
+                    nm = _col_name(get_column_letter(ci))
+                    if nm is None:
+                        return m.group(0)
+                    parts.append(nm)
+                return ",".join(parts)
+            return m.group(0)
+        coord = f"{c1}{r1}"                                # a single cell
+        if month_days_coord and coord == month_days_coord:
+            return "[DAYS IN MONTH]"
+        if r1 == pattern_row:
+            nm = _col_name(c1)
+            return nm if nm else m.group(0)
+        try:                                              # off-row fixed cell -> its value
+            val = ws[coord].value
+        except Exception:
+            val = None
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return repr(val)
+        return "0"
+
+    return _REF_RE.sub(ref_repl, f)
+
+
 def parse_workbook(file_bytes: bytes) -> dict:
     """Detect the header row, the sample row and classify every column."""
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=False)
@@ -143,15 +193,39 @@ def parse_workbook(file_bytes: bytes) -> dict:
     max_c = min(ws.max_column or 0, 60)
     max_r = min(ws.max_row or 0, 200)
 
-    header_row = None
-    for r in range(1, min(max_r, 30) + 1):
-        vals = [ws.cell(r, c).value for c in range(1, max_c + 1)]
-        nonempty = [v for v in vals if v not in (None, "")]
-        if len(nonempty) >= 2 and any(isinstance(v, str) for v in nonempty):
-            header_row = r
-            break
+    # Header row = the row (within the first 25) with the MOST text cells across >=3 columns.
+    # This beats stray label rows like "MONTHLY DAYS : 31" that carry only a cell or two.
+    header_row, best = None, 0
+    for r in range(1, min(max_r, 25) + 1):
+        text_cells = sum(1 for c in range(1, max_c + 1)
+                         if isinstance(ws.cell(r, c).value, str) and ws.cell(r, c).value.strip() != "")
+        if text_cells >= 3 and text_cells > best:
+            best, header_row = text_cells, r
+    if not header_row:                              # fallback: first row with >=2 non-empty incl. text
+        for r in range(1, min(max_r, 30) + 1):
+            vals = [ws.cell(r, c).value for c in range(1, max_c + 1)]
+            nonempty = [v for v in vals if v not in (None, "")]
+            if len(nonempty) >= 2 and any(isinstance(v, str) for v in nonempty):
+                header_row = r
+                break
     if not header_row:
         raise ValueError("Could not find a header row (need a row of column titles).")
+
+    # Monthly-days cell (e.g. "MONTHLY DAYS : 31") sitting above the header, if present.
+    month_days_coord = None
+    for r in range(1, header_row):
+        for c in range(1, max_c + 1):
+            v = ws.cell(r, c).value
+            if isinstance(v, str) and "day" in _norm(v) and any(k in _norm(v) for k in ("month", "total", "no")):
+                for cc in range(c, max_c + 1):
+                    vv = ws.cell(r, cc).value
+                    if isinstance(vv, (int, float)) and not isinstance(vv, bool):
+                        month_days_coord = f"{get_column_letter(cc)}{r}"
+                        break
+            if month_days_coord:
+                break
+        if month_days_coord:
+            break
 
     pattern_row = None
     for r in range(header_row + 1, min(max_r, header_row + 60) + 1):
@@ -162,6 +236,20 @@ def parse_workbook(file_bytes: bytes) -> dict:
     if not pattern_row:
         raise ValueError("Could not find a sample employee row below the header.")
 
+    # Unique, cleaned header per column letter. Salary sheets reuse labels (a monthly-rate
+    # block and an earned block both say "D. A."), so duplicates get a (2), (3)… suffix;
+    # formula refs are mapped by their exact source column, so they still point correctly.
+    letter_to_header = {}
+    _seen = {}
+    for c in range(1, max_c + 1):
+        rawh = ws.cell(header_row, c).value
+        if rawh in (None, ""):
+            continue
+        h = re.sub(r"\s+", " ", str(rawh).strip())
+        key = _norm(h)
+        _seen[key] = _seen.get(key, 0) + 1
+        letter_to_header[get_column_letter(c)] = h if _seen[key] == 1 else f"{h} ({_seen[key]})"
+
     columns = []
     for c in range(1, max_c + 1):
         raw_header = ws.cell(header_row, c).value
@@ -169,10 +257,11 @@ def parse_workbook(file_bytes: bytes) -> dict:
         if raw_header in (None, "") and cell_val in (None, ""):
             continue
         col_letter = get_column_letter(c)
-        header = str(raw_header).strip() if raw_header not in (None, "") else col_letter
+        header = letter_to_header.get(col_letter) or col_letter
         is_formula = isinstance(cell_val, str) and cell_val.startswith("=")
         if is_formula:
-            col = {"kind": "formula", "field_key": None, "formula": cell_val, "constant": None}
+            norm = _normalize_uploaded(cell_val, pattern_row, letter_to_header, ws, month_days_coord)
+            col = {"kind": "formula", "field_key": None, "formula": norm, "constant": None}
         else:
             fk = detect_field(header)
             if fk:
@@ -184,8 +273,8 @@ def parse_workbook(file_bytes: bytes) -> dict:
                     "sample": _json_safe(cell_val)})
         columns.append(col)
 
-    return {"sheet_name": ws.title, "header_row": header_row,
-            "pattern_row": pattern_row, "columns": columns}
+    return {"sheet_name": ws.title, "header_row": header_row, "pattern_row": pattern_row,
+            "month_days_cell": month_days_coord, "columns": columns}
 
 
 def text_values(emp: dict) -> Dict[str, str]:

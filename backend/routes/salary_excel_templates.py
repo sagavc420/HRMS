@@ -267,6 +267,7 @@ async def upload_template(file: UploadFile = File(...), current_user: dict = Dep
         "sheet_name": parsed["sheet_name"],
         "header_row": parsed["header_row"],
         "pattern_row": parsed["pattern_row"],
+        "month_days_cell": parsed.get("month_days_cell"),
         "columns": parsed["columns"],
         "file_b64": encode_file(raw),
         "file_name": file.filename,
