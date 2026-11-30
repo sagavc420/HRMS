@@ -364,8 +364,11 @@ async def _compute_payroll_for_employee(
     # via SGI slab (12% of BASIC+DA capped at ₹1800). Both use the FULL basic+da (not prorated).
     pf_stored = float(emp.get("provident_fund") or 0)
     pf_applicable = emp.get("pf_applicable", True)
+    earned_basic_da = round(basic_earned + da, 2)   # prorated by payable days
     if pf_stored > 0:
-        pf = pf_stored
+        # Fixed PF holds only while EARNED basic+DA ≥ ₹15,000; below that (fewer paid
+        # days) → 12% of earned basic+DA.
+        pf = _round_half(0.12 * earned_basic_da) if 0 < earned_basic_da < 15000 else pf_stored
     elif pf_applicable:
         pf = _compute_pf_slab(gross_basic + da_amt)  # slab uses UN-prorated basic+da
     else:

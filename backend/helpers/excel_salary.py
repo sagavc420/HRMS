@@ -50,6 +50,13 @@ def _norm(s) -> str:
     return re.sub(r"[^a-z0-9]", "", (str(s) if s is not None else "").lower())
 
 
+# Built-in formula tokens that resolve to the actual number of days in the payroll month
+# (28/29/30/31) even when no column carries that value. Lets formulas prorate dynamically
+# instead of hardcoding /30 or /31.
+_MONTH_DAYS_TOKENS = {"daysinmonth", "daysofmonth", "monthdays", "monthlydays",
+                      "noofdays", "numberofdays", "totaldaysinmonth", "calendardays"}
+
+
 # header text (normalised) -> field key
 SYNONYMS = {
     # text
@@ -341,6 +348,8 @@ def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
     def resolve(name):
         letter = name_idx.get(_norm(name))
         if letter is None:
+            if _norm(name) in _MONTH_DAYS_TOKENS:
+                return float(fv_num.get("monthly_days", 0) or 0)
             raise FormulaError(f'Unknown column "{name}"')
         return value_of(letter)
 
@@ -378,7 +387,13 @@ def compute_template_row(columns: List[dict], fv_num: Dict[str, float],
                 elif stat_role == "pt":
                     v = rule.get("slab", 0.0)       # Maharashtra PT slab always wins when PT applies
                 elif rule.get("fixed", 0) > 0:
-                    v = rule["fixed"]
+                    if stat_role == "pf":
+                        bd = float(fv_num.get("basic_da", 0) or 0)   # EARNED basic+DA
+                        # Fixed PF holds only while earned basic+DA ≥ ₹15,000; below that
+                        # (fewer paid days) → 12% of earned basic+DA.
+                        v = float(math.floor(0.12 * bd + 0.5)) if 0 < bd < 15000 else rule["fixed"]
+                    else:
+                        v = rule["fixed"]
                 # else (pf/esic applicable + no fixed): keep the computed formula/field value
         finally:
             visiting.discard(letter)

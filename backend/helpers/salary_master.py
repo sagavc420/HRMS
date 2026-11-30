@@ -104,10 +104,12 @@ def compute_master_salary(emp: dict, month: Optional[str] = None, cla_cfg: Optio
             special, other = other, 0.0
         gross = round(gross_basic + da + hra + cla + _f(emp, "hod_allowance") + special + other, 2)
         pf_stored = _f(emp, "provident_fund")
+        _bd = gross_basic + da
         if pf_stored > 0:
-            pf = pf_stored
+            # Fixed PF holds only while basic+DA ≥ ₹15,000; below that → 12% of basic+DA.
+            pf = round_half(0.12 * _bd) if 0 < _bd < 15000 else pf_stored
         elif emp.get("pf_applicable", True):
-            pf = compute_pf_slab(gross_basic + da)
+            pf = compute_pf_slab(_bd)
         else:
             pf = 0.0
         pf_employer = round_half(min(gross_basic + da, 15000.0) * 0.13) if pf > 0 else 0.0

@@ -21,7 +21,7 @@ from database import db
 from auth import get_current_user
 from helpers.audit import log_audit
 from helpers.names import full_name
-from helpers.entity_tree import get_descendant_entity_ids
+from helpers.entity_tree import get_descendant_entity_ids, get_user_entity_scope
 from helpers.salary_templates import field_values
 from helpers.excel_salary import (
     parse_workbook, mappable_fields, text_values, compute_template_row, normalize_formula,
@@ -508,6 +508,11 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
 async def list_templates(current_user: dict = Depends(get_current_user)):
     _require_manage(current_user)
     rows = await db.salary_excel_templates.find({}, {"file_b64": 0}).sort("name", 1).to_list(500)
+    # Institute separation: a template is visible only to users whose institute scope overlaps
+    # its assigned institutes. All-institute templates (no entity selected) stay super-admin-only.
+    if (current_user.get("role") or "").strip().lower() != "super_admin":
+        scope = set(await get_user_entity_scope(current_user))
+        rows = [r for r in rows if {e for e in (r.get("entity_ids") or []) if e} & scope]
     return [_public(r) for r in rows]
 
 

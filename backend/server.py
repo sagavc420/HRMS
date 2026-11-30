@@ -129,6 +129,11 @@ async def startup_db():
                 logging.warning("SELF-HEAL: restored super_admin role to sagar.chavan@sginstitute.in")
     except Exception as e:
         logging.error(f"super-admin self-heal check failed: {e}")
+    try:
+        from helpers.migrate_month_days import migrate_month_days_divisor
+        await migrate_month_days_divisor()
+    except Exception as e:
+        logging.error(f"month-days divisor migration failed: {e}")
     asyncio.create_task(daily_jobs_loop())
 
 @app.on_event("shutdown")

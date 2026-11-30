@@ -729,9 +729,14 @@ export default function ExcelSalaryTemplates() {
                           <strong>Auto Professional Tax — Maharashtra slab.</strong> When PT is ticked for an employee this column fills automatically (no formula needed): Male ≤₹7,500 → ₹0, ₹7,501–10,000 → ₹175, above ₹10,000 → ₹200; Female ≤₹25,000 → ₹0, above ₹25,000 → ₹200; <strong>February → ₹300</strong>. It uses the employee's gender &amp; gross and ignores any typed value or fixed amount. Not ticked (or handicapped/senior) → ₹0.
                         </div>
                       )}
-                      {(c.role === 'pf' || c.role === 'esic') && (
+                      {c.role === 'esic' && (
                         <div className="basis-full w-full mt-1.5 rounded-md border border-sky-200 bg-sky-50 p-2 text-[11px] text-sky-800" data-testid={`stat-auto-note-${i}`}>
-                          <strong>{c.role === 'pf' ? 'PF' : 'ESIC'} from master.</strong> Ticked + a fixed amount in master → that amount; ticked + 0 → this column's own formula/value; not ticked → ₹0.
+                          <strong>ESIC from master.</strong> Ticked + a fixed amount in master → that amount; ticked + 0 → this column's own formula/value; not ticked → ₹0.
+                        </div>
+                      )}
+                      {c.role === 'pf' && (
+                        <div className="basis-full w-full mt-1.5 rounded-md border border-sky-200 bg-sky-50 p-2 text-[11px] text-sky-800" data-testid={`stat-auto-note-${i}`}>
+                          <strong>PF from master.</strong> Ticked + a fixed amount → that amount, <strong>but if the employee's earned Basic+DA drops below ₹15,000 (fewer paid days) PF becomes 12% of earned Basic+DA</strong>; ticked + 0 → this column's own formula/value; not ticked → ₹0.
                         </div>
                       )}
                       {c.kind === 'formula' && activeFormula === i && (
@@ -744,6 +749,12 @@ export default function ExcelSalaryTemplates() {
                                 className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-[11px] text-indigo-700 hover:bg-indigo-100 transition-colors"
                                 data-testid={`fx-col-${i}-${oc.col_letter}`}>{oc.header}</button>
                             ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] uppercase tracking-wide text-slate-500 mr-1">Values:</span>
+                            <button type="button" onClick={() => insertIntoFormula(i, '[DAYS IN MONTH]')}
+                              className="px-1.5 py-0.5 rounded bg-white border border-teal-200 text-[11px] text-teal-700 hover:bg-teal-100 transition-colors"
+                              data-testid={`fx-daysinmonth-${i}`} title="Actual number of days in the payroll month (28–31) — use instead of a fixed 30/31">[DAYS IN MONTH]</button>
                           </div>
                           <div className="flex flex-wrap items-center gap-1">
                             <span className="text-[10px] uppercase tracking-wide text-slate-500 mr-1">Insert:</span>
