@@ -25,7 +25,7 @@ from helpers.entity_tree import get_descendant_entity_ids, get_user_entity_scope
 from helpers.salary_templates import field_values
 from helpers.excel_salary import (
     parse_workbook, mappable_fields, text_values, compute_template_row, normalize_formula,
-    encode_file, decode_file, NUM_KEYS, TEXT_KEYS, _norm,
+    encode_file, decode_file, NUM_KEYS, TEXT_KEYS, _norm, _MONTH_DAYS_TOKENS,
 )
 from helpers.excel_payroll import (
     assign_excel_templates, build_template_rows, compute_template_fv, DERIVED_KEYS,
@@ -132,7 +132,7 @@ def _validate_formulas(columns: list) -> None:
     """Reject saving a template whose formulas have syntax errors or reference columns that
     don't exist (so a broken formula can't silently produce blank payroll values)."""
     from helpers.formula_engine import extract_refs, FormulaError
-    names = {_norm(c["header"]) for c in columns} | {_norm(c["col_letter"]) for c in columns}
+    names = {_norm(c["header"]) for c in columns} | {_norm(c["col_letter"]) for c in columns} | set(_MONTH_DAYS_TOKENS)
     for c in columns:
         if c.get("kind") != "formula":
             continue
