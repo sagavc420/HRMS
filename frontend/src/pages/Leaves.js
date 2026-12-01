@@ -87,6 +87,11 @@ export default function Leaves() {
   const [bulkSaving, setBulkSaving] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('all');
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [recentFrom, setRecentFrom] = useState(() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); });
+  const [recentTo, setRecentTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [recentRows, setRecentRows] = useState([]);
+  const [recentLoading, setRecentLoading] = useState(false);
   const [formData, setFormData] = useState({
     employee_id: '',
     leave_type: '',
@@ -502,6 +507,20 @@ export default function Leaves() {
     } catch (e) { toast.error(e.message); }
   };
 
+  const fetchRecentApprovals = async () => {
+    setRecentLoading(true);
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/leaves/recent-approvals?date_from=${recentFrom}&date_to=${recentTo}`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Failed to load approvals'); }
+      setRecentRows(await res.json());
+    } catch (e) { toast.error(e.message); }
+    finally { setRecentLoading(false); }
+  };
+
   const getEmployeeName = (employeeId, storedName = '') => {
     if (isEmployee && myProfile && myProfile.employee_id === employeeId) {
       return fullName(myProfile);
@@ -743,6 +762,60 @@ export default function Leaves() {
             Process and track leave requests
           </p>
         </div>
+        <div className="flex flex-col sm:flex-row gap-2 w-full md:w-auto">
+        {user?.role === 'super_admin' && (
+          <Dialog open={recentOpen} onOpenChange={(o) => { setRecentOpen(o); if (o) fetchRecentApprovals(); }}>
+            <DialogTrigger asChild>
+              <Button variant="outline" className="w-full sm:w-auto border-amber-500 text-amber-700 hover:bg-amber-50" data-testid="review-approvals-btn">
+                <RotateCcw className="w-4 h-4 mr-2" />
+                Review Approvals
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="max-w-4xl max-h-[85dvh] overflow-y-auto">
+              <DialogHeader>
+                <DialogTitle>Review recent leave approvals</DialogTitle>
+                <p className="text-sm text-slate-500">Find leaves approved in a date range and revert any mistaken ones. Reverting restores the balance and sends the leave back to pending.</p>
+              </DialogHeader>
+              <div className="flex flex-wrap items-end gap-3 mt-3">
+                <div><label className="text-xs text-slate-500 block mb-1">Approved from</label>
+                  <Input type="date" value={recentFrom} onChange={(e) => setRecentFrom(e.target.value)} data-testid="recent-from-input" /></div>
+                <div><label className="text-xs text-slate-500 block mb-1">Approved to</label>
+                  <Input type="date" value={recentTo} onChange={(e) => setRecentTo(e.target.value)} data-testid="recent-to-input" /></div>
+                <Button variant="outline" onClick={fetchRecentApprovals} disabled={recentLoading} data-testid="recent-find-btn">
+                  {recentLoading ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <Search className="w-4 h-4 mr-1.5" />}Find
+                </Button>
+              </div>
+              <div className="mt-4 border rounded-md overflow-hidden">
+                <table className="w-full text-sm" data-testid="recent-approvals-table">
+                  <thead className="bg-slate-50 text-left text-xs text-slate-500">
+                    <tr><th className="p-2">Employee</th><th className="p-2">Leave</th><th className="p-2">Dates</th><th className="p-2">Approved by</th><th className="p-2">Approved at</th><th className="p-2 text-right">Action</th></tr>
+                  </thead>
+                  <tbody>
+                    {recentRows.length === 0 && !recentLoading && (
+                      <tr><td colSpan={6} className="p-4 text-center text-slate-400">No approvals found in this range.</td></tr>
+                    )}
+                    {recentRows.map((r) => (
+                      <tr key={r.leave_id} className="border-t" data-testid={`recent-approval-row-${r.leave_id}`}>
+                        <td className="p-2">{getEmployeeName(r.employee_id, r.employee_name)}</td>
+                        <td className="p-2">{r.leave_type}</td>
+                        <td className="p-2 whitespace-nowrap">{r.start_date} → {r.end_date}</td>
+                        <td className="p-2">{r.approved_by}{r.approver_role ? ` (${r.approver_role})` : ''}</td>
+                        <td className="p-2 whitespace-nowrap">{r.approved_at ? new Date(r.approved_at).toLocaleString() : '-'}</td>
+                        <td className="p-2 text-right">
+                          <Button size="sm" variant="outline" className="text-amber-600 border-amber-500 hover:bg-amber-50"
+                            onClick={async () => { await handleRevertLeave(r.leave_id); fetchRecentApprovals(); }}
+                            data-testid={`recent-revert-${r.leave_id}`}>
+                            <RotateCcw className="w-4 h-4 mr-1" />Revert
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </DialogContent>
+          </Dialog>
+        )}
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
           <DialogTrigger asChild>
             <Button className="btn-primary w-full md:w-auto" data-testid="apply-leave-btn">
@@ -924,6 +997,7 @@ export default function Leaves() {
             </form>
           </DialogContent>
         </Dialog>
+        </div>
       </div>
 
       {/* Stats */}

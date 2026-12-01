@@ -1720,3 +1720,11 @@ Prompted by a super_admin mistakenly approving some leaves in production. Added 
 - Frontend `Leaves.js`: amber Revert (RotateCcw) button on approved rows, visible only to super_admin → `handleRevertLeave` (confirm → PUT revert → refetch), data-testid `revert-leave-{leave_id}`.
 Verified end-to-end: approved→pending, level reset to L1, balance restored (used 3→0, balance 9→12), history logged; 403/404 guards confirmed.
 CAVEAT: if that month's payroll was already generated using the leave (e.g. LWP days), reverting does not retroactively change already-generated payroll — regenerate the month if needed.
+
+## 2026-11 — Review recent approvals (find+revert) + payroll generate for finance manager
+1. Find & revert mistaken approvals:
+   - Backend GET /api/leaves/recent-approvals?date_from&date_to (super_admin only): lists leaves whose approval timestamp (final approve entry in approval_history) falls in the date range, with approver name/role + approved_at. 403 for non-super-admin. Verified: date filter correct, approver info shown.
+   - Frontend Leaves.js: super_admin-only "Review Approvals" button in header → dialog with Approved-from/to date pickers (default yesterday→today), Find, and a table (Employee/Leave/Dates/Approved by/Approved at) with a per-row Revert button reusing PUT /leaves/{id}/revert. Screenshot-verified the dialog renders.
+2. Payroll generate buttons for finance manager:
+   - Root cause: Payroll.js gated Single/Bulk generate on canGeneratePayroll = role in [hr,admin,super_admin] — excluded finance/finance_head even though both have the payroll.generate permission (backend endpoints already require only that permission).
+   - Fix: canGeneratePayroll now also true for finance/finance_head AND for ANY role whose user.permissions includes 'payroll.generate' (future-proof for custom roles). Also added finance_head to isFinance. Added userPerms = user.permissions.

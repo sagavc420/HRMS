@@ -1328,6 +1328,40 @@ async def reject_leave(leave_id: str, reason: str = "", current_user: dict = Dep
     return await process_leave_action(leave_id, LeaveApprovalAction(action="reject", comment=reason), current_user)
 
 
+@router.get("/leaves/recent-approvals")
+async def recent_leave_approvals(date_from: str, date_to: str, current_user: dict = Depends(get_current_user)):
+    """Super Admin: list leaves whose approval happened between date_from and date_to
+    (inclusive, YYYY-MM-DD) — to find and undo mistaken approvals."""
+    if (current_user.get("role") or "").strip().lower() != "super_admin":
+        raise HTTPException(status_code=403, detail="Only Super Admin can review recent approvals")
+    out = []
+    async for lv in db.leave_requests.find({"status": "approved"}, {"_id": 0}):
+        approves = [h for h in (lv.get("approval_history") or [])
+                    if (h.get("action") or "").lower() in ("approve", "approved")]
+        if approves:
+            last = approves[-1]
+            ts, approver, arole = last.get("timestamp") or "", last.get("user_name") or "", last.get("role") or ""
+        else:
+            ts, approver, arole = (lv.get("updated_at") or ""), (lv.get("approved_by") or ""), ""
+        day = (ts or "")[:10]
+        if not day or day < date_from or day > date_to:
+            continue
+        out.append({
+            "leave_id": lv.get("leave_id"),
+            "employee_id": lv.get("employee_id"),
+            "employee_name": lv.get("employee_name") or lv.get("employee_id"),
+            "leave_type": lv.get("leave_type"),
+            "start_date": lv.get("start_date"),
+            "end_date": lv.get("end_date"),
+            "days": lv.get("days"),
+            "approved_by": approver,
+            "approver_role": arole,
+            "approved_at": ts,
+        })
+    out.sort(key=lambda x: x.get("approved_at") or "", reverse=True)
+    return out
+
+
 @router.put("/leaves/{leave_id}/revert")
 async def revert_leave_approval(leave_id: str, current_user: dict = Depends(get_current_user)):
     """Super Admin: undo a (mistaken) approval. Restores any leave balance the approval

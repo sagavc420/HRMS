@@ -2052,10 +2052,11 @@ export default function Payroll() {
   const [monthFilter, setMonthFilter] = useState(new Date().toISOString().slice(0, 7));
 
   const userRole = user?.role || 'employee';
+  const userPerms = user?.permissions || [];
   const isEmployee = ['employee', 'hod', 'principal', 'dean'].includes(userRole); // self-only payroll view
   const isAdmin = ['hr', 'admin', 'super_admin', 'finance'].includes(userRole);
-  const isFinance = ['finance', 'super_admin'].includes(userRole);
-  const canGeneratePayroll = ['hr', 'admin', 'super_admin'].includes(userRole);
+  const isFinance = ['finance', 'finance_head', 'super_admin'].includes(userRole);
+  const canGeneratePayroll = ['hr', 'admin', 'super_admin', 'finance', 'finance_head'].includes(userRole) || userPerms.includes('payroll.generate');
   const canApprovePayroll = ['hr', 'admin', 'super_admin', 'institute_admin', 'branch_admin'].includes(userRole);
   // Only Super Admin and Finance Manager can edit individual payroll attributes
   const canEditPayroll = ['super_admin', 'admin', 'hr', 'finance', 'finance_head', 'institute_admin', 'branch_admin'].includes(userRole);
