@@ -521,6 +521,35 @@ export default function Leaves() {
     finally { setRecentLoading(false); }
   };
 
+  // Live-refresh the review list whenever the dialog opens or the date range changes.
+  useEffect(() => {
+    if (!recentOpen) return;
+    const t = setTimeout(() => { fetchRecentApprovals(); }, 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recentOpen, recentFrom, recentTo]);
+
+  const handleRevertAllShown = async () => {
+    if (recentRows.length === 0) return;
+    if (!window.confirm(`Revert ALL ${recentRows.length} approval(s) shown for ${recentFrom} to ${recentTo}? Each leave balance is restored and the request goes back to pending.`)) return;
+    let ok = 0, fail = 0;
+    const token = localStorage.getItem('hrms-token');
+    for (const r of recentRows) {
+      try {
+        const res = await fetch(`${API_URL}/api/leaves/${r.leave_id}/revert`, {
+          method: 'PUT',
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+          credentials: 'include'
+        });
+        if (res.ok) ok++; else fail++;
+      } catch { fail++; }
+    }
+    if (ok) toast.success(`Reverted ${ok} approval(s)${fail ? `, ${fail} failed` : ''}`);
+    else if (fail) toast.error(`Failed to revert ${fail} approval(s)`);
+    fetchRecentApprovals();
+    fetchData();
+  };
+
   const getEmployeeName = (employeeId, storedName = '') => {
     if (isEmployee && myProfile && myProfile.employee_id === employeeId) {
       return fullName(myProfile);
@@ -764,7 +793,7 @@ export default function Leaves() {
         </div>
         <div className="flex flex-col sm:flex-row gap-2 w-full md:w-auto">
         {user?.role === 'super_admin' && (
-          <Dialog open={recentOpen} onOpenChange={(o) => { setRecentOpen(o); if (o) fetchRecentApprovals(); }}>
+          <Dialog open={recentOpen} onOpenChange={setRecentOpen}>
             <DialogTrigger asChild>
               <Button variant="outline" className="w-full sm:w-auto border-amber-500 text-amber-700 hover:bg-amber-50" data-testid="review-approvals-btn">
                 <RotateCcw className="w-4 h-4 mr-2" />
@@ -782,10 +811,13 @@ export default function Leaves() {
                 <div><label className="text-xs text-slate-500 block mb-1">Approved to</label>
                   <Input type="date" value={recentTo} onChange={(e) => setRecentTo(e.target.value)} data-testid="recent-to-input" /></div>
                 <Button variant="outline" onClick={fetchRecentApprovals} disabled={recentLoading} data-testid="recent-find-btn">
-                  {recentLoading ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <Search className="w-4 h-4 mr-1.5" />}Find
+                  {recentLoading ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <Search className="w-4 h-4 mr-1.5" />}Refresh
+                </Button>
+                <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={handleRevertAllShown} disabled={recentLoading || recentRows.length === 0} data-testid="recent-revert-all-btn">
+                  <RotateCcw className="w-4 h-4 mr-1.5" />Revert all shown ({recentRows.length})
                 </Button>
               </div>
-              <div className="mt-4 border rounded-md overflow-hidden">
+              <div className="mt-4 border rounded-md overflow-x-auto">
                 <table className="w-full text-sm" data-testid="recent-approvals-table">
                   <thead className="bg-slate-50 text-left text-xs text-slate-500">
                     <tr><th className="p-2">Employee</th><th className="p-2">Leave</th><th className="p-2">Dates</th><th className="p-2">Approved by</th><th className="p-2">Approved at</th><th className="p-2 text-right">Action</th></tr>

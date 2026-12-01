@@ -1728,3 +1728,10 @@ CAVEAT: if that month's payroll was already generated using the leave (e.g. LWP 
 2. Payroll generate buttons for finance manager:
    - Root cause: Payroll.js gated Single/Bulk generate on canGeneratePayroll = role in [hr,admin,super_admin] — excluded finance/finance_head even though both have the payroll.generate permission (backend endpoints already require only that permission).
    - Fix: canGeneratePayroll now also true for finance/finance_head AND for ANY role whose user.permissions includes 'payroll.generate' (future-proof for custom roles). Also added finance_head to isFinance. Added userPerms = user.permissions.
+
+## 2026-11 — Review Approvals: live filter + "Revert all shown"
+Follow-up to the Review Approvals dialog:
+- List now auto-refreshes on open AND whenever the Approved-from/to dates change (350ms debounce) — no longer "static"/needing a manual Find. (Find button relabeled "Refresh".)
+- Added "Revert all shown (N)" button (super_admin) that reverts every approval matching the current date filter in one go (loops the verified PUT /leaves/{id}/revert), with a confirm + success/fail toast, then refreshes.
+- Table wrapped in overflow-x-auto so the "Approved at" column isn't clipped.
+Verified by screenshot + click-through: dialog auto-loaded 2 seeded approvals, "Revert all shown (2)" reverted both (toast "Reverted 2 approval(s)"), list emptied, leaves returned to pending.
