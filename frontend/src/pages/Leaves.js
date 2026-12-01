@@ -17,6 +17,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { Checkbox } from '../components/ui/checkbox';
 import {
   FileText, Plus, Search, Filter, CheckCircle, XCircle,
   Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2, Loader2, RotateCcw
@@ -92,6 +93,9 @@ export default function Leaves() {
   const [recentTo, setRecentTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [recentRows, setRecentRows] = useState([]);
   const [recentLoading, setRecentLoading] = useState(false);
+  const [recentApprover, setRecentApprover] = useState('all');
+  const [recentType, setRecentType] = useState('all');
+  const [recentSel, setRecentSel] = useState([]);
   const [formData, setFormData] = useState({
     employee_id: '',
     leave_type: '',
@@ -517,6 +521,7 @@ export default function Leaves() {
       });
       if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Failed to load approvals'); }
       setRecentRows(await res.json());
+      setRecentSel([]);
     } catch (e) { toast.error(e.message); }
     finally { setRecentLoading(false); }
   };
@@ -529,14 +534,14 @@ export default function Leaves() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recentOpen, recentFrom, recentTo]);
 
-  const handleRevertAllShown = async () => {
-    if (recentRows.length === 0) return;
-    if (!window.confirm(`Revert ALL ${recentRows.length} approval(s) shown for ${recentFrom} to ${recentTo}? Each leave balance is restored and the request goes back to pending.`)) return;
+  const revertMany = async (ids) => {
+    if (!ids || ids.length === 0) return;
+    if (!window.confirm(`Revert ${ids.length} approval(s)? Each leave balance is restored and the request goes back to pending.`)) return;
     let ok = 0, fail = 0;
     const token = localStorage.getItem('hrms-token');
-    for (const r of recentRows) {
+    for (const id of ids) {
       try {
-        const res = await fetch(`${API_URL}/api/leaves/${r.leave_id}/revert`, {
+        const res = await fetch(`${API_URL}/api/leaves/${id}/revert`, {
           method: 'PUT',
           headers: token ? { 'Authorization': `Bearer ${token}` } : {},
           credentials: 'include'
@@ -546,6 +551,7 @@ export default function Leaves() {
     }
     if (ok) toast.success(`Reverted ${ok} approval(s)${fail ? `, ${fail} failed` : ''}`);
     else if (fail) toast.error(`Failed to revert ${fail} approval(s)`);
+    setRecentSel([]);
     fetchRecentApprovals();
     fetchData();
   };
@@ -800,51 +806,102 @@ export default function Leaves() {
                 Review Approvals
               </Button>
             </DialogTrigger>
-            <DialogContent className="max-w-4xl max-h-[85dvh] overflow-y-auto">
+            <DialogContent className="max-w-5xl max-h-[85dvh] overflow-y-auto overflow-x-hidden">
               <DialogHeader>
                 <DialogTitle>Review recent leave approvals</DialogTitle>
                 <p className="text-sm text-slate-500">Find leaves approved in a date range and revert any mistaken ones. Reverting restores the balance and sends the leave back to pending.</p>
               </DialogHeader>
-              <div className="flex flex-wrap items-end gap-3 mt-3">
-                <div><label className="text-xs text-slate-500 block mb-1">Approved from</label>
-                  <Input type="date" value={recentFrom} onChange={(e) => setRecentFrom(e.target.value)} data-testid="recent-from-input" /></div>
-                <div><label className="text-xs text-slate-500 block mb-1">Approved to</label>
-                  <Input type="date" value={recentTo} onChange={(e) => setRecentTo(e.target.value)} data-testid="recent-to-input" /></div>
-                <Button variant="outline" onClick={fetchRecentApprovals} disabled={recentLoading} data-testid="recent-find-btn">
-                  {recentLoading ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <Search className="w-4 h-4 mr-1.5" />}Refresh
-                </Button>
-                <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={handleRevertAllShown} disabled={recentLoading || recentRows.length === 0} data-testid="recent-revert-all-btn">
-                  <RotateCcw className="w-4 h-4 mr-1.5" />Revert all shown ({recentRows.length})
-                </Button>
-              </div>
-              <div className="mt-4 border rounded-md overflow-x-auto">
-                <table className="w-full text-sm" data-testid="recent-approvals-table">
-                  <thead className="bg-slate-50 text-left text-xs text-slate-500">
-                    <tr><th className="p-2">Employee</th><th className="p-2">Leave</th><th className="p-2">Dates</th><th className="p-2">Approved by</th><th className="p-2">Approved at</th><th className="p-2 text-right">Action</th></tr>
-                  </thead>
-                  <tbody>
-                    {recentRows.length === 0 && !recentLoading && (
-                      <tr><td colSpan={6} className="p-4 text-center text-slate-400">No approvals found in this range.</td></tr>
-                    )}
-                    {recentRows.map((r) => (
-                      <tr key={r.leave_id} className="border-t" data-testid={`recent-approval-row-${r.leave_id}`}>
-                        <td className="p-2">{getEmployeeName(r.employee_id, r.employee_name)}</td>
-                        <td className="p-2">{r.leave_type}</td>
-                        <td className="p-2 whitespace-nowrap">{r.start_date} → {r.end_date}</td>
-                        <td className="p-2">{r.approved_by}{r.approver_role ? ` (${r.approver_role})` : ''}</td>
-                        <td className="p-2 whitespace-nowrap">{r.approved_at ? new Date(r.approved_at).toLocaleString() : '-'}</td>
-                        <td className="p-2 text-right">
-                          <Button size="sm" variant="outline" className="text-amber-600 border-amber-500 hover:bg-amber-50"
-                            onClick={async () => { await handleRevertLeave(r.leave_id); fetchRecentApprovals(); }}
-                            data-testid={`recent-revert-${r.leave_id}`}>
-                            <RotateCcw className="w-4 h-4 mr-1" />Revert
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              {(() => {
+                const approvers = Array.from(new Set(recentRows.map(r => r.approved_by).filter(Boolean)));
+                const types = Array.from(new Set(recentRows.map(r => r.leave_type).filter(Boolean)));
+                const filtered = recentRows.filter(r =>
+                  (recentApprover === 'all' || r.approved_by === recentApprover) &&
+                  (recentType === 'all' || r.leave_type === recentType)
+                );
+                const shownIds = filtered.map(r => r.leave_id);
+                const allShownSelected = shownIds.length > 0 && shownIds.every(id => recentSel.includes(id));
+                const toggleSelectAll = () => {
+                  if (allShownSelected) setRecentSel(recentSel.filter(id => !shownIds.includes(id)));
+                  else setRecentSel(Array.from(new Set([...recentSel, ...shownIds])));
+                };
+                const toggleOne = (id) => setRecentSel(recentSel.includes(id) ? recentSel.filter(x => x !== id) : [...recentSel, id]);
+                return (
+                  <>
+                    <div className="flex flex-wrap items-end gap-3 mt-3">
+                      <div><label className="text-xs text-slate-500 block mb-1">Approved from</label>
+                        <Input type="date" value={recentFrom} onChange={(e) => setRecentFrom(e.target.value)} data-testid="recent-from-input" /></div>
+                      <div><label className="text-xs text-slate-500 block mb-1">Approved to</label>
+                        <Input type="date" value={recentTo} onChange={(e) => setRecentTo(e.target.value)} data-testid="recent-to-input" /></div>
+                      <div><label className="text-xs text-slate-500 block mb-1">Approved by</label>
+                        <Select value={recentApprover} onValueChange={setRecentApprover}>
+                          <SelectTrigger className="w-[180px]" data-testid="recent-approver-filter"><SelectValue placeholder="All approvers" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All approvers</SelectItem>
+                            {approvers.map(a => <SelectItem key={a} value={a}>{a}</SelectItem>)}
+                          </SelectContent>
+                        </Select></div>
+                      <div><label className="text-xs text-slate-500 block mb-1">Leave type</label>
+                        <Select value={recentType} onValueChange={setRecentType}>
+                          <SelectTrigger className="w-[160px]" data-testid="recent-type-filter"><SelectValue placeholder="All types" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All types</SelectItem>
+                            {types.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                          </SelectContent>
+                        </Select></div>
+                      <Button variant="outline" onClick={fetchRecentApprovals} disabled={recentLoading} data-testid="recent-find-btn">
+                        {recentLoading ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <Search className="w-4 h-4 mr-1.5" />}Refresh
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 mt-3">
+                      <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={() => revertMany(recentSel)} disabled={recentLoading || recentSel.length === 0} data-testid="recent-revert-selected-btn">
+                        <RotateCcw className="w-4 h-4 mr-1.5" />Revert selected ({recentSel.length})
+                      </Button>
+                      <Button variant="outline" className="border-red-500 text-red-700 hover:bg-red-50" onClick={() => revertMany(shownIds)} disabled={recentLoading || filtered.length === 0} data-testid="recent-revert-all-btn">
+                        <RotateCcw className="w-4 h-4 mr-1.5" />Revert all shown ({filtered.length})
+                      </Button>
+                      <span className="text-xs text-slate-400">Showing {filtered.length} of {recentRows.length} approval(s)</span>
+                    </div>
+
+                    <div className="mt-4 border rounded-md overflow-x-auto">
+                      <table className="w-full min-w-[920px] text-sm" data-testid="recent-approvals-table">
+                        <thead className="bg-slate-50 text-left text-xs text-slate-500">
+                          <tr>
+                            <th className="p-2 w-10">
+                              <Checkbox checked={allShownSelected} onCheckedChange={toggleSelectAll} data-testid="recent-select-all" aria-label="Select all shown" />
+                            </th>
+                            <th className="p-2">Employee</th><th className="p-2">Leave</th><th className="p-2">Dates</th><th className="p-2">Approved by</th><th className="p-2">Approved at</th><th className="p-2 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filtered.length === 0 && !recentLoading && (
+                            <tr><td colSpan={7} className="p-4 text-center text-slate-400">No approvals found for this range / filter.</td></tr>
+                          )}
+                          {filtered.map((r) => (
+                            <tr key={r.leave_id} className={`border-t ${recentSel.includes(r.leave_id) ? 'bg-amber-50/60' : ''}`} data-testid={`recent-approval-row-${r.leave_id}`}>
+                              <td className="p-2">
+                                <Checkbox checked={recentSel.includes(r.leave_id)} onCheckedChange={() => toggleOne(r.leave_id)} data-testid={`recent-select-${r.leave_id}`} aria-label="Select approval" />
+                              </td>
+                              <td className="p-2 whitespace-nowrap">{getEmployeeName(r.employee_id, r.employee_name)}</td>
+                              <td className="p-2 whitespace-nowrap">{r.leave_type}</td>
+                              <td className="p-2 whitespace-nowrap">{r.start_date} → {r.end_date}</td>
+                              <td className="p-2 whitespace-nowrap">{r.approved_by}{r.approver_role ? ` (${r.approver_role})` : ''}</td>
+                              <td className="p-2 whitespace-nowrap">{r.approved_at ? new Date(r.approved_at).toLocaleString() : '-'}</td>
+                              <td className="p-2 text-right whitespace-nowrap">
+                                <Button size="sm" variant="outline" className="text-amber-600 border-amber-500 hover:bg-amber-50"
+                                  onClick={async () => { await handleRevertLeave(r.leave_id); fetchRecentApprovals(); }}
+                                  data-testid={`recent-revert-${r.leave_id}`}>
+                                  <RotateCcw className="w-4 h-4 mr-1" />Revert
+                                </Button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
             </DialogContent>
           </Dialog>
         )}

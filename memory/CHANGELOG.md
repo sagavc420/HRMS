@@ -1735,3 +1735,10 @@ Follow-up to the Review Approvals dialog:
 - Added "Revert all shown (N)" button (super_admin) that reverts every approval matching the current date filter in one go (loops the verified PUT /leaves/{id}/revert), with a confirm + success/fail toast, then refreshes.
 - Table wrapped in overflow-x-auto so the "Approved at" column isn't clipped.
 Verified by screenshot + click-through: dialog auto-loaded 2 seeded approvals, "Revert all shown (2)" reverted both (toast "Reverted 2 approval(s)"), list emptied, leaves returned to pending.
+
+### 2026-12-01 — Review Approvals: scroll fix + single/bulk selection + filters
+- Fixed clipped last columns: review table now has min-w-[920px] inside an overflow-x-auto wrapper (dialog widened to max-w-5xl, overflow-x contained) so Approved by / Approved at / Action are reachable by scrolling right.
+- Added single + bulk SELECTION: per-row checkboxes + select-all header checkbox, with a "Revert selected (N)" button next to "Revert all shown (N)".
+- Added client-side filters on the loaded range: "Approved by" and "Leave type" dropdowns (populated from results) + "Showing X of Y" counter; Revert-all-shown respects the active filter.
+- Files: /app/frontend/src/pages/Leaves.js (new recentApprover/recentType/recentSel state; revertMany(ids) helper replacing handleRevertAllShown; rebuilt dialog body via IIFE computing filtered rows + selection helpers).
+- Verified on preview with 2 seeded approvals (distinct approvers/types): select-all + single select update "Revert selected", filters render, horizontal scroll reveals all columns incl. Revert action. Preview only — redeploy to production required.
