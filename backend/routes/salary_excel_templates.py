@@ -21,7 +21,7 @@ from database import db
 from auth import get_current_user
 from helpers.audit import log_audit
 from helpers.names import full_name
-from helpers.entity_tree import get_descendant_entity_ids, get_user_entity_scope
+from helpers.entity_tree import get_descendant_entity_ids, get_user_entity_scope, get_ancestor_chain
 from helpers.salary_templates import field_values
 from helpers.excel_salary import (
     parse_workbook, mappable_fields, text_values, compute_template_row, normalize_formula,
@@ -41,6 +41,33 @@ MANAGE_ROLES = ("super_admin", "admin", "hr", "institute_admin", "branch_admin",
 def _require_manage(current_user: dict):
     if (current_user.get("role") or "").lower() not in MANAGE_ROLES:
         raise HTTPException(status_code=403, detail="Only HR / Admin / Finance can manage salary templates")
+
+
+def _uploader_entities(user: dict) -> list:
+    """The institutes an uploaded template is tagged to by default: the uploader's primary
+    institute + any extra institutes they cover. Empty for super_admin (all-institute)."""
+    if (user.get("role") or "").strip().lower() == "super_admin":
+        return []
+    out = []
+    for e in [user.get("entity_id")] + list(user.get("extra_entity_ids") or []):
+        if e and e not in out:
+            out.append(e)
+    return out
+
+
+async def _viewer_lineage(user: dict) -> set:
+    """Entities on the viewer's vertical path: their institutes + every ancestor + every
+    descendant. A template tagged anywhere on this path (its own institute, a parent institute,
+    or a branch) is visible to them — so an institute HR/finance head and a branch finance head
+    both see the templates relevant to their institute and branch."""
+    roots = [user.get("entity_id")] + list(user.get("extra_entity_ids") or [])
+    lineage = set()
+    for r in roots:
+        if not r:
+            continue
+        lineage.update(await get_descendant_entity_ids(r))
+        lineage.update(await get_ancestor_chain(r))
+    return lineage
 
 
 def _month_days(month: Optional[str]) -> float:
@@ -261,7 +288,7 @@ async def upload_template(file: UploadFile = File(...), current_user: dict = Dep
         "template_id": f"xltmpl_{uuid.uuid4().hex[:8]}",
         "name": base[:120],
         "description": "",
-        "entity_ids": [],
+        "entity_ids": _uploader_entities(current_user),
         "applies_to": {"appointment_types": [], "categories": [], "departments": []},
         "priority": 0,
         "sheet_name": parsed["sheet_name"],
@@ -509,11 +536,12 @@ async def payroll_template_edit_post(payroll_id: str, body: TemplateEditIn,
 async def list_templates(current_user: dict = Depends(get_current_user)):
     _require_manage(current_user)
     rows = await db.salary_excel_templates.find({}, {"file_b64": 0}).sort("name", 1).to_list(500)
-    # Institute separation: a template is visible only to users whose institute scope overlaps
-    # its assigned institutes. All-institute templates (no entity selected) stay super-admin-only.
+    # Institute separation: a template is visible to users on the same vertical path as any
+    # institute it is tagged to (institute HR + that institute's/branch's finance heads).
+    # All-institute templates (no entity assigned) stay super-admin-only.
     if (current_user.get("role") or "").strip().lower() != "super_admin":
-        scope = set(await get_user_entity_scope(current_user))
-        rows = [r for r in rows if {e for e in (r.get("entity_ids") or []) if e} & scope]
+        lineage = await _viewer_lineage(current_user)
+        rows = [r for r in rows if {e for e in (r.get("entity_ids") or []) if e} & lineage]
     return [_public(r) for r in rows]
 
 

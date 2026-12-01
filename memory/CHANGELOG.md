@@ -1706,3 +1706,10 @@ NOTE: templates uploaded earlier in PRODUCTION under the old parser stored no fo
 
 ## 2026-11 — Fix: "Column 'BASIC' uses unknown column(s): DAYS IN MONTH"
 The `[DAYS IN MONTH]` built-in token (added for dynamic month days) is resolved at compute time, but `_validate_formulas` (salary_excel_templates.py) built its allowed-names set only from column headers + letters, so saving/validating a template that used `[DAYS IN MONTH]` was rejected as an unknown column. Fix: whitelist `_MONTH_DAYS_TOKENS` in the validator's `names` set. Verified: formula using `[DAYS IN MONTH]` now validates; a genuinely unknown ref is still rejected.
+
+## 2026-11 — Fix: HR-uploaded salary template not visible to uploader / finance head
+Two problems with the institute-scoped template list:
+1. Upload set entity_ids=[] (all-institute), which the scoping then hid from non-super-admins — so the HR who uploaded it couldn't see it. Fix: non-super-admin uploads are now tagged with the uploader's institute(s) (`_uploader_entities` = primary + extra entities); super_admin still defaults to all-institute.
+2. Visibility used descendants-only scope, so a branch finance head couldn't see an institute-level template. Fix: `_viewer_lineage` now spans the viewer's full vertical path (entity + ancestors + descendants). A template tagged to an institute is visible to that institute's HR/finance head AND its branch finance heads (and trust-level overseers), but NOT to sibling institutes.
+Verified against the real entity tree + the actual list_templates endpoint: HR(JC) ✓, Finance(JC) ✓, FinanceHead(sibling SGI) ✗ (isolated), SuperAdmin ✓. Regression iter113+iter114 (15) pass.
+NOTE: a template uploaded earlier (old code) still has entity_ids=[] and stays hidden — RE-UPLOAD it after deploy (also required for the formula-detection fix) and it will be tagged + visible.
