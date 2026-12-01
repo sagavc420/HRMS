@@ -19,7 +19,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
   FileText, Plus, Search, Filter, CheckCircle, XCircle,
-  Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2, Loader2
+  Clock, Calendar, AlertTriangle, ArrowRight, User, UserCheck, Trash2, Loader2, RotateCcw
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fullName } from '../lib/fullName';
@@ -483,6 +483,21 @@ export default function Leaves() {
       });
       if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Delete failed'); }
       toast.success('Leave request deleted');
+      fetchData();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const handleRevertLeave = async (leaveId) => {
+    if (!window.confirm('Revert this approval back to Pending? The leave balance it used will be restored, and the correct approver can decide again.')) return;
+    try {
+      const token = localStorage.getItem('hrms-token');
+      const res = await fetch(`${API_URL}/api/leaves/${leaveId}/revert`, {
+        method: 'PUT',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        credentials: 'include'
+      });
+      if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Revert failed'); }
+      toast.success('Approval reverted — leave is back to pending');
       fetchData();
     } catch (e) { toast.error(e.message); }
   };
@@ -1344,6 +1359,18 @@ export default function Leaves() {
                                       <XCircle className="w-4 h-4" />
                                     </Button>
                                   </>
+                                )}
+                                {user?.role === 'super_admin' && leave.status === 'approved' && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-amber-600 border-amber-500 hover:bg-amber-50"
+                                    onClick={() => handleRevertLeave(leave.leave_id)}
+                                    data-testid={`revert-leave-${leave.leave_id}`}
+                                    title="Revert approval (back to pending, restores balance)"
+                                  >
+                                    <RotateCcw className="w-4 h-4" />
+                                  </Button>
                                 )}
                                 {canEdit && (
                                   <Button

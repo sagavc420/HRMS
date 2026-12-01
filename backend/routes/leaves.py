@@ -1327,6 +1327,69 @@ async def reject_leave(leave_id: str, reason: str = "", current_user: dict = Dep
     """Legacy reject endpoint"""
     return await process_leave_action(leave_id, LeaveApprovalAction(action="reject", comment=reason), current_user)
 
+
+@router.put("/leaves/{leave_id}/revert")
+async def revert_leave_approval(leave_id: str, current_user: dict = Depends(get_current_user)):
+    """Super Admin: undo a (mistaken) approval. Restores any leave balance the approval
+    consumed (comp-off is refunded via the ledger) and sends the request back to Pending
+    so the correct approver can decide again. Full history is kept (adds a 'revert' entry)."""
+    if (current_user.get("role") or "").strip().lower() != "super_admin":
+        raise HTTPException(status_code=403, detail="Only Super Admin can revert a leave approval")
+    leave = await db.leave_requests.find_one({"leave_id": leave_id}, {"_id": 0})
+    if not leave:
+        raise HTTPException(status_code=404, detail="Leave request not found")
+    status = (leave.get("status") or "").lower()
+    if status not in ("approved", "pending_l2", "pending_l3"):
+        raise HTTPException(status_code=400,
+                            detail="Only an approved (or partly-approved) leave can be reverted to pending.")
+
+    # Give back any leave balance the approval consumed (only a fully-approved leave had
+    # its balance deducted; LWP days deducted nothing, so nothing is restored for them).
+    if status == "approved":
+        days = leave_paid_days(leave)
+        if days and days > 0:
+            await adjust_leave_balance(leave.get("employee_id"), leave.get("leave_type"), -days,
+                                       f"revert approval {leave_id}", leave_id=leave_id)
+
+    # Send it back to the first approval level, like a freshly applied leave.
+    _, hierarchy = await get_entity_approval_hierarchy(leave.get("entity_id"))
+    if hierarchy and hierarchy.get("levels"):
+        first_level = sorted(hierarchy["levels"], key=lambda x: x.get("order", 0))[0]["level_id"]
+    else:
+        first_level = "L1"
+
+    entry = {
+        "level": leave.get("current_approval_level"),
+        "action": "revert",
+        "user_id": current_user.get("user_id"),
+        "user_name": current_user.get("name"),
+        "role": current_user.get("role"),
+        "comment": "Approval reverted — sent back to pending",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.leave_requests.update_one(
+        {"leave_id": leave_id},
+        {"$set": {"status": "pending", "current_approval_level": first_level,
+                  "approved_by": None, "paid_days": None, "unpaid_days": None,
+                  "lwp": False, "partial_approval": False, "rejection_reason": None,
+                  "special_provision": False,
+                  "updated_at": datetime.now(timezone.utc).isoformat()},
+         "$push": {"approval_history": entry}})
+
+    await log_audit(current_user, "leave_revert", "leave", leave_id,
+                    f"Reverted approval of {leave.get('leave_type')} for {leave.get('employee_id')} — back to pending")
+    try:
+        await push_notification(
+            title="↩️ Leave approval reverted",
+            message=(f"Your {leave.get('leave_type')} ({leave.get('start_date')} to {leave.get('end_date')}) "
+                     f"approval was reverted by {current_user.get('name')} and is pending review again."),
+            ntype="leave", employee_id=leave.get("employee_id"),
+            sender_name=current_user.get("name") or "Super Admin")
+    except Exception as e:
+        logger.error(f"revert notification failed: {e}")
+    return {"message": "Approval reverted — leave is back to pending"}
+
+
 def _normalize_balance(b: dict) -> dict:
     """Guarantee numeric used/total/balance so clients never render NaN."""
     b["total"] = float(b.get("total") or 0)

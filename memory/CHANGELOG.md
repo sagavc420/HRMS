@@ -1713,3 +1713,10 @@ Two problems with the institute-scoped template list:
 2. Visibility used descendants-only scope, so a branch finance head couldn't see an institute-level template. Fix: `_viewer_lineage` now spans the viewer's full vertical path (entity + ancestors + descendants). A template tagged to an institute is visible to that institute's HR/finance head AND its branch finance heads (and trust-level overseers), but NOT to sibling institutes.
 Verified against the real entity tree + the actual list_templates endpoint: HR(JC) ✓, Finance(JC) ✓, FinanceHead(sibling SGI) ✗ (isolated), SuperAdmin ✓. Regression iter113+iter114 (15) pass.
 NOTE: a template uploaded earlier (old code) still has entity_ids=[] and stays hidden — RE-UPLOAD it after deploy (also required for the formula-detection fix) and it will be tagged + visible.
+
+## 2026-11 — Feature: Revert leave approval (undo mistaken approvals)
+Prompted by a super_admin mistakenly approving some leaves in production. Added a safe reversal:
+- Backend `PUT /api/leaves/{leave_id}/revert` (super_admin only): restores the leave balance the approval consumed (reuses `adjust_leave_balance(-paid_days)`; comp-off refunded via the ledger), sends the leave back to Pending at the first approval level, clears approved_by/paid_days/unpaid_days/lwp/partial_approval/special_provision, appends a 'revert' entry to approval_history, logs an audit, and notifies the employee. Guards: 403 for non-super-admin, 404 missing, 400 if not in approved/partly-approved state.
+- Frontend `Leaves.js`: amber Revert (RotateCcw) button on approved rows, visible only to super_admin → `handleRevertLeave` (confirm → PUT revert → refetch), data-testid `revert-leave-{leave_id}`.
+Verified end-to-end: approved→pending, level reset to L1, balance restored (used 3→0, balance 9→12), history logged; 403/404 guards confirmed.
+CAVEAT: if that month's payroll was already generated using the leave (e.g. LWP days), reverting does not retroactively change already-generated payroll — regenerate the month if needed.
