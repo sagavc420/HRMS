@@ -690,3 +690,9 @@ Deferred (P2, non-blocking): write template month-edits back to the raw payroll 
 ---
 ## STATUS 2026-06 (Iter 114) — Name-based salary-template formulas: COMPLETE & VERIFIED
 Template formulas are now authored by COLUMN NAME ([Basic]+[DA]+[HRA]) with a builder (chips + function buttons) and a live example employee; a safe built-in engine (SUM/IF/MIN/MAX/ROUND/%, round-half-up) calculates values (replacing the embedded-Excel/pycel path, fixing static/wrong numbers); the uploaded Excel is used only for the download's format/styling; old cell-letter formulas auto-migrated to names; bad formulas are rejected on save. 15/15 backend + 100% frontend tests passed. See CHANGELOG.md for details.
+
+---
+### Update 2026-12-01 — Role rights: HR / Finance Head / Finance Manager
+- HR, Finance Head and Finance Manager now hold the full payroll permission set (view, generate, approve, view_all, edit, delete, bulk) — same as Super Admin but still **scoped to their own institute & branches** (per-institute isolation retained per user decision).
+- Salary-template management remains open to these roles (MANAGE_ROLES) within their scope; the "Apply this template to" dropdowns pull appointment type / category / department from master data within the user's institute subtree.
+- Applied at the built-in-role level (config.py DEFAULT_ROLES), so every current and future user of these roles inherits the rights.

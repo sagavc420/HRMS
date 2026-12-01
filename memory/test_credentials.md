@@ -95,3 +95,9 @@
   Expected: Monthly Report present = 23; Monthly Approval present = 22.5 + 0.5 paid leave
   = payable 23. (This seeded data was DELETED after Iteration 93 testing — recreate it if the
   split-day scenario needs retesting.)
+
+## Finance Manager & Head — salary-template + payroll rights test (added 2026-12-01)
+- Finance Manager: `finance.test@sginstitute.in` / `fin123` — role `finance`, entity_id `entity_a1b1dc51` (Junior College)
+- Finance Head: `finhead.test@sginstitute.in` / `fh123` — role `finance_head`, entity_id `entity_a1b1dc51`
+- Both now carry the full super-admin payroll permission set (view, generate, approve, view_all, edit, delete, bulk), scoped to their own institute.
+- Used to verify: salary-template "Apply this template to" dropdowns populate within institute scope; Payroll Single + Bulk generate, Apply to Master, Delete All all available.

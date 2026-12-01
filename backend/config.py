@@ -79,7 +79,8 @@ DEFAULT_ROLES = {
             "employees.view_salary", "employees.edit_salary",
             "attendance.view", "attendance.mark", "attendance.edit", "attendance.bulk_mark",
             "leaves.view", "leaves.apply", "leaves.approve_l3", "leaves.reject", "leaves.view_all",
-            "payroll.view", "payroll.generate", "payroll.view_all",
+            "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
+            "payroll.edit", "payroll.delete", "payroll.bulk",
             "reports.view", "reports.export",
             "settings.view"
         ]
@@ -134,6 +135,7 @@ DEFAULT_ROLES = {
             "attendance.view",
             "leaves.view",
             "payroll.view", "payroll.generate", "payroll.approve", "payroll.view_all",
+            "payroll.edit", "payroll.delete", "payroll.bulk",
             "reports.view", "reports.export",
             "settings.view"
         ]
