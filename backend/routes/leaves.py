@@ -915,6 +915,7 @@ async def get_my_pending_approvals(current_user: dict = Depends(get_current_user
     CENTRAL_ROLES = ("hr", "admin", "branch_admin")
     ALL_PENDING = ["pending", "pending_l2", "pending_l3"]
     query = {}
+    is_hod = user_role == "hod"
 
     # --- Scope ---
     if current_user.get("entity_id"):
@@ -924,8 +925,12 @@ async def get_my_pending_approvals(current_user: dict = Depends(get_current_user
             # leave doc used to hide requests).
             ent_ids, emp_ids = await _institute_scope(current_user["entity_id"])
             query["$or"] = [{"entity_id": {"$in": ent_ids}}, {"employee_id": {"$in": emp_ids}}]
-        else:
+        elif not is_hod:
+            # Custom per-level approver (not a HOD): keep the entity filter.
             query["entity_id"] = current_user["entity_id"]
+        # A HOD is scoped by DEPARTMENT below (via the employee master). The leave's
+        # own entity_id drifts when staff move between branches or after an approval
+        # is reverted, so filtering on it here would silently hide valid requests.
 
     # --- Which requests ---
     if user_role in CENTRAL_ROLES or user_role == "super_admin":
@@ -939,13 +944,18 @@ async def get_my_pending_approvals(current_user: dict = Depends(get_current_user
             return []
         query["current_approval_level"] = level_id
         query["status"] = level_status
-        if level_id == "L1" or user_role == "hod":
-            # HOD should only see their department(s)' leaves — may head multiple depts
+        if level_id == "L1" or is_hod:
+            # HOD should only see their department(s)' leaves — may head multiple depts.
             hod_depts = await _hod_department_names(current_user)
             if hod_depts:
+                emp_q = {"department": {"$in": hod_depts}}
+                if current_user.get("entity_id"):
+                    # Keep it within the HOD's own institute (reliable employee-master
+                    # entity_id) so a same-named department elsewhere isn't exposed.
+                    ent_ids, _ = await _institute_scope(current_user["entity_id"])
+                    emp_q["entity_id"] = {"$in": ent_ids}
                 dept_employees = await db.employees.find(
-                    {"department": {"$in": hod_depts}},
-                    {"employee_id": 1, "_id": 0}
+                    emp_q, {"employee_id": 1, "_id": 0}
                 ).to_list(20000)
                 query["employee_id"] = {"$in": [e["employee_id"] for e in dept_employees]}
 
