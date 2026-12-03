@@ -35,3 +35,17 @@ Owner decisions (locked 2026-12-03):
 ## Risks / notes
 - Background `daily_jobs_loop` uses the proxy with no tenant context → runs against SGI only. Fine for now; multi-tenant scheduling is future work.
 - Mongo user must be able to create new databases on the cluster (worked in preview).
+
+## Phase 3 DONE (2026-12-03) — tenant routing + login works
+- Frontend restructured: `/` = public directory (TenantDirectory), `/platform` = console, `/{slug}/*` = tenant workspace via `<BrowserRouter basename={'/'+slug}>` (no internal links changed).
+- `TenantGate` validates the slug against /api/public/tenants/{slug}; unknown slug → "Workspace not found" page.
+- `lib/entityContext.js` interceptor now also injects `X-Tenant-Slug` on /api/* (except /api/platform,/api/public). Slug set at bootstrap in index.js + App.js.
+- Hard `window.location.href='/x'` redirects in Dashboard.js (9) + FaceAttendance.js (1) wrapped with `tenantHref()` (lib/nav.js) so they stay inside the slug.
+- Backend hardened (tenant_runtime.py): an explicitly-named but unknown tenant binds a `__void_tenant__` DB — never falls back to SGI.
+- VERIFIED on preview: directory lists Demo+SGI; `/demo` login (admin@demo.com/Demo@12345) → blank dashboard 0 employees; `/sgi` login → real 161 employees. Isolation intact.
+
+## STILL TODO
+- Phase 4 branding polish: the tenant workspace sidebar/header still shows hardcoded "SGI HRMS" + SGI logo for ALL tenants. Apply each tenant's name/logo/colour (available via TenantContext / useTenant) in Layout + Login. Generate per-tenant landing page.
+- Recruitment public apply link `/apply/:jobCode` and onboarding `/onboarding/:token` are now under `/{slug}` — the backend-generated links must include the slug. OAuth callback path also slug-scoped.
+- Old SGI deep links (/dashboard etc.) now resolve as unknown tenants → "workspace not found". SGI is at /sgi.
+- Not deployed. Backup + deploy later.

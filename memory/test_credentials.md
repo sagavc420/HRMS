@@ -107,3 +107,8 @@
 - Email: admin@vidyahr.com
 - Temp password: VidyaHR@2026  (change after first login)
 - This is the platform owner (control plane), separate from any tenant login. Manages all tenants (create/edit/suspend/pause/activate/delete).
+
+## Demo tenant (created by user, password reset by agent 2026-12-03)
+- Workspace URL: /demo   (login page at /demo, lands on /demo/dashboard)
+- Email: admin@demo.com  |  Password: Demo@12345  (role super_admin, blank/isolated HRMS)
+- NOTE: tenant login requires visiting /{slug}. The root "/" is now the public directory; SGI is at /sgi.

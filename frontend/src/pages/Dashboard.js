@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { tenantHref } from '../lib/nav';
 import ExecutiveDashboard from './ExecutiveDashboard';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
@@ -357,7 +358,7 @@ export default function Dashboard() {
         </Card>
 
         {/* Payslip */}
-        <Card className="stat-card border-l-4 border-l-emerald-500 cursor-pointer hover:shadow-md transition-shadow" onClick={() => window.location.href = '/payroll'} data-testid="payslip-card">
+        <Card className="stat-card border-l-4 border-l-emerald-500 cursor-pointer hover:shadow-md transition-shadow" onClick={() => window.location.href = tenantHref('/payroll')} data-testid="payslip-card">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <div>
@@ -483,19 +484,19 @@ export default function Dashboard() {
             <CardTitle className="text-sm">Quick Actions</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
-            <Button className="w-full justify-start btn-primary" size="sm" onClick={() => window.location.href = '/leaves'}>
+            <Button className="w-full justify-start btn-primary" size="sm" onClick={() => window.location.href = tenantHref('/leaves')}>
               <FileText className="w-4 h-4 mr-2" /> Apply Leave
               <ChevronRight className="w-4 h-4 ml-auto" />
             </Button>
-            <Button variant="outline" className="w-full justify-start" size="sm" onClick={() => window.location.href = '/attendance'}>
+            <Button variant="outline" className="w-full justify-start" size="sm" onClick={() => window.location.href = tenantHref('/attendance')}>
               <Fingerprint className="w-4 h-4 mr-2" /> Mark Attendance
               <ChevronRight className="w-4 h-4 ml-auto" />
             </Button>
-            <Button variant="outline" className="w-full justify-start" size="sm" onClick={() => window.location.href = '/payroll'}>
+            <Button variant="outline" className="w-full justify-start" size="sm" onClick={() => window.location.href = tenantHref('/payroll')}>
               <DollarSign className="w-4 h-4 mr-2" /> View Salary Slips
               <ChevronRight className="w-4 h-4 ml-auto" />
             </Button>
-            <Button variant="outline" className="w-full justify-start" size="sm" onClick={() => window.location.href = '/documents'}>
+            <Button variant="outline" className="w-full justify-start" size="sm" onClick={() => window.location.href = tenantHref('/documents')}>
               <BookOpen className="w-4 h-4 mr-2" /> My Documents
               <ChevronRight className="w-4 h-4 ml-auto" />
             </Button>
@@ -513,7 +514,7 @@ export default function Dashboard() {
                 <FileText className="w-4 h-4 text-[#DC2626]" />
                 Recent Leave Requests
               </CardTitle>
-              <Button variant="ghost" size="sm" className="text-xs text-[#DC2626]" onClick={() => window.location.href = '/leaves'}>
+              <Button variant="ghost" size="sm" className="text-xs text-[#DC2626]" onClick={() => window.location.href = tenantHref('/leaves')}>
                 View All <ChevronRight className="w-3 h-3 ml-1" />
               </Button>
             </div>
@@ -559,7 +560,7 @@ export default function Dashboard() {
                 <Megaphone className="w-4 h-4 text-[#DC2626]" />
                 Recent Notices
               </CardTitle>
-              <Button variant="ghost" size="sm" className="text-xs text-[#DC2626]" onClick={() => window.location.href = '/notices'}>
+              <Button variant="ghost" size="sm" className="text-xs text-[#DC2626]" onClick={() => window.location.href = tenantHref('/notices')}>
                 View All <ChevronRight className="w-3 h-3 ml-1" />
               </Button>
             </div>
@@ -725,7 +726,7 @@ export default function Dashboard() {
                     <p className="font-medium">{leave.employee_name || leave.employee_id}</p>
                     <p className="text-sm text-slate-600">{leave.leave_type} • {leave.days} days</p>
                   </div>
-                  <Button size="sm" className="btn-primary" onClick={() => window.location.href = '/leaves'}>
+                  <Button size="sm" className="btn-primary" onClick={() => window.location.href = tenantHref('/leaves')}>
                     Review <ArrowRight className="w-4 h-4 ml-1" />
                   </Button>
                 </div>
@@ -1152,7 +1153,7 @@ export default function Dashboard() {
                       <p className="font-medium">{leave.employee_name || leave.employee_id}</p>
                       <p className="text-sm text-slate-600 dark:text-slate-400">{leave.leave_type} • {leave.days} days</p>
                     </div>
-                    <Button size="sm" className="btn-primary" onClick={() => window.location.href = '/leaves'}>
+                    <Button size="sm" className="btn-primary" onClick={() => window.location.href = tenantHref('/leaves')}>
                       Review <ArrowRight className="w-4 h-4 ml-1" />
                     </Button>
                   </div>

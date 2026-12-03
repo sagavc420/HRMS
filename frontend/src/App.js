@@ -39,6 +39,9 @@ import Branches from './pages/Branches';
 import UserManual from './pages/UserManual';
 import MyPayrollReport from './pages/MyPayrollReport';
 import PlatformConsole from './pages/PlatformConsole';
+import TenantDirectory from './pages/TenantDirectory';
+import TenantGate from './components/TenantGate';
+import { setTenantSlug } from './lib/entityContext';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
@@ -116,15 +119,43 @@ function AppRouter() {
 }
 
 function App() {
+  const first = (window.location.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
+
+  // Control plane — Pro Super Admin (no tenant).
+  if (first === 'platform') {
+    return (
+      <ThemeProvider>
+        <PlatformConsole />
+        <Toaster position="top-right" richColors />
+      </ThemeProvider>
+    );
+  }
+
+  // Root — public tenant directory (the main page of the whole system).
+  if (!first) {
+    return (
+      <ThemeProvider>
+        <TenantDirectory />
+        <Toaster position="top-right" richColors />
+      </ThemeProvider>
+    );
+  }
+
+  // Tenant workspace at /{slug}. Router basename makes every existing absolute
+  // path resolve under the slug, so no internal links need changing.
+  const slug = first;
+  setTenantSlug(slug);
   return (
     <ThemeProvider>
-      <AuthProvider>
-        <BrowserRouter>
-          <AppRouter />
-          <InstallAppPrompt />
-          <Toaster position="top-right" richColors />
-        </BrowserRouter>
-      </AuthProvider>
+      <TenantGate slug={slug}>
+        <AuthProvider>
+          <BrowserRouter basename={'/' + slug}>
+            <AppRouter />
+            <InstallAppPrompt />
+            <Toaster position="top-right" richColors />
+          </BrowserRouter>
+        </AuthProvider>
+      </TenantGate>
     </ThemeProvider>
   );
 }

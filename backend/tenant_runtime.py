@@ -33,6 +33,9 @@ def _header(scope, name):
 
 
 async def _resolve(scope):
+    """Returns (requested, record). `requested` is True when the request explicitly
+    names a tenant (JWT claim or header) even if it does not resolve — so we never
+    fall back to SGI for an explicitly-named-but-unknown tenant."""
     auth = _header(scope, "authorization")
     if auth and auth[:7].lower() == "bearer ":
         try:
@@ -40,13 +43,13 @@ async def _resolve(scope):
                                  options={"verify_exp": False})
             tid = payload.get("tenant_id")
             if tid:
-                return await resolve_tenant_record(tenant_id=tid)
+                return True, await resolve_tenant_record(tenant_id=tid)
         except Exception:
             pass
     slug = _header(scope, "x-tenant-slug") or _header(scope, "x-tenant-id")
     if slug:
-        return await resolve_tenant_record(slug=slug)
-    return None
+        return True, await resolve_tenant_record(slug=slug)
+    return False, None
 
 
 class TenantResolverMiddleware:
@@ -62,15 +65,19 @@ class TenantResolverMiddleware:
         if path.startswith("/api/") and not path.startswith("/api/platform") \
                 and not path.startswith("/api/public"):
             try:
-                rec = await _resolve(scope)
+                requested, rec = await _resolve(scope)
             except Exception:
-                rec = None
-            if rec and rec.get("db_name"):
-                # Bind the tenant's own DB even when suspended/paused so a blocked
-                # tenant can never leak into SGI; login / get_current_user enforce
-                # the suspended-state rejection (with proper CORS headers).
-                token = set_tenant(db_for_name(rec["db_name"]), rec["tenant_id"],
-                                   rec.get("status", "active"))
+                requested, rec = False, None
+            if requested:
+                if rec and rec.get("db_name"):
+                    # Bind the tenant's own DB even when suspended/paused so a blocked
+                    # tenant can never leak into SGI; login / get_current_user enforce
+                    # the suspended-state rejection (with proper CORS headers).
+                    token = set_tenant(db_for_name(rec["db_name"]), rec["tenant_id"],
+                                       rec.get("status", "active"))
+                else:
+                    # Named an unknown tenant → bind a void DB so it can never read SGI.
+                    token = set_tenant(db_for_name("__void_tenant__"), "__void__", "active")
         try:
             await self.app(scope, receive, send)
         finally:

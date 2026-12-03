@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import * as faceapi from '@vladmandic/face-api';
 import { Button } from '../components/ui/button';
+import { tenantHref } from '../lib/nav';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { toast } from 'sonner';
@@ -1446,7 +1447,7 @@ export function FaceGeoCheckIn({ onSuccess, todayRecord }) {
             </div>
           </div>
           <Button size="sm" variant="outline" className="w-full text-amber-700 border-amber-300 hover:bg-amber-100"
-            onClick={() => { window.location.href = '/settings'; }}
+            onClick={() => { window.location.href = tenantHref('/settings'); }}
             data-testid="reregister-from-attendance-btn">
             <RefreshCw className="w-3 h-3 mr-1.5" /> Go to Settings to Re-register
           </Button>
