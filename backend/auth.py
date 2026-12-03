@@ -6,7 +6,7 @@ import bcrypt
 import jwt
 import logging
 
-from database import db
+from database import db, current_tenant_status
 from config import JWT_SECRET, JWT_ALGORITHM, JWT_EXPIRATION_HOURS, ALL_PERMISSIONS, DEFAULT_ROLES, permissions_for_hidden_modules
 
 logger = logging.getLogger(__name__)
@@ -19,13 +19,15 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode(), hashed.encode())
 
-def create_token(user_id: str, email: str, role: str) -> str:
+def create_token(user_id: str, email: str, role: str, tenant_id: str = None) -> str:
     payload = {
         "user_id": user_id,
         "email": email,
         "role": role,
         "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS)
     }
+    if tenant_id:
+        payload["tenant_id"] = tenant_id
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 async def get_role_overrides(user: dict) -> dict:
@@ -106,6 +108,10 @@ async def _apply_acting_entity(request: Request, user: dict) -> dict:
 
 
 async def get_current_user(request: Request, credentials=Depends(security)) -> dict:
+    status = current_tenant_status()
+    if status and status != "active":
+        msg = "This workspace is currently paused." if status == "paused" else "This workspace has been suspended."
+        raise HTTPException(status_code=403, detail=f"{msg} Please contact the platform administrator.")
     session_token = request.cookies.get("session_token")
     if session_token:
         session = await db.user_sessions.find_one({"session_token": session_token}, {"_id": 0})

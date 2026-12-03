@@ -696,3 +696,8 @@ Template formulas are now authored by COLUMN NAME ([Basic]+[DA]+[HRA]) with a bu
 - HR, Finance Head and Finance Manager now hold the full payroll permission set (view, generate, approve, view_all, edit, delete, bulk) — same as Super Admin but still **scoped to their own institute & branches** (per-institute isolation retained per user decision).
 - Salary-template management remains open to these roles (MANAGE_ROLES) within their scope; the "Apply this template to" dropdowns pull appointment type / category / department from master data within the user's institute subtree.
 - Applied at the built-in-role level (config.py DEFAULT_ROLES), so every current and future user of these roles inherits the rights.
+
+---
+### SaaS conversion STARTED 2026-12-03 (see /app/memory/SAAS_CONVERSION.md)
+- Phase 1 (tenant-aware foundation) + Phase 2 (platform control plane backend) + Platform Console UI DONE & tested on preview. SGI untouched (Tenant #1, own DB). Platform owner: admin@vidyahr.com at /platform.
+- NEXT: frontend restructure — public directory at `/`, each tenant workspace under `/{slug}`, tenant branding. This is the visible switch (changes how SGI is reached). Not yet deployed.

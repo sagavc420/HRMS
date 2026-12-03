@@ -44,6 +44,8 @@ from routes.backup import router as backup_router
 from routes.monthly_approval import router as monthly_approval_router
 from routes.leave_types import router as leave_types_router
 from routes.faculty_appraisal import router as faculty_appraisal_router
+from routes.platform import router as platform_router, bootstrap_control_plane
+from tenant_runtime import TenantResolverMiddleware
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -91,6 +93,7 @@ api_router.include_router(master_data_router)
 api_router.include_router(system_settings_router)
 api_router.include_router(backup_router)
 api_router.include_router(notifications_router)
+api_router.include_router(platform_router)
 
 app.include_router(api_router)
 
@@ -114,9 +117,18 @@ else:
 
 app.add_middleware(CORSMiddleware, **_cors_kwargs)
 
+# Bind each /api request to its tenant database (added last ⇒ outermost, so the
+# ContextVar it sets is visible to CORS and every route). Must stay a plain ASGI
+# middleware for the ContextVar to propagate into the handler.
+app.add_middleware(TenantResolverMiddleware)
+
 @app.on_event("startup")
 async def startup_db():
     await ensure_indexes()
+    try:
+        await bootstrap_control_plane()
+    except Exception as e:
+        logging.error(f"control-plane bootstrap failed: {e}")
     # Self-heal: the system must always have a super admin. If none exists
     # (e.g. the owner account was accidentally demoted), restore the owner.
     try:

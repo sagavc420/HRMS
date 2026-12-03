@@ -38,6 +38,7 @@ import AdminPanel from './pages/AdminPanel';
 import Branches from './pages/Branches';
 import UserManual from './pages/UserManual';
 import MyPayrollReport from './pages/MyPayrollReport';
+import PlatformConsole from './pages/PlatformConsole';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
@@ -64,6 +65,9 @@ function AppRouter() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
+
+      {/* Platform control plane — Pro Super Admin (separate from any tenant) */}
+      <Route path="/platform" element={<PlatformConsole />} />
       
       {/* Public: Onboarding form (no auth) */}
       <Route path="/onboarding/:token" element={<Onboarding />} />

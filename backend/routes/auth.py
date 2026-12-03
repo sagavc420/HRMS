@@ -7,7 +7,7 @@ import uuid
 import logging
 import httpx
 
-from database import db
+from database import db, current_tenant_id, current_tenant_status
 from auth import get_current_user, require_permission, check_permission, hash_password, verify_password, create_token, get_user_permissions, get_user_hidden_modules
 from config import JWT_EXPIRATION_HOURS, ALWAYS_AVAILABLE_LEAVE_TYPES
 from models import TokenResponse, UserBase, UserCreate, UserLogin, UserResponse
@@ -89,8 +89,13 @@ async def login(credentials: UserLogin):
     
     if not user.get("is_active"):
         raise HTTPException(status_code=403, detail="Your account has been deactivated. Please contact HR.")
-    
-    token = create_token(user["user_id"], user["email"], user["role"])
+
+    tstatus = current_tenant_status()
+    if tstatus and tstatus != "active":
+        msg = "This workspace is currently paused." if tstatus == "paused" else "This workspace has been suspended."
+        raise HTTPException(status_code=403, detail=f"{msg} Please contact the platform administrator.")
+
+    token = create_token(user["user_id"], user["email"], user["role"], tenant_id=current_tenant_id())
     permissions = await get_user_permissions(user)
     hidden_modules = await get_user_hidden_modules(user)
     await log_audit(user, "login", "auth", user["user_id"], f"User logged in: {user['email']}")

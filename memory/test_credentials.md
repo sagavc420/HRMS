@@ -101,3 +101,9 @@
 - Finance Head: `finhead.test@sginstitute.in` / `fh123` — role `finance_head`, entity_id `entity_a1b1dc51`
 - Both now carry the full super-admin payroll permission set (view, generate, approve, view_all, edit, delete, bulk), scoped to their own institute.
 - Used to verify: salary-template "Apply this template to" dropdowns populate within institute scope; Payroll Single + Bulk generate, Apply to Master, Delete All all available.
+
+## VidyaHR Platform Console (Pro Super Admin) — added 2026-12-03
+- URL: /platform
+- Email: admin@vidyahr.com
+- Temp password: VidyaHR@2026  (change after first login)
+- This is the platform owner (control plane), separate from any tenant login. Manages all tenants (create/edit/suspend/pause/activate/delete).
