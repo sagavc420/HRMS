@@ -6,7 +6,7 @@
  *  - Face-api models: cache-first (large; rarely change)
  */
 
-const VERSION = 'sgi-hrms-v3';
+const VERSION = 'sgi-hrms-v4';
 const STATIC_CACHE = `${VERSION}-static`;
 const SHELL_CACHE = `${VERSION}-shell`;
 const MODEL_CACHE = `${VERSION}-models`;

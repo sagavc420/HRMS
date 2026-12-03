@@ -33,8 +33,16 @@ export function registerServiceWorker() {
       .catch(() => { /* registration failure is non-fatal */ });
 
     let reloading = false;
+    // Only reload for a genuine UPDATE (a controller already existed at load time),
+    // never on the first-ever install/claim — and at most once per browser session.
+    // Without this guard the first claim cascades into a reload loop.
+    const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloading) return;
+      if (reloading || !hadController) return;
+      try {
+        if (sessionStorage.getItem('sw-reloaded')) return;
+        sessionStorage.setItem('sw-reloaded', '1');
+      } catch { /* sessionStorage unavailable */ }
       reloading = true;
       window.location.reload();
     });

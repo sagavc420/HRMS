@@ -49,3 +49,10 @@ Owner decisions (locked 2026-12-03):
 - Recruitment public apply link `/apply/:jobCode` and onboarding `/onboarding/:token` are now under `/{slug}` — the backend-generated links must include the slug. OAuth callback path also slug-scoped.
 - Old SGI deep links (/dashboard etc.) now resolve as unknown tenants → "workspace not found". SGI is at /sgi.
 - Not deployed. Backup + deploy later.
+
+## Fix 2026-12-03 — reload loop + old login (stale PWA cache)
+- Symptom: returning browsers auto-reloaded every ~1s (couldn't type) and showed the OLD login instead of the new directory.
+- Cause: stale service worker (sgi-hrms-v3) served the old cached app shell; serviceWorkerRegistration reloaded on EVERY controllerchange with no first-install guard → loop. Clean browsers (no cache) were unaffected (verified).
+- Fix: bumped public/sw.js VERSION v3→v4 (activate purges all non-v4 caches → old shell/bundle cleared, fresh app loads). Guarded the controllerchange reload in serviceWorkerRegistration.js: only reload on a genuine update (controller existed at load) AND at most once per session (sessionStorage 'sw-reloaded'). Cannot loop.
+- Verified fresh: / = directory (2 cards), no reload over 4s, typing persists on /demo login.
+- User recovery if still looping: close tab & reopen once (self-heals via v4), or one hard refresh.
